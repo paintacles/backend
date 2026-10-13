@@ -128,5 +128,7 @@ async def update_claim(
     return claim
 
 
-async def list_claims(db: AsyncSession, limit: int, offset: int) -> list[ProviderClaim]:
-    return await repository.list_claims(db, limit, offset)
+async def list_claims(
+    db: AsyncSession, page: int, page_size: int
+) -> tuple[list[ProviderClaim], int]:
+    return await repository.list_claims(db, page_size, (page - 1) * page_size)

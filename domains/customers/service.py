@@ -88,8 +88,10 @@ async def create_address(db: AsyncSession, customer_id: UUID, data: AddressCreat
     return address
 
 
-async def list_addresses(db: AsyncSession, customer_id: UUID) -> list[Address]:
-    return await repository.list_addresses(db, customer_id)
+async def list_addresses(
+    db: AsyncSession, customer_id: UUID, page: int, page_size: int
+) -> tuple[list[Address], int]:
+    return await repository.list_addresses(db, customer_id, page_size, (page - 1) * page_size)
 
 
 async def update_address(

@@ -157,7 +157,9 @@ async def get_for_order(db: AsyncSession, customer_id: UUID, order_id: UUID) -> 
     return payment
 
 
-async def transactions(db: AsyncSession, customer_id: UUID, payment_id: UUID) -> Payment:
+async def transactions(
+    db: AsyncSession, customer_id: UUID, payment_id: UUID, page: int, page_size: int
+):
     payment = await repository.get_payment(db, payment_id)
     if payment is None:
         raise PaymentNotFoundError(payment_id)
@@ -165,7 +167,10 @@ async def transactions(db: AsyncSession, customer_id: UUID, payment_id: UUID) ->
     order = result.scalar_one()
     if order.customer_id != customer_id:
         raise PaymentNotFoundError(payment_id)
-    return payment
+    txns = list(payment.transactions)
+    total = len(txns)
+    start = (page - 1) * page_size
+    return txns[start : start + page_size], total
 
 
 async def assert_paid(db: AsyncSession, order_id: UUID) -> Payment:

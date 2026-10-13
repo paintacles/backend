@@ -161,7 +161,9 @@ async def create_collection(db: AsyncSession, data: CollectionCreate) -> Collect
     return collection
 
 
-async def list_collections(db: AsyncSession, page: int, page_size: int) -> list[Collection]:
+async def list_collections(
+    db: AsyncSession, page: int, page_size: int
+) -> tuple[list[Collection], int]:
     return await repository.list_collections(db, page_size, (page - 1) * page_size)
 
 

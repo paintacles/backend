@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from core.db import get_db
 from core.dependencies import require_admin
 from core.errors import AppError
+from core.pagination import PaginatedResponse, PaginationParams
 from core.rate_limit import limit
 from core.security import TokenPayload
 from domains.inventory import service
@@ -63,15 +64,21 @@ async def availability(
     return AvailabilityResponse(sku=sku, total=total, by_provider=by_provider)
 
 
-@router.get("/levels/{sku}", response_model=list[LevelResponse])
+@router.get("/levels/{sku}", response_model=PaginatedResponse[LevelResponse])
 @limit("default")
 async def levels(
     request: Request,
     sku: str,
+    page: int = 1,
+    page_size: int = 20,
     db: AsyncSession = Depends(get_db),
-) -> list[LevelResponse]:
+) -> PaginatedResponse[LevelResponse]:
     _ = request
-    return [
+    params = PaginationParams(page=page, page_size=page_size)
+    rows = await service.levels(db, sku)
+    start = (params.page - 1) * params.page_size
+    items = [
         LevelResponse(sku=sku, provider=provider, quantity=qty, updated_at=updated)
-        for provider, qty, updated in await service.levels(db, sku)
+        for provider, qty, updated in rows[start : start + params.page_size]
     ]
+    return PaginatedResponse.build(items, len(rows), params)
