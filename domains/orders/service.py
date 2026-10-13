@@ -158,6 +158,14 @@ async def checkout(
     cart.status = CartStatus.CONVERTED
     await repository.save(db, order, cart)
     await repository.record_event(db, order, OrderEventKind.CREATED, actor)
+    from domains.catalog import artwork_service
+
+    await db.refresh(order, attribute_names=["items"])
+    await artwork_service.freeze_for_order(
+        db,
+        order.id,
+        [(item.id, item.variant_id) for item in order.items if item.variant_id is not None],
+    )
     await db.refresh(order, attribute_names=["items", "events"])
     return order, True
 
