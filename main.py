@@ -24,6 +24,7 @@ from core.middleware import RequestIDMiddleware
 from core.rate_limit import limiter, rate_limit_handler
 from domains.catalog.router import router as catalog_router
 from domains.customers.router import router as customers_router
+from domains.admin.router import router as admin_router
 from domains.fulfillment.router import router as fulfillment_router
 from domains.inventory.router import router as inventory_router
 from domains.orders.router import router as orders_router
@@ -80,6 +81,7 @@ async def ready(response: Response) -> dict[str, str]:
 
 
 app.include_router(catalog_router, prefix="/api/v1")
+app.include_router(admin_router, prefix="/api/v1")
 app.include_router(customers_router, prefix="/api/v1")
 app.include_router(orders_router, prefix="/api/v1")
 app.include_router(payments_router, prefix="/api/v1")

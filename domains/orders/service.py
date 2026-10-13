@@ -174,6 +174,8 @@ async def _transition(
     order.status = to
     await repository.save(db, order)
     await repository.record_event(db, order, OrderEventKind[to.name], actor, amount_minor=amount)
+    # Explicit, not identity-map luck: response serialization needs these loaded.
+    await db.refresh(order, attribute_names=["items", "events"])
     return order
 
 
