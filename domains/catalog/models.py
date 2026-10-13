@@ -1,0 +1,113 @@
+"""Catalog persistence: products, variants, images, collections.
+
+Shopify refs mirrored: product, variant, image, metafield (as JSONB),
+customcollection/smartcollection (manual members + nullable rule).
+Principles: UUID PKs, slug/SKU uniqueness at the DB level, enum statuses,
+money in minor-unit integers, JSONB for variant attributes.
+"""
+
+import enum
+import uuid
+from datetime import datetime
+
+from sqlalchemy import DateTime, Enum, ForeignKey, Integer, String, Text, UniqueConstraint, func
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from core.base import Base, IdMixin, TimestampMixin
+
+
+class ProductStatus(str, enum.Enum):
+    DRAFT = "draft"
+    ACTIVE = "active"
+    ARCHIVED = "archived"
+
+
+class Product(IdMixin, TimestampMixin, Base):
+    __tablename__ = "products"
+
+    slug: Mapped[str] = mapped_column(String(255), unique=True, nullable=False, index=True)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[ProductStatus] = mapped_column(
+        Enum(ProductStatus, name="product_status"),
+        nullable=False,
+        default=ProductStatus.DRAFT,
+    )
+    metafields: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default="{}")
+
+    variants: Mapped[list[Variant]] = relationship(
+        back_populates="product", cascade="all, delete-orphan", order_by="Variant.position"
+    )
+    images: Mapped[list[ProductImage]] = relationship(
+        back_populates="product", cascade="all, delete-orphan", order_by="ProductImage.position"
+    )
+
+
+class Variant(IdMixin, TimestampMixin, Base):
+    __tablename__ = "variants"
+    __table_args__ = (
+        UniqueConstraint("product_id", "position", name="uq_variants_product_position"),
+    )
+
+    product_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("products.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    sku: Mapped[str] = mapped_column(String(128), unique=True, nullable=False, index=True)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    price_minor: Mapped[int] = mapped_column(Integer, nullable=False)
+    compare_at_minor: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    attributes: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default="{}")
+    position: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+    product: Mapped[Product] = relationship(back_populates="variants")
+
+
+class ProductImage(IdMixin, Base):
+    __tablename__ = "product_images"
+
+    product_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("products.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    variant_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("variants.id", ondelete="SET NULL"), nullable=True
+    )
+    url: Mapped[str] = mapped_column(Text, nullable=False)
+    alt: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    position: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    product: Mapped[Product] = relationship(back_populates="images")
+
+
+class Collection(IdMixin, TimestampMixin, Base):
+    __tablename__ = "collections"
+
+    slug: Mapped[str] = mapped_column(String(255), unique=True, nullable=False, index=True)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    rule: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+
+    members: Mapped[list[CollectionMember]] = relationship(
+        back_populates="collection",
+        cascade="all, delete-orphan",
+        order_by="CollectionMember.position",
+    )
+
+
+class CollectionMember(IdMixin, Base):
+    __tablename__ = "collection_members"
+    __table_args__ = (
+        UniqueConstraint("collection_id", "product_id", name="uq_collection_members_pair"),
+    )
+
+    collection_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("collections.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    product_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("products.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    position: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+    collection: Mapped[Collection] = relationship(back_populates="members")
