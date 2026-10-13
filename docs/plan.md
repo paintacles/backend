@@ -104,15 +104,15 @@ Validation = run it.
     Build: Add `require_admin` routes for review queue, override (with reason + audit), force-fulfill and post-ship cancel (dual confirmation).
     Touches: `domains/admin/service.py:override()/force_fulfill()`, `domains/admin/router.py`, `main.py:admin mount`
 
-18. Build notifications in `workers/tasks/notify.py` + `shared/notify.py`
+18. Build notifications in `workers/tasks/notify.py` + `shared/notify.py` (SendPulse)
     Gap: Order confirmations, shipping updates, and failure alerts exist nowhere; customers hear nothing.
-    Build: Add event→template mapping (confirm, shipped, delivered, failed), exactly-once send per state transition, bounded retries.
-    Touches: `shared/notify.py:render()/should_send()`, `workers/tasks/notify.py:send_notification()`
+    Build: Add event→template mapping (confirm, shipped, delivered, failed) behind a vendor port, SendPulse adapter (email now, SMS later without new vendor), exactly-once send per state transition, bounded retries.
+    Touches: `shared/notify.py:render()/should_send()/SendPulseAdapter`, `workers/tasks/notify.py:send_notification()`
 
-19. Wire background tasks in `workers/tasks/*.py`
+19. Wire background tasks in `workers/tasks/*.py` (taskiq)
     Gap: Provider sync, webhook retries, notifications run nowhere; no backoff ceiling or dead-letter.
-    Build: Add tasks with `max_retries`, exponential backoff, `acks_late=True`, primitive args only; failures land in dead-letter table.
-    Touches: `workers/tasks/sync.py`, `workers/tasks/notify.py`, `workers/celery_app.py:beat_schedule`
+    Build: Add taskiq tasks with `max_retries`, exponential backoff, primitive args only; failures land in dead-letter table. Queue is taskiq + `taskiq-redis` (async-native; Celery deliberately not used).
+    Touches: `workers/tasks/sync.py`, `workers/tasks/notify.py`, `workers/taskiq_app.py:scheduler`
 
 ### Contracts, audit, harness, docs, CI
 
@@ -240,4 +240,22 @@ Validation = run it.
     Validates: 1–24
 
 ---
-Total: 24 builds + 10 verifications + 10 validations = 44 tasks
+
+## Amendment A — Serverless dual runner (3)
+
+45. Add `TASK_RUNNER` switch with outbox + pull route in `workers/runner.py` + `workers/taskiq_app.py` + `domains/webhooks/router.py`
+    Gap: Taskiq needs a live worker process; serverless deployments have none, so tasks would never run.
+    Build: Add `TASK_RUNNER=worker|route` (from `.env`): worker mode runs `taskiq worker` on Redis; route mode persists task intents to an outbox table and secret-guarded `POST /internal/tasks/pull` (external cron) claims due intents (`SELECT … FOR UPDATE SKIP LOCKED`) and executes the same plain async functions inline. Webhook ingestion stays synchronous in-route in both modes. Document timeout/chunking/at-least-once constraints.
+    Touches: `workers/runner.py:run()`, `workers/taskiq_app.py:broker`, `domains/webhooks/router.py:pull_tasks`, `alembic/versions/*:task_outbox`, `.env.example:TASK_RUNNER/TASK_PULL_SECRET`
+
+46. Verify pull-route guards and claim semantics
+    Check: Missing/wrong pull secret → 401 before any claim; concurrent pulls never double-execute (row lock held through completion or timeout-release); route-mode execution path calls the identical function objects as worker mode.
+    Method: Read pull-route guard order + claim query + runner dispatch table.
+
+47. Run both runners against the same workload to validate task 45
+    Input: Enqueue sync + notify intents; run once under `TASK_RUNNER=worker`, reset, run again under `TASK_RUNNER=route` via pull endpoint (including a double-pull race).
+    Expected: Identical end state both modes; race produces one execution + one noop-claim; failures land in dead-letter in both.
+    Validates: 45
+
+---
+Total: 25 builds + 11 verifications + 11 validations = 47 tasks
