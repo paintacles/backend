@@ -9,3 +9,7 @@ if grep -q "Text()" "$latest" && ! grep -q "^from sqlalchemy import Text" "$late
   sed -i 's/^import sqlalchemy as sa$/import sqlalchemy as sa\nfrom sqlalchemy import Text/' "$latest"
   echo "patched Text import in $latest"
 fi
+if grep -q "alter_column('order_events', 'kind'" "$latest"; then
+  echo "NOTE: $latest contains the order_events.kind enum alter."
+  echo "The PAYMENT_FAILED value is owned by the payments revision — remove the redundant pair."
+fi

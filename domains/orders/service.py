@@ -216,6 +216,16 @@ async def mark_refunded(
     return order
 
 
+async def record_adjustment(db: AsyncSession, order_id: UUID, actor: str, meta: dict) -> Order:
+    """Ledger-only note: no status change, always allowed, never silent."""
+    result = await db.execute(select(Order).where(Order.id == order_id))
+    order = result.scalar_one_or_none()
+    if order is None:
+        raise OrderNotFoundError(order_id)
+    await repository.record_event(db, order, OrderEventKind.ADJUSTMENT, actor, meta=meta)
+    return order
+
+
 async def get_order(db: AsyncSession, customer_id: UUID, order_id: UUID) -> Order:
     order = await repository.get_order(db, customer_id, order_id)
     if order is None:
