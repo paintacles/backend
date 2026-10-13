@@ -62,8 +62,8 @@ class TestAdapter:
         )
 
     def map_status(self, status_raw: str, has_tracking: bool) -> str | None:
-        if has_tracking:
-            return "shipped"
+        """Pure table lookup. Tracking-floor logic lives in the service."""
+        _ = has_tracking
         return {
             "created": "created",
             "routed": "routed",

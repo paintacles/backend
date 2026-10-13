@@ -153,6 +153,10 @@ async def apply_update(
         return None
     adapter = registry.get(provider)
     mapped = adapter.map_status(status_raw, has_tracking=tracking_number is not None)
+    if tracking_number is not None and mapped in ("created", "routed", "fulfilled", None):
+        # Tracking is proof of shipment: floor at shipped. Explicit
+        # delivered/cancelled/shipped pass through untouched.
+        mapped = "shipped"
     fulfillment.raw = {
         **(fulfillment.raw or {}),
         "last_report": raw or {},

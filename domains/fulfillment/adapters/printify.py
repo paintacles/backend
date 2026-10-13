@@ -124,8 +124,8 @@ class PrintifyAdapter:
         return self._to_order(data if isinstance(data, dict) else {})
 
     def map_status(self, status_raw: str, has_tracking: bool) -> str | None:
-        if has_tracking:
-            return "shipped"
+        """Pure table lookup. Tracking-floor logic lives in the service."""
+        _ = has_tracking
         return STATUS_MAP.get(status_raw)
 
     def parse_webhook(self, body: dict) -> ProviderWebhookEvent | None:

@@ -31,8 +31,17 @@ async def run_send_email(
                 text=text,
             )
             await session.commit()
-        except Exception:
-            await session.rollback()
+        except Exception as exc:
+            from domains.ops import service as ops_service
+
+            await ops_service.record_failure(
+                session,
+                "notify.send_email",
+                dedupe_key,
+                f"{type(exc).__name__}: {exc}",
+                {"to": to_email, "subject": subject},
+            )
+            await session.commit()
             raise
         return {"sent": ref is not None, "ref": ref}
 
