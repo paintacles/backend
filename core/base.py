@@ -6,8 +6,9 @@ in explicit order. Primary keys are UUID-based across core entities.
 """
 
 import uuid
+from datetime import datetime
 
-from sqlalchemy import MetaData, Uuid
+from sqlalchemy import DateTime, MetaData, Uuid, func
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 NAMING_CONVENTION = {
@@ -27,3 +28,14 @@ class IdMixin:
     """UUID primary key. Inherit on every core entity table."""
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+
+
+class TimestampMixin:
+    """Audit timestamps. created_at is immutable; updated_at tracks writes."""
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
