@@ -4,7 +4,7 @@ CURRENCY_SCALE = 100
 
 
 def to_minor(amount: float, scale: int = CURRENCY_SCALE) -> int:
-    return int(round(amount * scale))
+    return round(amount * scale)
 
 
 def to_major(minor: int, scale: int = CURRENCY_SCALE) -> float:

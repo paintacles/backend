@@ -1,12 +1,26 @@
-"""Paintacles API entrypoint.
+"""Paintacles API entrypoint — composition root only, no business logic.
 
-Skeleton wiring only: creates the FastAPI app and mounts one router per
-domain under /api/v1. No business logic lives here (principles: API-first,
-one capability consistent across surfaces).
+Principles: API-first (every domain mounted under /api/v1), fail closed
+(CORS allowlist, deny-by-default), instrumentation as product (request ids,
+security headers, JSON logs, Sentry, readiness probe).
 """
 
-from fastapi import FastAPI
+import os
 
+import sentry_sdk
+from fastapi import FastAPI, Response, status
+from fastapi.middleware.cors import CORSMiddleware
+from slowapi.errors import RateLimitExceeded
+from slowapi.middleware import SlowAPIMiddleware
+from sqlalchemy import text
+
+from core.config import ENV
+from core.db import engine
+from core.headers import SecureHeadersMiddleware
+from core.logging import configure as configure_logging
+from core.logging import get_logger
+from core.middleware import RequestIDMiddleware
+from core.rate_limit import limiter, rate_limit_handler
 from domains.catalog.router import router as catalog_router
 from domains.customers.router import router as customers_router
 from domains.fulfillment.router import router as fulfillment_router
@@ -15,12 +29,52 @@ from domains.orders.router import router as orders_router
 from domains.payments.router import router as payments_router
 from domains.webhooks.router import router as webhooks_router
 
+configure_logging(os.getenv("LOG_LEVEL", "INFO"))
+log = get_logger("paintacles.main")
+
+if dsn := os.getenv("SENTRY_DSN", ""):
+    sentry_sdk.init(
+        dsn=dsn,
+        environment=ENV,
+        traces_sample_rate=float(os.getenv("SENTRY_TRACES_SAMPLE_RATE", "0.1")),
+    )
+    log.info("sentry enabled")
+else:
+    log.warning("SENTRY_DSN unset — exception reporting disabled")
+
 app = FastAPI(title="Paintacles API", version="0.1.0")
+
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, rate_limit_handler)  # type: ignore[arg-type]
+
+origins = [o.strip() for o in os.getenv("CORS_ORIGINS", "").split(",") if o.strip()]
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=origins,  # empty allowlist = no cross-origin access
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+    allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "X-Request-ID"],
+)
+app.add_middleware(SecureHeadersMiddleware)
+app.add_middleware(RequestIDMiddleware)
+app.add_middleware(SlowAPIMiddleware)
 
 
 @app.get("/health", tags=["health"])
 def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@app.get("/ready", tags=["health"])
+async def ready(response: Response) -> dict[str, str]:
+    try:
+        async with engine.connect() as conn:
+            await conn.execute(text("SELECT 1"))
+    except Exception:
+        log.exception("readiness db check failed")
+        response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+        return {"status": "not_ready"}
+    return {"status": "ready"}
 
 
 app.include_router(catalog_router, prefix="/api/v1")
