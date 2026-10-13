@@ -1,6 +1,6 @@
 """Webhook data access: dedupe ledger reads/writes, claim listing."""
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domains.webhooks.models import ProcessedEvent, ProviderClaim
@@ -38,20 +38,25 @@ async def record(
     return event
 
 
-async def list_claims(db: AsyncSession, limit: int, offset: int) -> list[ProviderClaim]:
+async def list_claims(db: AsyncSession, limit: int, offset: int) -> tuple[list[ProviderClaim], int]:
     result = await db.execute(
         select(ProviderClaim)
         .order_by(ProviderClaim.created_at.desc(), ProviderClaim.id.desc())
         .limit(limit)
         .offset(offset)
     )
-    return list(result.scalars())
+    total = await db.scalar(select(func.count()).select_from(ProviderClaim))
+    return list(result.scalars()), total or 0
 
 
-async def recent_events(db: AsyncSession, limit: int) -> list[ProcessedEvent]:
+async def recent_events(
+    db: AsyncSession, page: int, page_size: int
+) -> tuple[list[ProcessedEvent], int]:
     result = await db.execute(
         select(ProcessedEvent)
         .order_by(ProcessedEvent.created_at.desc(), ProcessedEvent.id.desc())
-        .limit(limit)
+        .limit(page_size)
+        .offset((page - 1) * page_size)
     )
-    return list(result.scalars())
+    total = await db.scalar(select(func.count()).select_from(ProcessedEvent))
+    return list(result.scalars()), total or 0

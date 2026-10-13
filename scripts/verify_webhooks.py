@@ -162,7 +162,7 @@ async def main() -> None:
         )
         check("defect refund 200", r.status_code == 200, r.status_code)
         r = await c.get("/api/v1/webhooks/claims", headers=admin)
-        claims = r.json()
+        claims = r.json()["items"]
         check(
             "claim opened",
             len(claims) == 1 and claims[0]["kind"] == "defect" and claims[0]["status"] == "opened",

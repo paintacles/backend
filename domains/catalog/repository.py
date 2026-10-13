@@ -74,14 +74,17 @@ async def delete(db: AsyncSession, instance: object) -> None:
     await db.flush()
 
 
-async def list_collections(db: AsyncSession, limit: int, offset: int) -> list[Collection]:
+async def list_collections(
+    db: AsyncSession, limit: int, offset: int
+) -> tuple[list[Collection], int]:
     result = await db.execute(
         select(Collection)
         .order_by(Collection.created_at.desc(), Collection.id.desc())
         .limit(limit)
         .offset(offset)
     )
-    return list(result.scalars())
+    total = await db.scalar(select(func.count()).select_from(Collection))
+    return list(result.scalars()), total or 0
 
 
 async def get_variants_with_status(

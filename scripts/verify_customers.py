@@ -122,7 +122,7 @@ async def main() -> None:
         addr2 = r.json()["id"]
         check("second address default", r.json()["is_default"] is True)
         r = await c.get("/api/v1/customers/me/addresses", headers=ha)
-        defaults = [a for a in r.json() if a["is_default"]]
+        defaults = [a for a in r.json()["items"] if a["is_default"]]
         check(
             "exactly one default", len(defaults) == 1 and defaults[0]["id"] == addr2, len(defaults)
         )

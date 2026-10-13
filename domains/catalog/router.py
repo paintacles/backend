@@ -241,16 +241,18 @@ async def create_collection(
         raise _error(status.HTTP_409_CONFLICT, "slug_conflict", str(exc)) from exc
 
 
-@router.get("/collections", response_model=list[CollectionResponse])
+@router.get("/collections", response_model=PaginatedResponse[CollectionResponse])
 @limit("default")
 async def list_collections(
     request: Request,
     page: int = 1,
     page_size: int = 20,
     db: AsyncSession = Depends(get_db),
-) -> list[CollectionResponse]:
+) -> PaginatedResponse[CollectionResponse]:
     _ = request
-    return await service.list_collections(db, page, page_size)
+    params = PaginationParams(page=page, page_size=page_size)
+    items, total = await service.list_collections(db, params.page, params.page_size)
+    return PaginatedResponse.build(items, total, params)
 
 
 @router.post("/media/upload-grant", response_model=UploadGrantResponse)

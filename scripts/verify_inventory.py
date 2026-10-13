@@ -80,7 +80,7 @@ async def main() -> None:
         r = await c.get("/api/v1/inventory/levels/MP-A2")
         check(
             "levels carry timestamps",
-            len(r.json()) == 2 and all("updated_at" in l for l in r.json()),
+            r.json()["total"] == 2 and all("updated_at" in l for l in r.json()["items"]),
         )
 
         r = await c.post(

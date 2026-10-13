@@ -2,7 +2,7 @@
 
 from uuid import UUID
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domains.customers.models import Address, Customer
@@ -38,13 +38,20 @@ async def get_address(db: AsyncSession, customer_id: UUID, address_id: UUID) -> 
     return result.scalar_one_or_none()
 
 
-async def list_addresses(db: AsyncSession, customer_id: UUID) -> list[Address]:
+async def list_addresses(
+    db: AsyncSession, customer_id: UUID, limit: int, offset: int
+) -> tuple[list[Address], int]:
     result = await db.execute(
         select(Address)
         .where(Address.customer_id == customer_id)
         .order_by(Address.created_at, Address.id)
+        .limit(limit)
+        .offset(offset)
     )
-    return list(result.scalars())
+    total = await db.scalar(
+        select(func.count()).select_from(Address).where(Address.customer_id == customer_id)
+    )
+    return list(result.scalars()), total or 0
 
 
 async def clear_default(db: AsyncSession, customer_id: UUID) -> None:

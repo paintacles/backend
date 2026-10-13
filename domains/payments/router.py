@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from core.db import get_db
 from core.dependencies import require_customer
 from core.errors import AppError
+from core.pagination import PaginatedResponse, PaginationParams
 from core.rate_limit import limit
 from core.security import TokenPayload
 from domains.orders.errors import IllegalOrderTransitionError, OrderNotFoundError
@@ -86,17 +87,22 @@ async def refund_payment(
         raise AppError(status.HTTP_409_CONFLICT, "over_refund", str(exc)) from exc
 
 
-@router.get("/{payment_id}/transactions", response_model=list[TransactionResponse])
+@router.get("/{payment_id}/transactions", response_model=PaginatedResponse[TransactionResponse])
 @limit("default")
 async def list_transactions(
     request: Request,
     payment_id: UUID,
+    page: int = 1,
+    page_size: int = 20,
     payload: TokenPayload = Depends(require_customer),
     db: AsyncSession = Depends(get_db),
-) -> list[TransactionResponse]:
+) -> PaginatedResponse[TransactionResponse]:
     _ = request
+    params = PaginationParams(page=page, page_size=page_size)
     try:
-        payment = await service.transactions(db, UUID(payload.sub), payment_id)
+        items, total = await service.transactions(
+            db, UUID(payload.sub), payment_id, params.page, params.page_size
+        )
     except PaymentNotFoundError as exc:
         raise AppError(status.HTTP_404_NOT_FOUND, "payment_not_found", str(exc)) from exc
-    return list(payment.transactions)
+    return PaginatedResponse.build(items, total, params)

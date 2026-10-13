@@ -22,3 +22,14 @@ class ClaimResponse(BaseModel):
 
 class ClaimStatusUpdate(BaseModel):
     status: str = Field(..., pattern=r"^(approved|denied)$")
+
+
+class ProcessedEventResponse(BaseModel):
+    id: UUID
+    provider: str
+    event_id: str
+    applied: bool
+    note: str | None
+    created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)

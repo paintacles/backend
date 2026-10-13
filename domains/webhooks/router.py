@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from core.db import get_db
 from core.dependencies import require_admin
 from core.errors import AppError
+from core.pagination import PaginatedResponse, PaginationParams
 from core.rate_limit import limit
 from core.security import TokenPayload
 from domains.webhooks import service
@@ -20,7 +21,7 @@ from domains.webhooks.errors import (
     ClaimNotFoundError,
     UnknownProviderError,
 )
-from domains.webhooks.schemas import ClaimResponse, ClaimStatusUpdate
+from domains.webhooks.schemas import ClaimResponse, ClaimStatusUpdate, ProcessedEventResponse
 
 router = APIRouter(prefix="/webhooks", tags=["webhooks"])
 
@@ -72,7 +73,7 @@ async def printify_hook(request: Request, db: AsyncSession = Depends(get_db)) ->
     return await _ingest("printify", request, db)
 
 
-@router.get("/claims", response_model=list[ClaimResponse])
+@router.get("/claims", response_model=PaginatedResponse[ClaimResponse])
 @limit("default")
 async def list_claims(
     request: Request,
@@ -80,10 +81,12 @@ async def list_claims(
     page_size: int = 20,
     payload: TokenPayload = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
-) -> list[ClaimResponse]:
+) -> PaginatedResponse[ClaimResponse]:
     _ = request
     _ = payload
-    return await service.list_claims(db, page_size, (page - 1) * page_size)
+    params = PaginationParams(page=page, page_size=page_size)
+    items, total = await service.list_claims(db, params.page, params.page_size)
+    return PaginatedResponse.build(items, total, params)
 
 
 @router.post("/claims/{claim_id}/status", response_model=ClaimResponse)
@@ -104,15 +107,19 @@ async def update_claim(
         raise AppError(status.HTTP_409_CONFLICT, "claim_transition_invalid", str(exc)) from exc
 
 
-@router.get("/events", response_model=dict)
+@router.get("/events", response_model=PaginatedResponse[ProcessedEventResponse])
 @limit("default")
 async def recent_events(
     request: Request,
+    page: int = 1,
+    page_size: int = 20,
     payload: TokenPayload = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
-) -> dict:
+) -> PaginatedResponse[ProcessedEventResponse]:
     _ = request
     _ = payload
     from domains.webhooks import repository
 
-    return {"events": [e.event_id for e in await repository.recent_events(db, 50)]}
+    params = PaginationParams(page=page, page_size=page_size)
+    items, total = await repository.recent_events(db, params.page, params.page_size)
+    return PaginatedResponse.build(items, total, params)
