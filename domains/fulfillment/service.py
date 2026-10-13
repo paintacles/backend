@@ -220,6 +220,13 @@ async def get_for_order(db: AsyncSession, order_id: UUID) -> Fulfillment:
     return fulfillment
 
 
+async def get_by_provider_id_safe(
+    db: AsyncSession, provider: str, provider_order_id: str
+) -> Fulfillment | None:
+    """Non-raising lookup for webhook dispatch (unknown ids record, never 500)."""
+    return await repository.get_by_provider_id(db, provider, provider_order_id)
+
+
 async def get_for_customer(db: AsyncSession, customer_id: UUID, order_id: UUID) -> Fulfillment:
     order = await _load_order(db, order_id)
     if order.customer_id != customer_id:

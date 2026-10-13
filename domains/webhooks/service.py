@@ -1,0 +1,131 @@
+"""Webhook ingestion: shared-secret gate, dedupe, fetch-and-confirm, dispatch.
+
+Every inbound body lands in processed_events exactly once (unique provider
++ event_id). Application order: parse → dedupe → confirm against the
+provider API → dispatch. Confirmation failure quarantines (202 recorded,
+nothing applied) instead of failing loudly — providers retry webhooks, and
+a 500 loop helps nobody.
+"""
+
+import hashlib
+import hmac
+import os
+from uuid import UUID
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from domains.fulfillment import service as fulfillment_service
+from domains.orders import service as orders_service
+from domains.webhooks import repository
+from domains.webhooks.errors import BadSharedSecretError, ClaimNotFoundError, UnknownProviderError
+from domains.webhooks.models import ClaimStatus, ProviderClaim
+from shared.providers import ProviderNotFound
+
+_PROVIDERS = ("printful", "printify", "test")
+
+
+def check_shared_secret(provided: str | None) -> None:
+    expected = os.getenv("WEBHOOK_SHARED_SECRET", "")
+    if not expected:
+        return  # unset: gate open, logged at startup by the route layer note
+    if not provided or not hmac.compare_digest(provided, expected):
+        raise BadSharedSecretError()
+
+
+async def ingest(db: AsyncSession, provider: str, body: dict, actor: str) -> tuple[bool, str]:
+    """Returns (applied, note). Never raises on provider-shaped problems."""
+    if provider not in _PROVIDERS:
+        raise UnknownProviderError(provider)
+    from domains.fulfillment.adapters import registry
+
+    adapter = registry.get(provider)
+    event = adapter.parse_webhook(body)
+    if event is None:
+        await repository.record(
+            db, provider, _fallback_id(body), applied=False, note="unrecognized shape"
+        )
+        return False, "unrecognized shape recorded"
+
+    seen = await repository.get_event(db, provider, event.event_id)
+    if seen is not None:
+        return False, "duplicate acknowledged"
+
+    # Fetch-and-confirm: the event must describe an order the provider knows.
+    confirmed_id: str | None = None
+    if event.provider_order_id is not None:
+        try:
+            live = await adapter.get_order(provider_order_id=event.provider_order_id)
+            if live.provider_order_id == event.provider_order_id:
+                confirmed_id = live.provider_order_id
+        except ProviderNotFound, Exception:
+            confirmed_id = None
+    if event.provider_order_id is not None and confirmed_id is None:
+        await repository.record(
+            db, provider, event.event_id, applied=False, note="unconfirmed quarantined", raw=body
+        )
+        return False, "unconfirmed quarantined"
+
+    await repository.record(db, provider, event.event_id, applied=True, raw=body)
+    await _dispatch(db, provider, event, actor)
+    return True, "applied"
+
+
+def _fallback_id(body: dict) -> str:
+    digest = hashlib.sha256(str(sorted(body.items())).encode()).hexdigest()[:32]
+    return f"unknown:{digest}"
+
+
+async def _dispatch(db: AsyncSession, provider: str, event: object, actor: str) -> None:
+    from shared.providers import ProviderWebhookEvent
+
+    assert isinstance(event, ProviderWebhookEvent)
+    etype = event.event_type
+    if event.provider_order_id is None:
+        return
+    if "refund" in etype:
+        fulfillment = await fulfillment_service.get_by_provider_id_safe(
+            db, provider, event.provider_order_id
+        )
+        if fulfillment is not None:
+            await orders_service.record_adjustment(
+                db,
+                fulfillment.order_id,
+                actor,
+                {"provider_refund_event": etype, "raw_status": event.status_raw},
+            )
+        return
+    await fulfillment_service.apply_update(
+        db,
+        provider,
+        event.provider_order_id,
+        event.status_raw or "",
+        tracking_number=event.tracking_number,
+        raw=event.raw,
+        actor=actor,
+    )
+
+
+async def update_claim(
+    db: AsyncSession, claim_id: UUID, status_raw: str, actor: str
+) -> ProviderClaim:
+    result = await db.execute(select(ProviderClaim).where(ProviderClaim.id == claim_id))
+    claim = result.scalar_one_or_none()
+    if claim is None:
+        raise ClaimNotFoundError(claim_id)
+    try:
+        status = ClaimStatus(status_raw)
+    except ValueError as exc:
+        raise ValueError(f"unknown claim status: {status_raw}") from exc
+    if claim.status != ClaimStatus.OPENED:
+        raise ValueError(f"claim already {claim.status.value}")
+    claim.status = status
+    await repository.save(db, claim)
+    await orders_service.record_adjustment(
+        db, claim.order_id, actor, {"claim": str(claim.id), "status": status.value}
+    )
+    return claim
+
+
+async def list_claims(db: AsyncSession, limit: int, offset: int) -> list[ProviderClaim]:
+    return await repository.list_claims(db, limit, offset)

@@ -7,6 +7,7 @@ normalized shape so handler logic is testable without providers.
 
 from shared.providers import (
     CreateOrder,
+    ProviderNotFound,
     ProviderOrder,
     ProviderWebhookEvent,
 )
@@ -15,9 +16,10 @@ from shared.providers import (
 class TestAdapter:
     name = "test"
 
-    def __init__(self) -> None:
-        self._orders: dict[str, dict] = {}
-        self._polls: dict[str, int] = {}
+    # Class-level store: registry.get() mints a fresh instance per call, and
+    # route-then-reconcile must observe the same provider-side state.
+    _orders: dict[str, dict] = {}
+    _polls: dict[str, int] = {}
 
     async def create_order(self, payload: CreateOrder) -> ProviderOrder:
         data = {
@@ -25,22 +27,24 @@ class TestAdapter:
             "status": "created",
             "tracking_number": None,
         }
-        self._orders[data["id"]] = data
-        self._polls[data["id"]] = 0
+        TestAdapter._orders[data["id"]] = data
+        TestAdapter._polls[data["id"]] = 0
         return self._to_order(data)
 
     async def cancel_order(self, *, provider_order_id: str) -> ProviderOrder:
-        data = self._orders.get(provider_order_id, {"id": provider_order_id})
+        data = TestAdapter._orders.get(provider_order_id, {"id": provider_order_id})
         if data.get("status") != "delivered":
             data["status"] = "cancelled"
         return self._to_order(data)
 
     async def get_order(self, *, provider_order_id: str) -> ProviderOrder:
-        data = self._orders.get(provider_order_id, {"id": provider_order_id, "status": "unknown"})
+        if provider_order_id not in TestAdapter._orders:
+            raise ProviderNotFound(f"unknown test order: {provider_order_id}")
+        data = TestAdapter._orders[provider_order_id]
         if data["status"] not in ("cancelled", "delivered"):
-            self._polls[provider_order_id] = self._polls.get(provider_order_id, 0) + 1
+            TestAdapter._polls[provider_order_id] = TestAdapter._polls.get(provider_order_id, 0) + 1
             flow = ["created", "routed", "shipped", "delivered"]
-            data["status"] = flow[min(self._polls[provider_order_id], 3)]
+            data["status"] = flow[min(TestAdapter._polls[provider_order_id], 3)]
             if data["status"] in ("shipped", "delivered") and not data.get("tracking_number"):
                 data["tracking_number"] = f"TEST{provider_order_id[-6:]}"
         return self._to_order(data)
@@ -58,7 +62,14 @@ class TestAdapter:
     def map_status(self, status_raw: str, has_tracking: bool) -> str | None:
         if has_tracking:
             return "shipped"
-        return {"created": "created", "routed": "routed", "cancelled": "cancelled"}.get(status_raw)
+        return {
+            "created": "created",
+            "routed": "routed",
+            "fulfilled": "fulfilled",
+            "shipped": "shipped",
+            "delivered": "delivered",
+            "cancelled": "cancelled",
+        }.get(status_raw)
 
     def parse_webhook(self, body: dict) -> ProviderWebhookEvent | None:
         if body.get("provider") != "test" or "event_id" not in body:
