@@ -1,0 +1,61 @@
+"""Fulfillment data access."""
+
+from uuid import UUID
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from domains.fulfillment.models import Fulfillment, ProviderVariantMap
+
+
+async def save(db: AsyncSession, *instances: object) -> None:
+    db.add_all(instances)
+    await db.flush()
+    for instance in instances:
+        await db.refresh(instance)
+
+
+async def get_for_order(db: AsyncSession, order_id: UUID) -> Fulfillment | None:
+    result = await db.execute(select(Fulfillment).where(Fulfillment.order_id == order_id))
+    return result.scalar_one_or_none()
+
+
+async def get_by_provider_id(
+    db: AsyncSession, provider: str, provider_order_id: str
+) -> Fulfillment | None:
+    result = await db.execute(
+        select(Fulfillment).where(
+            Fulfillment.provider == provider,
+            Fulfillment.provider_order_id == provider_order_id,
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def get_map(db: AsyncSession, variant_id: UUID, provider: str) -> ProviderVariantMap | None:
+    result = await db.execute(
+        select(ProviderVariantMap).where(
+            ProviderVariantMap.variant_id == variant_id,
+            ProviderVariantMap.provider == provider,
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def upsert_map(
+    db: AsyncSession, variant_id: UUID, provider: str, provider_variant_id: str, print_files: dict
+) -> ProviderVariantMap:
+    existing = await get_map(db, variant_id, provider)
+    if existing is None:
+        row = ProviderVariantMap(
+            variant_id=variant_id,
+            provider=provider,
+            provider_variant_id=provider_variant_id,
+            print_files=print_files,
+        )
+        await save(db, row)
+        return row
+    existing.provider_variant_id = provider_variant_id
+    existing.print_files = print_files
+    await save(db, existing)
+    return existing
