@@ -22,9 +22,9 @@ from core.logging import configure as configure_logging
 from core.logging import get_logger
 from core.middleware import RequestIDMiddleware
 from core.rate_limit import limiter, rate_limit_handler
+from domains.admin.router import router as admin_router
 from domains.catalog.router import router as catalog_router
 from domains.customers.router import router as customers_router
-from domains.admin.router import router as admin_router
 from domains.fulfillment.router import router as fulfillment_router
 from domains.inventory.router import router as inventory_router
 from domains.orders.router import router as orders_router
