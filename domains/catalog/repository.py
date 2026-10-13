@@ -14,6 +14,7 @@ from domains.catalog.models import (
     Collection,
     CollectionMember,
     Product,
+    ProductStatus,
     Variant,
 )
 
@@ -81,6 +82,22 @@ async def list_collections(db: AsyncSession, limit: int, offset: int) -> list[Co
         .offset(offset)
     )
     return list(result.scalars())
+
+
+async def get_variants_with_status(
+    db: AsyncSession, variant_ids: list[UUID]
+) -> dict[UUID, tuple[Variant, ProductStatus]]:
+    """Bulk variant load for checkout, with each parent product's status."""
+    if not variant_ids:
+        return {}
+    rows = (
+        await db.execute(
+            select(Variant, Product.status)
+            .join(Product, Product.id == Variant.product_id)
+            .where(Variant.id.in_(variant_ids))
+        )
+    ).all()
+    return {variant.id: (variant, status) for variant, status in rows}
 
 
 async def get_collection(db: AsyncSession, collection_id: UUID) -> Collection | None:
