@@ -15,12 +15,14 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+import httpx2
+
 from domains.fulfillment import service as fulfillment_service
 from domains.orders import service as orders_service
 from domains.webhooks import repository
 from domains.webhooks.errors import BadSharedSecretError, ClaimNotFoundError, UnknownProviderError
 from domains.webhooks.models import ClaimStatus, ProviderClaim
-from shared.providers import ProviderNotFound
+from shared.providers import ProviderError, ProviderNotFound
 
 _PROVIDERS = ("printful", "printify", "test")
 
@@ -58,7 +60,7 @@ async def ingest(db: AsyncSession, provider: str, body: dict, actor: str) -> tup
             live = await adapter.get_order(provider_order_id=event.provider_order_id)
             if live.provider_order_id == event.provider_order_id:
                 confirmed_id = live.provider_order_id
-        except ProviderNotFound, Exception:
+        except (ProviderNotFound, ProviderError, httpx2.HTTPError):
             confirmed_id = None
     if event.provider_order_id is not None and confirmed_id is None:
         await repository.record(
