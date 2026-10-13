@@ -4,6 +4,7 @@ Every ledgered event carries an actor of the form <scope>:<id>:
 - customer:<uuid> — the buyer who caused it
 - admin:<uuid|token-sub> — the operator who caused it
 - provider:<name> — a POD provider webhook or sync
+- sync:<name> — a reconciliation sweep (provider status polling)
 - task:<name> — a background task
 - system:<name> — seeds, migrations backfills, tests
 
@@ -14,7 +15,7 @@ through it, and it rejects unattributed actors loudly.
 
 import re
 
-_ACTOR_RE = re.compile(r"^(customer|admin|provider|task|system):[A-Za-z0-9_.@-]{1,255}$")
+_ACTOR_RE = re.compile(r"^(customer|admin|provider|sync|task|system):[A-Za-z0-9_.@-]{1,255}$")
 
 
 def check_actor(actor: str) -> str:
