@@ -1,11 +1,9 @@
 """Shared pagination contract. All list endpoints paginate."""
 
 from math import ceil
-from typing import Generic, Self, TypeVar
+from typing import Self
 
 from pydantic import BaseModel, Field
-
-T = TypeVar("T")
 
 
 class PaginationParams(BaseModel):
@@ -13,7 +11,7 @@ class PaginationParams(BaseModel):
     page_size: int = Field(20, ge=1, le=100)
 
 
-class PaginatedResponse(BaseModel, Generic[T]):
+class PaginatedResponse[T](BaseModel):
     items: list[T]
     total: int
     page: int
