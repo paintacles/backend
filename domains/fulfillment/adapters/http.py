@@ -38,6 +38,6 @@ async def request(
 def _safe_body(response: httpx2.Response) -> dict:
     try:
         body = response.json()
-        return body if isinstance(body, dict) else {"body": body}
-    except Exception:
+    except ValueError:
         return {"text": response.text[:500]}
+    return body if isinstance(body, dict) else {"body": body}
