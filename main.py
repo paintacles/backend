@@ -16,6 +16,7 @@ from sqlalchemy import text
 
 from core.config import ENV
 from core.db import engine
+from core.errors import AppError, app_error_handler
 from core.headers import SecureHeadersMiddleware
 from core.logging import configure as configure_logging
 from core.logging import get_logger
@@ -46,6 +47,7 @@ app = FastAPI(title="Paintacles API", version="0.1.0")
 
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, rate_limit_handler)  # type: ignore[arg-type]
+app.add_exception_handler(AppError, app_error_handler)
 
 origins = [o.strip() for o in os.getenv("CORS_ORIGINS", "").split(",") if o.strip()]
 app.add_middleware(
