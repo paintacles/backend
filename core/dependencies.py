@@ -5,10 +5,10 @@ the wrong role → 403. Services additionally enforce ownership (e.g. cart
 belongs to payload.sub); the dependency layer only settles identity + role.
 """
 
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from core.errors import ErrorDetail, ErrorResponse
+from core.errors import AppError
 from core.security import (
     ExpiredTokenError,
     InvalidTokenError,
@@ -20,11 +20,8 @@ from core.security import (
 _bearer = HTTPBearer(auto_error=False)
 
 
-def _error(status_code: int, code: str, message: str) -> HTTPException:
-    return HTTPException(
-        status_code=status_code,
-        detail=ErrorResponse(error=ErrorDetail(code=code, message=message)).model_dump(),
-    )
+def _error(status_code: int, code: str, message: str) -> AppError:
+    return AppError(status_code=status_code, code=code, message=message)
 
 
 def get_bearer(
