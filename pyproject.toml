@@ -38,7 +38,7 @@ asyncio_mode = "auto"
 [tool.ruff]
 target-version = "py314"
 line-length = 100
-exclude = [".agents/**", ".venv/**"]
+exclude = [".agents/**", ".venv/**", "alembic/versions/**"]
 
 [tool.ruff.lint]
 ignore = ["B008"]  # Depends() in defaults is mandatory FastAPI idiom
