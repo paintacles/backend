@@ -28,6 +28,7 @@ from core.base import Base
 # diffs depend on every built slice being imported here exactly once.
 MODELS_MODULES: tuple[str, ...] = (
     "domains.catalog.models",
+    "domains.catalog.artwork_models",
     "domains.customers.models",
     "domains.inventory.models",
     "domains.orders.models",
