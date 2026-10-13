@@ -1,0 +1,72 @@
+"""Payment persistence: intents, transactions, reason-coded refunds.
+
+The PSP sits behind the PaymentProvider protocol (providers.py); this domain
+only records money movement. TestProvider settles instantly for dev.
+"""
+
+import enum
+import uuid
+from datetime import datetime
+
+from sqlalchemy import DateTime, Enum, ForeignKey, Integer, String, func
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from core.base import Base, IdMixin, TimestampMixin
+
+
+class PaymentStatus(str, enum.Enum):
+    PENDING = "pending"
+    CONFIRMED = "confirmed"
+    FAILED = "failed"
+    REFUNDED = "refunded"
+    PARTIALLY_REFUNDED = "partially_refunded"
+
+
+class RefundReason(str, enum.Enum):
+    DEFECT = "defect"
+    LOST = "lost"
+    PREFERENCE = "preference"
+    CANCEL_PRE_PRODUCTION = "cancel_pre_production"
+
+
+class Payment(IdMixin, TimestampMixin, Base):
+    __tablename__ = "payments"
+
+    order_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("orders.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    amount_minor: Mapped[int] = mapped_column(Integer, nullable=False)
+    currency: Mapped[str] = mapped_column(String(3), nullable=False, default="USD")
+    status: Mapped[PaymentStatus] = mapped_column(
+        Enum(PaymentStatus, name="payment_status"), nullable=False, default=PaymentStatus.PENDING
+    )
+    provider: Mapped[str] = mapped_column(String(32), nullable=False, default="test")
+    provider_ref: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
+    transactions: Mapped[list[PaymentTransaction]] = relationship(
+        back_populates="payment",
+        cascade="all, delete-orphan",
+        order_by="PaymentTransaction.created_at",
+    )
+
+
+class PaymentTransaction(IdMixin, Base):
+    """Append-only money ledger: every charge/refund attempt lands here."""
+
+    __tablename__ = "payment_transactions"
+
+    payment_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("payments.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    amount_minor: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    reason: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    provider_ref: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    raw: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default="{}")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    payment: Mapped[Payment] = relationship(back_populates="transactions")

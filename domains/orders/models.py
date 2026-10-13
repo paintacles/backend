@@ -34,6 +34,7 @@ class OrderStatus(str, enum.Enum):
 class OrderEventKind(str, enum.Enum):
     CREATED = "created"
     PAID = "paid"
+    PAYMENT_FAILED = "payment_failed"
     ROUTED = "routed"
     FULFILLED = "fulfilled"
     CANCELLED = "cancelled"
