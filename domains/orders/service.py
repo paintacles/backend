@@ -181,6 +181,16 @@ async def mark_paid(db: AsyncSession, order_id: UUID, actor: str, amount: int) -
     return await _transition(db, order_id, OrderStatus.PAID, actor, amount)
 
 
+async def record_failure(db: AsyncSession, order_id: UUID, actor: str) -> Order:
+    """Failed charge: order stays payable; the attempt is ledgered as an event."""
+    result = await db.execute(select(Order).where(Order.id == order_id))
+    order = result.scalar_one_or_none()
+    if order is None:
+        raise OrderNotFoundError(order_id)
+    await repository.record_event(db, order, OrderEventKind.PAYMENT_FAILED, actor)
+    return order
+
+
 async def mark_routed(db: AsyncSession, order_id: UUID, actor: str) -> Order:
     return await _transition(db, order_id, OrderStatus.ROUTED, actor)
 
