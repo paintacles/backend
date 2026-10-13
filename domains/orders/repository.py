@@ -1,0 +1,98 @@
+"""Order data access. Owner scoping on every read; idempotency lookup first."""
+
+from uuid import UUID
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from domains.orders.models import Cart, CartItem, Order, OrderEvent
+
+_ORDER_DETAIL = (
+    selectinload(Order.items),
+    selectinload(Order.events),
+)
+
+
+async def save(db: AsyncSession, *instances: object) -> None:
+    db.add_all(instances)
+    await db.flush()
+    for instance in instances:
+        await db.refresh(instance)
+
+
+async def get_cart(db: AsyncSession, customer_id: UUID, cart_id: UUID) -> Cart | None:
+    result = await db.execute(
+        select(Cart)
+        .options(selectinload(Cart.items))
+        .where(Cart.id == cart_id, Cart.customer_id == customer_id)
+    )
+    return result.scalar_one_or_none()
+
+
+async def get_cart_item(db: AsyncSession, cart_id: UUID, variant_id: UUID) -> CartItem | None:
+    result = await db.execute(
+        select(CartItem).where(CartItem.cart_id == cart_id, CartItem.variant_id == variant_id)
+    )
+    return result.scalar_one_or_none()
+
+
+async def get_order(db: AsyncSession, customer_id: UUID, order_id: UUID) -> Order | None:
+    result = await db.execute(
+        select(Order)
+        .options(*_ORDER_DETAIL)
+        .where(Order.id == order_id, Order.customer_id == customer_id)
+    )
+    return result.scalar_one_or_none()
+
+
+async def get_order_by_key(
+    db: AsyncSession, customer_id: UUID, idempotency_key: str
+) -> Order | None:
+    result = await db.execute(
+        select(Order)
+        .options(*_ORDER_DETAIL)
+        .where(Order.customer_id == customer_id, Order.idempotency_key == idempotency_key)
+    )
+    return result.scalar_one_or_none()
+
+
+async def list_orders(
+    db: AsyncSession, customer_id: UUID, limit: int, offset: int
+) -> tuple[list[Order], int]:
+    items = (
+        await db.execute(
+            select(Order)
+            .options(*_ORDER_DETAIL)
+            .where(Order.customer_id == customer_id)
+            .order_by(Order.created_at.desc(), Order.id.desc())
+            .limit(limit)
+            .offset(offset)
+        )
+    ).scalars()
+    total = await db.scalar(
+        select(func.count()).select_from(Order).where(Order.customer_id == customer_id)
+    )
+    return list(items), total or 0
+
+
+async def order_number_taken(db: AsyncSession, order_number: str) -> bool:
+    return (
+        await db.execute(select(Order.id).where(Order.order_number == order_number).limit(1))
+    ).scalar_one_or_none() is not None
+
+
+async def record_event(
+    db: AsyncSession,
+    order: Order,
+    kind: object,
+    actor: str,
+    amount_minor: int | None = None,
+    meta: dict | None = None,
+) -> OrderEvent:
+    event = OrderEvent(
+        order_id=order.id, kind=kind, actor=actor, amount_minor=amount_minor, meta=meta or {}
+    )
+    db.add(event)
+    await db.flush()
+    return event

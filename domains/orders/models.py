@@ -1,0 +1,137 @@
+"""Order persistence: carts, orders with frozen snapshots, ledger events.
+
+Snapshots, not references: unit prices, address, and the full price
+breakdown are frozen at checkout. Later catalog/address edits can never
+rewrite what the customer agreed to. Orders are never hard-deleted.
+"""
+
+import enum
+import uuid
+from datetime import datetime
+
+from sqlalchemy import DateTime, Enum, ForeignKey, Integer, String, UniqueConstraint, func
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from core.base import Base, IdMixin, TimestampMixin
+
+
+class CartStatus(str, enum.Enum):
+    ACTIVE = "active"
+    CONVERTED = "converted"
+    ABANDONED = "abandoned"
+
+
+class OrderStatus(str, enum.Enum):
+    PENDING_PAYMENT = "pending_payment"
+    PAID = "paid"
+    ROUTED = "routed"
+    FULFILLED = "fulfilled"
+    CANCELLED = "cancelled"
+    REFUNDED = "refunded"
+
+
+class OrderEventKind(str, enum.Enum):
+    CREATED = "created"
+    PAID = "paid"
+    ROUTED = "routed"
+    FULFILLED = "fulfilled"
+    CANCELLED = "cancelled"
+    REFUNDED = "refunded"
+    ADJUSTMENT = "adjustment"
+
+
+class Cart(IdMixin, TimestampMixin, Base):
+    __tablename__ = "carts"
+
+    customer_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("customers.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    status: Mapped[CartStatus] = mapped_column(
+        Enum(CartStatus, name="cart_status"), nullable=False, default=CartStatus.ACTIVE
+    )
+
+    items: Mapped[list[CartItem]] = relationship(
+        back_populates="cart", cascade="all, delete-orphan", order_by="CartItem.created_at"
+    )
+
+
+class CartItem(IdMixin, TimestampMixin, Base):
+    __tablename__ = "cart_items"
+    __table_args__ = (UniqueConstraint("cart_id", "variant_id", name="uq_cart_variant"),)
+
+    cart_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("carts.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    variant_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("variants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    quantity: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+
+    cart: Mapped[Cart] = relationship(back_populates="items")
+
+
+class Order(IdMixin, TimestampMixin, Base):
+    __tablename__ = "orders"
+    __table_args__ = (
+        UniqueConstraint("customer_id", "idempotency_key", name="uq_order_idempotency"),
+    )
+
+    order_number: Mapped[str] = mapped_column(String(32), unique=True, nullable=False, index=True)
+    customer_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("customers.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    status: Mapped[OrderStatus] = mapped_column(
+        Enum(OrderStatus, name="order_status"), nullable=False, default=OrderStatus.PENDING_PAYMENT
+    )
+    idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    total_minor: Mapped[int] = mapped_column(Integer, nullable=False)
+    currency: Mapped[str] = mapped_column(String(3), nullable=False, default="USD")
+    provider: Mapped[str] = mapped_column(String(32), nullable=False)
+    shipping_address: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    price_breakdown: Mapped[dict] = mapped_column(JSONB, nullable=False)
+
+    items: Mapped[list[OrderItem]] = relationship(
+        back_populates="order", cascade="all, delete-orphan", order_by="OrderItem.created_at"
+    )
+    events: Mapped[list[OrderEvent]] = relationship(
+        back_populates="order", cascade="all, delete-orphan", order_by="OrderEvent.created_at"
+    )
+
+
+class OrderItem(IdMixin, TimestampMixin, Base):
+    __tablename__ = "order_items"
+
+    order_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("orders.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    variant_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("variants.id", ondelete="SET NULL"), nullable=True
+    )
+    sku: Mapped[str] = mapped_column(String(128), nullable=False)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    quantity: Mapped[int] = mapped_column(Integer, nullable=False)
+    unit_minor: Mapped[int] = mapped_column(Integer, nullable=False)
+
+    order: Mapped[Order] = relationship(back_populates="items")
+
+
+class OrderEvent(IdMixin, Base):
+    """Append-only ledger. No update or delete path exists by design."""
+
+    __tablename__ = "order_events"
+
+    order_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("orders.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    kind: Mapped[OrderEventKind] = mapped_column(
+        Enum(OrderEventKind, name="order_event_kind"), nullable=False
+    )
+    amount_minor: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    actor: Mapped[str] = mapped_column(String(255), nullable=False)
+    meta: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default="{}")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    order: Mapped[Order] = relationship(back_populates="events")
