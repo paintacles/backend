@@ -1,0 +1,99 @@
+"""Alembic environment: async engine, single Base, ordered model registration.
+
+Principles applied:
+- Normalization: one metadata (core.base.Base) — every domain registers here.
+- Invariant preservation: DATABASE_URL is resolved in exactly one place.
+- Fail fast: real import errors in domain models raise; only genuinely
+  absent (not-yet-built) slices are skipped.
+"""
+
+import asyncio
+import importlib
+import importlib.util
+import os
+import sys
+from logging.config import fileConfig
+
+from sqlalchemy import pool
+from sqlalchemy.engine import Connection
+from sqlalchemy.ext.asyncio import async_engine_from_config
+
+from alembic import context
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from core.base import Base
+
+# Explicit registration order. Preserved as slices land; autogenerate
+# diffs depend on every built slice being imported here exactly once.
+MODELS_MODULES: tuple[str, ...] = (
+    "domains.catalog.models",
+    "domains.customers.models",
+    "domains.inventory.models",
+    "domains.orders.models",
+    "domains.payments.models",
+    "domains.fulfillment.models",
+    "domains.webhooks.models",
+)
+
+
+def _register_models() -> None:
+    for module in MODELS_MODULES:
+        if importlib.util.find_spec(module) is None:
+            continue  # slice not built yet
+        importlib.import_module(module)
+
+
+config = context.config
+if config.config_file_name is not None:
+    fileConfig(config.config_file_name)
+
+# Single source of truth for the URL: env wins, ini is the fallback.
+config.set_main_option(
+    "sqlalchemy.url",
+    os.getenv("DATABASE_URL", config.get_main_option("sqlalchemy.url")),
+)
+
+_register_models()
+target_metadata = Base.metadata
+
+
+def run_migrations_offline() -> None:
+    context.configure(
+        url=config.get_main_option("sqlalchemy.url"),
+        target_metadata=target_metadata,
+        literal_binds=True,
+        dialect_opts={"paramstyle": "named"},
+        compare_type=True,
+        compare_server_default=True,
+    )
+    with context.begin_transaction():
+        context.run_migrations()
+
+
+def do_run_migrations(connection: Connection) -> None:
+    context.configure(
+        connection=connection,
+        target_metadata=target_metadata,
+        compare_type=True,
+        compare_server_default=True,
+    )
+    with context.begin_transaction():
+        context.run_migrations()
+
+
+async def run_migrations_online() -> None:
+    connectable = async_engine_from_config(
+        config.get_section(config.config_ini_section, {}),
+        prefix="sqlalchemy.",
+        poolclass=pool.NullPool,
+    )
+    async with connectable.connect() as connection:
+        await connection.run_sync(do_run_migrations)
+    await connectable.dispose()
+
+
+if context.is_offline_mode():
+    run_migrations_offline()
+else:
+    asyncio.run(run_migrations_online())
