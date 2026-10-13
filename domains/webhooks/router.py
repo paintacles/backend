@@ -3,6 +3,7 @@ the service; an optional operator shared secret gates all three endpoints.
 Claim reads/transitions are admin-only.
 """
 
+import json
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request, status
@@ -33,7 +34,7 @@ async def _ingest(provider: str, request: Request, db: AsyncSession) -> dict:
         ) from None
     try:
         body = await request.json()
-    except Exception:
+    except json.JSONDecodeError:
         raise AppError(
             status.HTTP_400_BAD_REQUEST, "bad_webhook_body", "Body must be JSON"
         ) from None

@@ -5,6 +5,8 @@ calls; cancel anytime before delivered. Webhook parsing mirrors the
 normalized shape so handler logic is testable without providers.
 """
 
+from typing import ClassVar
+
 from shared.providers import (
     CreateOrder,
     ProviderNotFound,
@@ -18,8 +20,8 @@ class TestAdapter:
 
     # Class-level store: registry.get() mints a fresh instance per call, and
     # route-then-reconcile must observe the same provider-side state.
-    _orders: dict[str, dict] = {}
-    _polls: dict[str, int] = {}
+    _orders: ClassVar[dict[str, dict]] = {}
+    _polls: ClassVar[dict[str, int]] = {}
 
     async def create_order(self, payload: CreateOrder) -> ProviderOrder:
         data = {
