@@ -12,10 +12,9 @@ import hmac
 import os
 from uuid import UUID
 
+import httpx2
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-
-import httpx2
 
 from domains.fulfillment import service as fulfillment_service
 from domains.orders import service as orders_service
@@ -60,7 +59,7 @@ async def ingest(db: AsyncSession, provider: str, body: dict, actor: str) -> tup
             live = await adapter.get_order(provider_order_id=event.provider_order_id)
             if live.provider_order_id == event.provider_order_id:
                 confirmed_id = live.provider_order_id
-        except (ProviderNotFound, ProviderError, httpx2.HTTPError):
+        except ProviderNotFound, ProviderError, httpx2.HTTPError:
             confirmed_id = None
     if event.provider_order_id is not None and confirmed_id is None:
         await repository.record(
