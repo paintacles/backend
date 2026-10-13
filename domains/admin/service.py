@@ -68,7 +68,7 @@ async def review_queue(db: AsyncSession) -> list[ReviewItem]:
                 )
             )
 
-    claims = await webhooks_repo.list_claims(db, 100, 0)
+    claims, _ = await webhooks_repo.list_claims(db, 100, 0)
     for claim in claims:
         if claim.status.value == "opened":
             items.append(
@@ -146,9 +146,7 @@ async def cancel_after_route(
     db: AsyncSession, order_id: UUID, reason: str, confirmed: bool, actor: str
 ):
     _need_confirmation(confirmed)
-    fulfillment = await fulfillment_service.cancel(
-        db, order_id, actor=f"{actor}:cancel-after-route"
-    )
+    fulfillment = await fulfillment_service.cancel(db, order_id, actor=actor)
     await orders_service.record_adjustment(
         db, order_id, actor, {"cancel_after_route": True, "reason": reason}
     )

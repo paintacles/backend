@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from domains.orders.models import Cart, CartItem, Order, OrderEvent
+from shared.audit import check_actor
 
 _ORDER_DETAIL = (
     selectinload(Order.items),
@@ -90,6 +91,7 @@ async def record_event(
     amount_minor: int | None = None,
     meta: dict | None = None,
 ) -> OrderEvent:
+    check_actor(actor)  # unattributed mutations are defects, not edge cases
     event = OrderEvent(
         order_id=order.id, kind=kind, actor=actor, amount_minor=amount_minor, meta=meta or {}
     )
