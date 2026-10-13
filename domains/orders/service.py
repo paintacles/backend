@@ -226,6 +226,41 @@ async def record_adjustment(db: AsyncSession, order_id: UUID, actor: str, meta: 
     return order
 
 
+async def open_provider_claim(
+    db: AsyncSession, order_id: UUID, kind_raw: str, actor: str, evidence: dict | None = None
+):
+    """Open a provider cost-recovery claim. Lives here (not webhooks) so the
+    payments → orders edge stays acyclic: orders imports webhooks.models only.
+    """
+    from domains.webhooks.models import ClaimKind, ProviderClaim
+
+    result = await db.execute(select(Order).where(Order.id == order_id))
+    order = result.scalar_one_or_none()
+    if order is None:
+        raise OrderNotFoundError(order_id)
+    try:
+        kind = ClaimKind(kind_raw)
+    except ValueError as exc:
+        raise ValueError(f"unknown claim kind: {kind_raw}") from exc
+    from domains.fulfillment import repository as fulfillment_repo
+
+    fulfillment = await fulfillment_repo.get_for_order(db, order.id)
+    claim = ProviderClaim(
+        provider=order.provider,
+        provider_order_id=fulfillment.provider_order_id if fulfillment else None,
+        order_id=order.id,
+        kind=kind,
+        evidence=evidence or {},
+    )
+    db.add(claim)
+    await db.flush()
+    await db.refresh(claim)
+    await repository.record_event(
+        db, order, OrderEventKind.ADJUSTMENT, actor, meta={"claim_opened": str(claim.id)}
+    )
+    return claim
+
+
 async def get_order(db: AsyncSession, customer_id: UUID, order_id: UUID) -> Order:
     order = await repository.get_order(db, customer_id, order_id)
     if order is None:

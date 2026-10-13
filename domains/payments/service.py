@@ -134,6 +134,15 @@ async def refund(
     await repository.save(db, payment)
     if payment.status == PaymentStatus.REFUNDED:
         await orders_service.mark_refunded(db, order.id, actor, amount_minor, reason.value)
+    if reason in (RefundReason.DEFECT, RefundReason.LOST):
+        # Recoverable cost: open the provider claim alongside the refund.
+        await orders_service.open_provider_claim(
+            db,
+            order.id,
+            reason.value,
+            actor,
+            evidence={"payment": str(payment.id), "amount_minor": amount_minor},
+        )
     return payment
 
 
