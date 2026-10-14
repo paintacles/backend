@@ -7,6 +7,7 @@ back — tests never see each other's rows. get_db is overridden wholesale
 
 import os
 
+os.makedirs("/tmp/opencode", exist_ok=True)
 os.environ["DATABASE_URL"] = "sqlite+aiosqlite:////tmp/opencode/paint_pytest.db"
 os.environ["SECRET_KEY"] = "pytest-only-secret-padded-to-32-bytes"
 
@@ -21,6 +22,7 @@ async def _schema():
 
     # Import every model module first: metadata only knows what is imported
     # (same rule as alembic/env.py MODELS_MODULES).
+    import domains.billing.models
     import domains.catalog.artwork_models
     import domains.catalog.models
     import domains.customers.models

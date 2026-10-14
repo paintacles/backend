@@ -11,6 +11,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.config import SUPPORTED_CURRENCIES
 from domains.catalog import repository as catalog_repo
 from domains.catalog.models import ProductStatus
 from domains.customers import repository as customers_repo
@@ -23,6 +24,7 @@ from domains.orders.errors import (
     CartNotFoundError,
     IllegalOrderTransitionError,
     OrderNotFoundError,
+    UnsupportedCurrencyError,
     VariantUnavailableError,
 )
 from domains.orders.models import (
@@ -90,6 +92,8 @@ async def checkout(
     actor: str,
 ) -> tuple[Order, bool]:
     """Returns (order, created). Idempotent: same key returns the same order."""
+    if data.currency not in SUPPORTED_CURRENCIES:
+        raise UnsupportedCurrencyError(data.currency)  # before any write
     existing = await repository.get_order_by_key(db, customer_id, idempotency_key)
     if existing is not None:
         return existing, False

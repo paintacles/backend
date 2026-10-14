@@ -38,3 +38,9 @@ class IllegalOrderTransitionError(Exception):
         super().__init__(f"illegal order transition: {from_status} -> {to_status}")
         self.from_status = from_status
         self.to_status = to_status
+
+
+class UnsupportedCurrencyError(Exception):
+    def __init__(self, currency: str) -> None:
+        super().__init__(f"unsupported currency: {currency}")
+        self.currency = currency

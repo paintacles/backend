@@ -21,6 +21,7 @@ from domains.orders.errors import (
     CartNotFoundError,
     IllegalOrderTransitionError,
     OrderNotFoundError,
+    UnsupportedCurrencyError,
     VariantUnavailableError,
 )
 from domains.orders.schemas import (
@@ -91,6 +92,13 @@ async def checkout(
         raise AppError(status.HTTP_404_NOT_FOUND, "address_not_found", str(exc)) from exc
     except VariantUnavailableError as exc:
         raise AppError(status.HTTP_409_CONFLICT, "variant_unavailable", str(exc)) from exc
+    except UnsupportedCurrencyError as exc:
+        raise AppError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "unsupported_currency",
+            str(exc),
+            field="currency",
+        ) from exc
     return order
 
 
