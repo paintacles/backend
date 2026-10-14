@@ -92,13 +92,17 @@ async def refunded_total(
     return total or 0
 
 
-async def stale_charge_txns(
+async def stale_charge_ids(
     db: AsyncSession, statuses: Sequence[str], older_than: datetime, limit: int
-) -> list[PaymentTransaction]:
-    """Unsettled charge attempts older than the cutoff, oldest first, claimed with
-    SKIP LOCKED so parallel sweeps never take the same row."""
+) -> list[UUID]:
+    """Ids of unsettled charge attempts older than the cutoff, oldest first.
+
+    Deliberately UNLOCKED and primitive: the sweep locks per item, order row first
+    (SKIP LOCKED), so it can never hold a ledger-row lock while waiting on an order
+    or payment lock held by a webhook (that inversion deadlocked in testing).
+    """
     result = await db.execute(
-        select(PaymentTransaction)
+        select(PaymentTransaction.id)
         .where(
             PaymentTransaction.kind == "charge",
             PaymentTransaction.status.in_(tuple(statuses)),
@@ -106,16 +110,13 @@ async def stale_charge_txns(
         )
         .order_by(PaymentTransaction.created_at, PaymentTransaction.id)
         .limit(limit)
-        .with_for_update(skip_locked=True)
     )
     return list(result.scalars())
 
 
-async def open_refund_txns(
-    db: AsyncSession, older_than: datetime, limit: int
-) -> list[PaymentTransaction]:
+async def open_refund_ids(db: AsyncSession, older_than: datetime, limit: int) -> list[UUID]:
     result = await db.execute(
-        select(PaymentTransaction)
+        select(PaymentTransaction.id)
         .where(
             PaymentTransaction.kind == "refund",
             PaymentTransaction.status.in_(("initiated", "pending")),
@@ -123,21 +124,26 @@ async def open_refund_txns(
         )
         .order_by(PaymentTransaction.created_at, PaymentTransaction.id)
         .limit(limit)
-        .with_for_update(skip_locked=True)
     )
     return list(result.scalars())
 
 
-async def confirmed_payments_without_invoice(
+async def payment_id_for_txn(db: AsyncSession, txn_id: UUID) -> UUID | None:
+    return await db.scalar(
+        select(PaymentTransaction.payment_id).where(PaymentTransaction.id == txn_id)
+    )
+
+
+async def confirmed_order_ids_without_invoice(
     db: AsyncSession, limit: int, since: datetime
-) -> list[Payment]:
+) -> list[UUID]:
     """Confirmed payments missing an invoice, recent only: old pre-billing orders are
     deliberately excluded so the backfill never emails stale receipts."""
     from domains.billing.models import Invoice
     from domains.payments.models import PaymentStatus
 
     result = await db.execute(
-        select(Payment)
+        select(Payment.order_id)
         .outerjoin(Invoice, Invoice.order_id == Payment.order_id)
         .where(
             Invoice.id.is_(None),

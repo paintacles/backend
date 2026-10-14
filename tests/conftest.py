@@ -1,4 +1,8 @@
-"""Pytest harness: file SQLite, per-test savepoint rollback, ASGI client.
+"""Pytest harness: file SQLite (default) or Postgres, per-test savepoint rollback, ASGI client.
+
+Set PAINT_TEST_DB_URL=postgresql+asyncpg://... to run the whole suite against Postgres
+(row locks, native enums, CHECK constraints, JSONB): CI-grade validation of what SQLite
+cannot prove. The default stays zero-setup SQLite.
 
 Each test gets a session inside an outer transaction that always rolls
 back — tests never see each other's rows. get_db is overridden wholesale
@@ -8,12 +12,12 @@ back — tests never see each other's rows. get_db is overridden wholesale
 import os
 
 os.makedirs("/tmp/opencode", exist_ok=True)
-os.environ["DATABASE_URL"] = "sqlite+aiosqlite:////tmp/opencode/paint_pytest.db"
+_TEST_URL = os.environ.get("PAINT_TEST_DB_URL", "sqlite+aiosqlite:////tmp/opencode/paint_pytest.db")
+_IS_SQLITE = _TEST_URL.startswith("sqlite")
+os.environ["DATABASE_URL"] = _TEST_URL
 os.environ["SECRET_KEY"] = "pytest-only-secret-padded-to-32-bytes"
 
 import pytest_asyncio
-
-_TEST_URL = "sqlite+aiosqlite:////tmp/opencode/paint_pytest.db"
 
 
 def _engine():
@@ -27,6 +31,8 @@ def _engine():
     from sqlalchemy.ext.asyncio import create_async_engine
 
     engine = create_async_engine(_TEST_URL)
+    if not _IS_SQLITE:
+        return engine
 
     @event.listens_for(engine.sync_engine, "connect")
     def _no_autobegin(dbapi_connection, _record):
@@ -58,12 +64,15 @@ async def _schema():
     import domains.webhooks.models  # noqa: F401
     from core.base import Base
 
-    try:
-        os.remove("/tmp/opencode/paint_pytest.db")
-    except FileNotFoundError:
-        pass
+    if _IS_SQLITE:
+        try:
+            os.remove("/tmp/opencode/paint_pytest.db")
+        except FileNotFoundError:
+            pass
     engine = create_async_engine(_TEST_URL)
     async with engine.begin() as conn:
+        if not _IS_SQLITE:
+            await conn.run_sync(Base.metadata.drop_all)  # clean slate incl. native enums
         await conn.run_sync(Base.metadata.create_all)
     yield
     await engine.dispose()
