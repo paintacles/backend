@@ -417,3 +417,27 @@ async def test_fetch_refund_status_mapping_never_guesses_success(raw, expected):
     )
     snap = await fake.provider().fetch_refund(refund_id="rfd_1", currency="USD")
     assert snap.status == expected and snap.amount_minor == 1000 and snap.charge_id == "chg_1"
+
+
+async def test_customer_conflict_adopts_the_existing_provider_customer():
+    fake = FakeFlutterwave()
+    fake.on("POST", "/customers/search", ok([{"id": "cus_existing", "email": "BUYER@example.com"}]))
+    fake.on("POST", "/customers", err(409, "10409", "RESOURCE_CONFLICT"))
+    fake.on("POST", "/payment-methods", ok({"id": "pmd_1"}, 201))
+    fake.on("POST", "/charges", ok(charge_data(), 201))
+    result = await fake.provider().charge(request=request())
+    assert result.ok and result.provider_customer_id == "cus_existing"
+    assert fake.bodies[1] == {"email": "buyer@example.com"}
+    assert fake.bodies[2]["customer_id"] == "cus_existing"
+    search_keys = {
+        r.headers["X-Idempotency-Key"] for r in fake.requests if r.url.path.endswith("search")
+    }
+    assert all(k.startswith("search:") for k in search_keys)
+
+
+async def test_unresolvable_customer_conflict_raises():
+    fake = FakeFlutterwave()
+    fake.on("POST", "/customers/search", ok([]))
+    fake.on("POST", "/customers", err(409, "10409", "RESOURCE_CONFLICT"))
+    with pytest.raises(ProviderError):
+        await fake.provider().charge(request=request())

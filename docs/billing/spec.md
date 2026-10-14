@@ -90,8 +90,13 @@ order or documents changes until the provider reports the refund finished. A ref
 frees its amount and alerts an operator.
 
 **Mismatch refusal.** If the provider reports success but the amount, currency or reference
-disagree with our record, the payment is not confirmed, a mismatch is recorded, and an operator
-is alerted.
+disagree with our record, the payment is not confirmed, the attempt is frozen as a mismatch with
+the evidence on it, an operator is alerted, and the customer cannot start another attempt until
+it is resolved (money may have moved).
+
+**Double charges.** If a second charge succeeds for an order that is already paid (for example an
+attempt we closed as failed that had actually captured money), it is recorded as a duplicate and an
+operator is alerted to refund it at the provider. It is never silently ignored.
 
 **Late and odd money.** If a charge succeeds after we gave up on it, or after the customer
 cancelled the order, the money is kept on record as a confirmed payment (so it can be refunded)
@@ -134,7 +139,7 @@ the frontend never predicts it.
 ### Ledger transaction status
 
 ```
-charge: initiated -> pending | requires_action -> succeeded | failed | mismatch
+charge: initiated -> pending | requires_action -> succeeded | failed | mismatch | duplicate
 refund: initiated -> pending -> succeeded | failed
 ```
 
