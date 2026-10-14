@@ -165,6 +165,18 @@ def _hashable_norm(norm: dict) -> dict:
     }
 
 
+def _unmirrored_count(product: Product) -> int:
+    """Sync-managed image rows whose bytes are not yet in R2."""
+    meta = (product.metafields or {}).get("images_meta", {}) or {}
+    prev_ids = set(meta.get("imported_ids", []))
+    mirrored = set(meta.get("mirrored_ids", []))
+    return sum(
+        1
+        for i in product.images
+        if i.variant_id is None and (i.alt or "") in prev_ids and (i.alt or "") not in mirrored
+    )
+
+
 def _pick_sync_images(images: list[dict]) -> list[dict]:
     def rank(img: dict) -> tuple[int, int]:
         pos = {"front": 0, "back": 1}.get(img["position"], 2)
@@ -225,7 +237,6 @@ def present_public(product: Product) -> dict:
     Requires `variants`/`images` preloaded (all repository getters do this);
     never call with a bare `select()` row in async context.
     """
-    """Storefront view: no provider ids, cost, sync internals, or safety raw."""
     meta = product.metafields or {}
     options = meta.get("options", []) if isinstance(meta.get("options"), list) else []
     size_guide = meta.get("size_guide")
@@ -346,16 +357,18 @@ async def import_printify_product(
         )
     picked = _pick_sync_images(norm["images"])
     mirrored = 0
+    mirrored_ids: list[str] = []
     for position, img in enumerate(picked):
         url = img["src"]
         if mirror_images:
             try:
                 url = await _mirror_image(img["src"])
                 mirrored += 1
+                mirrored_ids.append(img["mockup_id"])
             except Exception:  # noqa: BLE001 — mirror is best-effort; source URL stays
                 url = img["src"]
         db.add(ProductImage(product_id=product.id, url=url, alt=img["mockup_id"], position=position))
-    meta = dict(product.metafields or {})
+    meta = dict(product.metafields or {}) if isinstance(product.metafields, dict) else {}
     images_meta = dict(meta.get("images_meta", {}) or {})
     images_meta.update(
         {
@@ -363,6 +376,7 @@ async def import_printify_product(
             "imported": len(picked),
             "imported_ids": [i["mockup_id"] for i in picked],
             "mirrored": mirrored,
+            "mirrored_ids": mirrored_ids,
         }
     )
     meta["images_meta"] = images_meta
@@ -419,7 +433,8 @@ async def apply_content_sync(
     """Content sync: write ONLY changed rows. Returns a report dict."""
     norm = normalize_product(raw, size_guide)
     prev_sync = (product.metafields or {}).get("sync", {}) or {}
-    if prev_sync.get("last_content_hash") == content_hash(_hashable_norm(norm)):
+    hash_matches = prev_sync.get("last_content_hash") == content_hash(_hashable_norm(norm))
+    if hash_matches and not (mirror_images and _unmirrored_count(product) > 0):
         now = datetime.now(UTC).isoformat()
         meta = dict(product.metafields or {})
         meta["sync"] = {**prev_sync, "last_synced_at": now}
@@ -528,10 +543,17 @@ async def _reconcile_images(
     db: AsyncSession, product: Product, norm: dict, *, mirror_images: bool = False
 ) -> int:
     """Reconcile sync-managed (product-level) image rows. Local rows
-    (variant-linked or not in the imported set) are never touched."""
+    (variant-linked or not in the imported set) are never touched.
+
+    With `mirror_images`, both new AND previously-imported rows whose bytes
+    are not yet in R2 get copied (tracked by `mirrored_ids`, so a later
+    refresh without the flag — or an already-mirrored row — costs nothing).
+    """
     picked = _pick_sync_images(norm["images"])
     wanted = [img["mockup_id"] for img in picked]
-    prev_ids = set(((product.metafields or {}).get("images_meta", {}) or {}).get("imported_ids", []))
+    meta = (product.metafields or {}).get("images_meta", {}) or {}
+    prev_ids = set(meta.get("imported_ids", []))
+    mirrored_ids = set(meta.get("mirrored_ids", []))
     managed = [i for i in product.images if i.variant_id is None and (i.alt or "") in prev_ids]
     by_mock = {i.alt: i for i in managed}
     touched = 0
@@ -542,12 +564,24 @@ async def _reconcile_images(
             if mirror_images:
                 try:
                     url = await _mirror_image(img["src"])
+                    mirrored_ids.add(img["mockup_id"])
                 except Exception:  # noqa: BLE001 — best-effort
                     url = img["src"]
             db.add(ProductImage(product_id=product.id, url=url, alt=img["mockup_id"],
                                 position=position))
             touched += 1
-        elif row.position != position:
+            continue
+        if mirror_images and img["mockup_id"] not in mirrored_ids:
+            mirrored_url: str | None = None
+            try:
+                mirrored_url = await _mirror_image(img["src"])
+            except Exception:  # noqa: BLE001 — best-effort, retry next refresh
+                mirrored_url = None
+            if mirrored_url is not None:
+                row.url = mirrored_url
+                mirrored_ids.add(img["mockup_id"])
+                touched += 1
+        if row.position != position:
             row.position = position
             touched += 1
     for row in managed:
@@ -556,6 +590,12 @@ async def _reconcile_images(
             touched += 1
     if touched:
         await db.flush()
+    stash = dict(meta)
+    stash["mirrored_ids"] = sorted(mirrored_ids)
+    stash["mirrored"] = len(mirrored_ids)
+    full = dict(product.metafields or {})
+    full["images_meta"] = stash
+    product.metafields = full
     return touched
 
 

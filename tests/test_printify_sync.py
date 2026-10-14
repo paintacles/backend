@@ -268,3 +268,28 @@ async def test_price_drift_review_queue(db, raw):
     drift = [i for i in items if i.kind == "price_drift"]
     assert len(drift) == 1 and drift[0].product_id == product.id
     assert "variant(s) priced off provider" in drift[0].detail
+
+
+async def test_mirror_backfills_existing_rows_once(db, monkeypatch, raw):
+    from domains.catalog import printify_sync as sync_mod
+
+    calls: list[str] = []
+
+    async def fake_mirror(url: str) -> str:
+        calls.append(url)
+        return "https://cdn.test/mirrored.jpg"
+
+    monkeypatch.setattr(sync_mod, "_mirror_image", fake_mirror)
+    product, _ = await printify_sync.import_printify_product(db, raw, None)
+    assert len(calls) == 0  # mirror off by default
+
+    report = await printify_sync.apply_content_sync(db, product, raw, None, mirror_images=True)
+    assert report["unchanged"] is False  # hash differs: same content, new mirror pass
+    assert len(calls) == len(product.images)
+    assert all(i.url == "https://cdn.test/mirrored.jpg" for i in product.images)
+    assert len(product.metafields["images_meta"]["mirrored_ids"]) == len(product.images)
+
+    calls.clear()
+    report2 = await printify_sync.apply_content_sync(db, product, raw, None, mirror_images=True)
+    assert report2["unchanged"] is True  # stable now: no refetch, no rewrite
+    assert calls == []
