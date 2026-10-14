@@ -32,6 +32,11 @@ dev = [
     "ruff==0.17.0",
 ]
 
+# An application, not a library: no package discovery (the flat top-level layout made
+# `pip install -e .` fail in CI). This installs the dependencies only.
+[tool.setuptools]
+py-modules = []
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
