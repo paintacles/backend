@@ -66,10 +66,11 @@ from domains.payments.providers import (
     ChargeResult,
     ChargeSnapshot,
     PaymentProvider,
+    RefundResult,
     RefundSnapshot,
 )
 from shared.money import format_money
-from shared.providers import ProviderError, ProviderRequestRejected
+from shared.providers import ProviderError, ProviderNotFound, ProviderRequestRejected
 
 log = get_logger("paintacles.payments")
 
@@ -487,6 +488,10 @@ async def _confirm(
         await _check_duplicate(db, payment, txn, snapshot.provider_ref)
         return payment
     if txn.status == "succeeded":
+        return payment
+    if txn.status == "mismatch":
+        # Frozen evidence: a later read that happens to agree (webhook redelivery) must not
+        # release it. Only an operator decision does (payment reviews).
         return payment
     if snapshot.amount_minor != payment.amount_minor:
         await _flag_mismatch(db, payment, snapshot, "amount differs from the order total", txn)
@@ -944,6 +949,15 @@ async def _send_refund(db: AsyncSession, payment_id: UUID, txn_id: UUID, actor: 
             reason=txn.reason or "",
             idempotency_ref=str(txn.id),
         )
+    except ProviderRequestRejected as exc:
+        if exc.status_code == 409:  # idempotency conflict: a refund may exist. Unknown outcome.
+            raise PaymentProviderUnavailableError(payment.id) from None
+        # The provider understood and refused it for good: a failed refund, not a retry loop.
+        log.warning("refund rejected payment=%s txn=%s code=%s", payment.id, txn.id, exc.code)
+        result = RefundResult(status="failed", failure="rejected")
+    except ProviderNotFound:
+        log.warning("refund target unknown to provider payment=%s txn=%s", payment.id, txn.id)
+        result = RefundResult(status="failed", failure="charge_not_found")
     except ProviderError as exc:
         log.warning(
             "refund outcome unknown payment=%s txn=%s: %s", payment.id, txn.id, type(exc).__name__

@@ -214,7 +214,7 @@ Approves a request and sends the refund to the provider.
 
 Body: `{"reason": "...", "confirmed": true}`. The amount cannot be changed. The cap is re-checked at approval against refunds already in flight, so an approval can fail with `409 over_refund` even if the ask was valid (reject it or approve a smaller new request).
 
-**Response** `200`: `AdminRefundRequest` with `status: approved`. `payment_status` is usually still `confirmed`: the refund is `pending` at the provider. **Errors**: `422 unconfirmed` / `validation_error`, `404 refund_request_not_found`, `409 refund_request_not_open` / `refund_not_allowed` / `over_refund`, `503 payment_provider_unavailable` (the approval is recorded and the refund is retried automatically; do not approve again).
+**Response** `200`: `AdminRefundRequest` with `status: approved`. `payment_status` is usually still `confirmed`: the refund is `pending` at the provider. **Errors**: `422 unconfirmed` / `validation_error`, `404 refund_request_not_found`, `409 refund_request_not_open` / `refund_not_allowed` / `over_refund`, `503 payment_provider_unavailable` (the provider's answer is unknown; the approval is recorded and the refund is retried automatically, do not approve again). A refund the provider refuses outright (rejected, or an unknown charge) is not retried: it becomes a failed refund, the amount is freed, and an operator alert (`payments.refund_failed`) is raised; the response is still `200`/`201` because the decision stands, and an admin may refund again.
 
 ### POST /admin/refund-requests/{request_id}/reject
 
@@ -266,6 +266,15 @@ confirmed -> partially_refunded -> refunded
 ```
 
 ## Changelog
+
+### 2026-10-14 (hardening) NON-BREAKING
+
+**Changed**
+- A refund the provider rejects for good no longer replays forever behind a `503`; it fails once and raises an alert (see approve above).
+- A charge frozen as a mismatch can no longer be released by a later webhook that happens to agree; only an operator decision releases it.
+- The customer order timeline no longer exposes admin identities or decision reasons (see `docs/api/orders.md`).
+
+---
 
 ### 2026-10-14 (follow-up) NON-BREAKING
 
