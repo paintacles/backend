@@ -512,3 +512,8 @@ with a reason and `confirmed: true`; only approval creates the refund transactio
 the provider. Admins can also refund directly under the same safeguards. Open requests appear
 in the admin review queue. Migration `47acf1d876c2_refund_requests`. Everything after approval
 (reserved cap, asynchronous settlement, credit note, claims, sweep replay) is unchanged.
+
+Follow-ups delivered with the refund workflow: `refund_approved` / `refund_declined` customer emails
+(outbox, one per decision, internal reason never included) and the cancel link
+(`orders.service.cancel` on a PAID order, and a charge captured after cancellation, open a
+`cancel_pre_production` refund request; still admin-approved).

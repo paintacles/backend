@@ -186,6 +186,10 @@ Body: `application/json`. Unknown fields are rejected.
 
 A customer can have at most 5 open requests per payment.
 
+**Cancelling a paid order opens a request for you.** `POST /api/v1/orders/{id}/cancel` on a paid, not-yet-routed order creates a refund request for everything still refundable (`reason: cancel_pre_production`, note "Order cancelled by the customer"). It is an ordinary request: nothing is refunded until an admin approves, and it appears in `GET /{payment_id}/refund-requests` and in the order's events. The same happens if a charge is captured after the order was cancelled (a late 3DS completion).
+
+**Emails.** When an admin approves or rejects a request the customer is emailed (once per decision). The approval email says the refund was sent and card refunds take 3 to 15 days; the rejection email invites a reply. The admin's written reason is internal and never included.
+
 **Status Codes**: `201`, `401`, `403`, `404 payment_not_found`, `409` (`refund_not_allowed`: payment not captured or already fully refunded; `over_refund`: amount exceeds what remains; `too_many_refund_requests`), `422 validation_error`.
 
 ### GET /{payment_id}/refund-requests
@@ -262,6 +266,17 @@ confirmed -> partially_refunded -> refunded
 ```
 
 ## Changelog
+
+### 2026-10-14 (follow-up) NON-BREAKING
+
+**Added**
+- Cancelling a paid order (or a charge captured after cancellation) now opens a refund request automatically; it still needs admin approval.
+- Customers are emailed when a refund request is approved or rejected.
+
+**Frontend Migration**
+- After `POST /orders/{id}/cancel` on a paid order, show "refund requested, pending review" and link to `GET /payments/{payment_id}/refund-requests`.
+
+---
 
 ### 2026-10-14 BREAKING
 

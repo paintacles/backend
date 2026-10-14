@@ -12,6 +12,8 @@ TEMPLATES = (
     "order_refunded",
     "order_receipt",
     "credit_note_issued",
+    "refund_approved",
+    "refund_declined",
 )
 
 _FONT = "Arial, Helvetica, sans-serif"
@@ -149,6 +151,56 @@ def _render_receipt(ctx: dict) -> tuple[str, str, str]:
     return subject, page, text
 
 
+def _render_refund_decision(template: str, ctx: dict) -> tuple[str, str, str]:
+    """Customer email for an admin's decision on their refund request.
+
+    Deliberately generic: the admin's written reason is an internal note and is never
+    included (it may reference other customers, fraud checks or staff names).
+    """
+    e = {k: html.escape(str(v)) for k, v in ctx.items()}
+    if template == "refund_approved":
+        subject = f"Your refund for order {e['order_number']} was approved"
+        heading = f"Refund of {e['amount']} approved"
+        detail = (
+            "We approved your refund request and sent it to your card issuer. "
+            "Card refunds can take 3 to 15 days to appear, depending on your bank. "
+            "We will email a credit note when it completes."
+        )
+    else:
+        subject = f"Update on your refund request for order {e['order_number']}"
+        heading = f"We could not approve your refund of {e['amount']}"
+        detail = (
+            "After review we were not able to approve this request. If you think this is a "
+            "mistake or have more details, just reply to this email and we will take another look."
+        )
+    head = (
+        f'<p style="margin:0; font-family:{_FONT}; font-size:20px; font-weight:bold; '
+        f'color:#111827;" class="dark-text">{heading}</p>'
+        f'<p style="margin:8px 0 0 0; font-family:{_FONT}; font-size:13px; color:#6b7280;" '
+        f'class="dark-text">Order {e["order_number"]} &middot; Requested {e["requested_on"]}</p>'
+        f'<p style="margin:12px 0 0 0; font-family:{_FONT}; font-size:14px; color:#111827;" '
+        f'class="dark-text">{detail}</p>'
+    )
+    rows = _row("&nbsp;", "12px 20px 0 20px") + _row(head, "16px 20px 24px 20px")
+    page = _PAGE.format(title=subject, preheader=heading, rows=rows, font=_FONT)
+    text = (
+        f"{ctx['amount']}: "
+        + (
+            "refund approved. "
+            if template == "refund_approved"
+            else "refund request not approved. "
+        )
+        + f"Order {ctx['order_number']}, requested {ctx['requested_on']}.\n"
+        + (
+            "Card refunds can take 3 to 15 days to appear. We will email a credit note when it "
+            "completes.\n"
+            if template == "refund_approved"
+            else "Reply to this email if you think this is a mistake.\n"
+        )
+    )
+    return subject, page, text
+
+
 def _render_credit_note(ctx: dict) -> tuple[str, str, str]:
     e = {k: html.escape(str(v)) for k, v in ctx.items()}
     subject = f"Credit note {e['credit_note_number']} for order {e['order_number']}"
@@ -185,6 +237,8 @@ def render(template: str, context: dict) -> tuple[str, str, str]:
         return _render_receipt(context)
     if template == "credit_note_issued":
         return _render_credit_note(context)
+    if template in ("refund_approved", "refund_declined"):
+        return _render_refund_decision(template, context)
     esc = {k: html.escape(str(v)) for k, v in context.items()}
     order_no = esc.get("order_number", "?")
     if template == "order_confirmation":

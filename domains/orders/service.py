@@ -232,7 +232,21 @@ async def cancel(db: AsyncSession, customer_id: UUID, order_id: UUID, actor: str
     order = await repository.get_order(db, customer_id, order_id)
     if order is None:
         raise OrderNotFoundError(order_id)
-    return await _transition(db, order.id, OrderStatus.CANCELLED, actor)
+    was_paid = order.status == OrderStatus.PAID
+    cancelled = await _transition(db, order.id, OrderStatus.CANCELLED, actor)
+    if was_paid:
+        # Money was captured for an order that will not ship: open a refund REQUEST (an
+        # admin still approves; nothing is refunded automatically). Lazy import keeps the
+        # orders -> payments edge out of module load (payments imports orders).
+        from domains.payments import service as payments_service
+
+        await payments_service.request_refund_for_cancellation(
+            db, cancelled.id, actor, "Order cancelled by the customer"
+        )
+        # The payment locks re-read the order row, which unloads its collections; the
+        # response serializes them, so load them again (new events included).
+        await db.refresh(cancelled, attribute_names=["items", "events"])
+    return cancelled
 
 
 async def mark_refunded(

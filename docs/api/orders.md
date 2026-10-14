@@ -11,7 +11,7 @@ checkout — missing key is 400, replay returns the same order.
 | POST | `/checkout` | customer + `Idempotency-Key` | `{cart_id, address_id, currency}` | 201 order (frozen breakdown + snapshots) | 400 `idempotency_key_required`, 404 cart/address, 409 `cart_unusable`/`variant_unavailable` |
 | GET | `?page=&page_size=` | customer | — | 200 paginated (items + events) | — |
 | GET | `/{id}` | customer (owner) | — | 200 order + events ledger | 404 `order_not_found` |
-| POST | `/{id}/cancel` | customer (owner) | — | 200 cancelled | 404, 409 `illegal_transition` |
+| POST | `/{id}/cancel` | customer (owner) | none | 200 cancelled (a paid order also gets a refund **request** for admin approval, see payments.md) | 404, 409 `illegal_transition` |
 
 Order machine: `pending_payment → paid → routed → fulfilled`, with
 `cancelled`/`refunded` exits. Cancel allowed pre-route only. Events are

@@ -89,3 +89,32 @@ async def enqueue_credit_note(
         },
         dedupe_key=dedupe,
     )
+
+
+async def enqueue_refund_decision(
+    db: AsyncSession,
+    *,
+    request_id: object,
+    approved: bool,
+    to_email: str,
+    to_name: str,
+    context: dict,
+) -> None:
+    """Tell the customer how their refund request was decided, atomically with the decision.
+    One email per request outcome (the dedupe key includes the outcome)."""
+    outcome = "approved" if approved else "declined"
+    subject, html, text = render(f"refund_{outcome}", context)
+    dedupe = f"refund-request:{request_id}:{outcome}"
+    await ops_service.enqueue(
+        db,
+        "notify.send_email",
+        {
+            "dedupe_key": dedupe,
+            "to_email": to_email,
+            "to_name": to_name,
+            "subject": subject,
+            "html": html,
+            "text": text,
+        },
+        dedupe_key=dedupe,
+    )
