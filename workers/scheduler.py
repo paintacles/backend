@@ -12,9 +12,9 @@ from taskiq import TaskiqScheduler
 from taskiq_redis import ListRedisScheduleSource
 
 from workers.taskiq_app import broker
-from workers.tasks import notify, sync
+from workers.tasks import notify, relay, sync
 
-_ = (notify, sync)
+_ = (notify, relay, sync)
 
 source = ListRedisScheduleSource(url=os.getenv("TASK_BROKER_URL", "redis://localhost:6379/0"))
 scheduler = TaskiqScheduler(broker=broker, sources=[source])
@@ -25,6 +25,8 @@ async def main() -> None:
     await scheduler.startup()
     # Webhook-miss backstop: reconcile non-terminal fulfillments hourly.
     await sync.reconcile_fulfillments.schedule_by_cron(source, "0 * * * *")
+    # Outbox pump: relay due rows to Redis every minute (worker mode).
+    await relay.relay_outbox.schedule_by_cron(source, "* * * * *")
     try:
         await asyncio.Event().wait()
     finally:
