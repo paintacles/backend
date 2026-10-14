@@ -303,8 +303,11 @@ scenario:no_auth&issuer:approved
 scenario:auth_3ds&issuer:approved
 scenario:auth_pin&issuer:approved
 scenario:auth_avs&issuer:approved
-scenario:no_auth&issuer:declined
+scenario:no_auth&issuer:insufficient_funds   # or do_not_honor, expired_card, ...
 ```
+
+The `issuer:` value must be one listed in `flutterwave_docs/docs/testing.md`. An unknown value (for example
+`issuer:declined`) is silently ignored and the charge is APPROVED.
 
 Only send this header when `FLUTTERWAVE_ENV=sandbox`. It is injected from
 `FLUTTERWAVE_SANDBOX_SCENARIO_KEY` by the HTTP client and ignored in production (the loader forces none, and the HTTP client also refuses to send it unless the environment is sandbox);

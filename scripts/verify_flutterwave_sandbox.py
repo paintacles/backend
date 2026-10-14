@@ -195,13 +195,15 @@ async def main() -> None:
                 check("auth_3ds: the redirect url is https",
                       str(result.next_action.get("url", "")).startswith("https://"))  # fmt: skip
 
-    # 4) declined
-    got = await scenario("declined", "scenario:no_auth&issuer:declined")
-    if got:
-        _p, _r, result = got
-        check("declined: failed with a short code, no provider free text",
-              result.status == "failed" and bool(result.failure) and len(result.failure) <= 40,
-              (result.status, result.failure))  # fmt: skip
+    # 4) declined. The sandbox IGNORES an unknown issuer value and approves, so use values from
+    # flutterwave_docs/docs/testing.md ("Mocking Different Issuer Responses").
+    for issuer in ("insufficient_funds", "do_not_honor", "expired_card"):
+        got = await scenario(f"declined_{issuer}", f"scenario:no_auth&issuer:{issuer}")
+        if got:
+            _p, _r, result = got
+            check(f"declined ({issuer}): failed with a short code, no provider free text",
+                  result.status == "failed" and bool(result.failure) and len(result.failure) <= 40,
+                  (result.status, result.failure))  # fmt: skip
 
 
 if __name__ == "__main__":

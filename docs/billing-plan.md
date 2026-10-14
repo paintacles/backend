@@ -396,7 +396,7 @@ Put them in this session environment's secrets. `.env.example` receives names on
     Validates: 21, 28
 
 66. Sandbox declined card and attempt cap
-    Input: `no_auth&issuer:declined`, retry approved; then 6 failures.
+    Input: `no_auth&issuer:insufficient_funds` (not `issuer:declined`: unknown issuers are ignored and approve), retry approved; then 6 failures.
     Expected: first `failed`, order stays `pending_payment`; retry uses a new reference and succeeds; sixth failure attempt returns 409 `too_many_attempts`; no invoice for failed attempts.
     Validates: 27, 41
 
