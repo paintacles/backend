@@ -10,6 +10,7 @@ with `{applied, note}` — providers retry webhooks, so nothing 500-loops.
 |---|---|---|---|---|
 | POST | `/printful` | 60/min | provider body | 202 applied / duplicate / quarantined / unrecognized |
 | POST | `/printify` | HMAC + 60/min | provider body | 202 (same) |
+| POST | `/flutterwave` | HMAC + 60/min | provider body | **200** `{applied, note}` / 401 bad signature / 503 retry later |
 | POST | `/test` | 60/min | test shape | 202 (dev) |
 | GET | `/claims?page=&page_size=` | admin | — | 200 paginated claims |
 | POST | `/claims/{id}/status` | admin | `{status: approved\|denied}` (once) | 200 claim / 404 / 409 |
@@ -22,3 +23,30 @@ Printify product events (`product:publish:*`) carry no order: `succeeded`
 enqueues a `sync.printify_refresh` outbox row for the linked local product
 (executed by the route pull / worker relay; no-op when the hash matches),
 all other product topics record-only.
+
+## Flutterwave (payments)
+
+`POST /api/v1/webhooks/flutterwave` receives `charge.completed` and
+`refund.completed`. Flutterwave counts anything other than `200` as a failure
+and retries (3 times, 30 minutes apart, 60 second timeout), so this route
+answers `200` for handled, duplicate, unknown and ignored events and a
+non-200 only when a retry is wanted.
+
+- Signature: header `flutterwave-signature` must equal
+  `base64(HMAC-SHA256(raw body, FLUTTERWAVE_<ENV>_WEBHOOK_SECRET))`, compared
+  in constant time before anything is read or written. `401 bad_webhook_signature`
+  on mismatch; `503 provider_unconfigured` if the secret is not set (fail closed).
+- Dedupe: `webhook_id` (or `id`) in `processed_events`; replays answer
+  `{applied:false, note:"duplicate acknowledged"}`.
+- The payload only locates our records. Status, amount, currency and
+  reference come from a fresh provider read; a disagreement is never confirmed
+  (a `mismatch` ledger row and a `payments.charge_mismatch` dead letter are
+  created instead).
+- `503 provider_unavailable` when that provider read fails: nothing is
+  recorded, so Flutterwave's retry is processed. The reconcile sweep
+  (`docs/api/ops.md`) is the backstop for lost webhooks.
+
+### Changelog
+
+#### 2026-10-14 NON-BREAKING
+**Added**: `POST /flutterwave`. **Changed**: nothing for existing providers.

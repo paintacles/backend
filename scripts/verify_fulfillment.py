@@ -17,6 +17,16 @@ except FileNotFoundError:
     pass
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+# Card payments need a body; TestProvider approves any valid card (declines ...0002).
+CARD = {
+    "card": {
+        "number": "4242424242424242",
+        "expiry_month": "09",
+        "expiry_year": "2099",
+        "cvv": "123",
+    }
+}
+
 import httpx2
 
 from core.base import Base
@@ -78,7 +88,9 @@ async def build_paid_order(c, headers, admin, tag):
     )
     assert r.status_code == 201, r.text[:300]
     oid = r.json()["id"]
-    assert (await c.post(f"/api/v1/payments/orders/{oid}/pay", headers=headers)).status_code == 201
+    assert (
+        await c.post(f"/api/v1/payments/orders/{oid}/pay", json=CARD, headers=headers)
+    ).status_code == 201
     return oid, vid
 
 
