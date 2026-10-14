@@ -142,8 +142,9 @@ amount back to minor units and compares integers.
 
 State is ours: `pending -> requires_action -> confirmed | failed`.
 
-1. **Customer.** `ensure_customer()` looks up `ProviderCustomer(provider, customer_id)`, else
-   `POST /customers`, idempotency key `cust:{customer_id}`.
+1. **Customer.** The service passes the stored `ProviderCustomer` id (if any); otherwise the adapter
+   creates one (`POST /customers`, key `cust:{customer_id}`) and the service stores the mapping.
+   A `409` here is an operator problem (duplicate email at the provider), not retried.
 2. **Reference first.** `reference = "{payment.id}-{attempt}"`, flushed to the DB **before** any
    provider call. A failed attempt increments `attempt`, giving a fresh reference.
 3. **Payment method.** `POST /payment-methods` with encrypted card + nonce (new card), or reuse a saved
@@ -160,8 +161,8 @@ State is ours: `pending -> requires_action -> confirmed | failed`.
 | `requires_otp` | OTP via authorize |
 | absent | No auth needed; still confirm through the fetch-and-confirm path |
 
-6. **Confirm** (the only path to `orders_service.mark_paid`): `apply_charge_event()` takes a row lock,
-   calls `GET /charges/{id}`, and requires `status == succeeded`, amount, currency and `reference`
+6. **Confirm** (the only path to `orders_service.mark_paid`): `apply_charge_event()` takes the order
+   then payment row locks (one global lock order, see `docs/billing/spec.md`), calls `GET /charges/{id}`, and requires `status == succeeded`, amount, currency and `reference`
    to match our stored values. A mismatch records a `mismatch` transaction, leaves the order unpaid,
    and raises an ops alert. Success sets `CONFIRMED`, records `fee_minor`, marks the order paid and
    issues the invoice in the same transaction.
@@ -179,10 +180,10 @@ Goal: faster repeat checkout. Flutterwave tokenization: store the `payment_metho
   last4, expiry_month, expiry_year)`. Unique on `(provider, payment_method_id)`.
 - Checkout with a saved card sends `saved_card_id`, never card data. Ownership is enforced: the card
   must belong to the authenticated customer and to the same provider customer id, else `404`.
-- Charging a saved method: do **not** blindly send `recurring: true`. That flag is documented for
-  merchant-initiated recurring charges ("no authorization required"); a customer-present checkout may
-  still be stepped up by the issuer. Default: omit it and handle any `next_action`.
-  Verify in sandbox which behavior applies (validation task 67) before enabling a one-click path.
+- Charging a saved method: `recurring: true` is NOT sent. That flag is documented for
+  merchant-initiated recurring charges ("bypass authorization flows"); a customer-present checkout
+  may still be stepped up by the issuer, so we omit it and handle any `next_action`.
+  Validation task 67 records what the sandbox does; only then consider enabling the flag.
 - Deleting a card is a local soft delete (no provider endpoint). The id is never charged again.
 - Credential-on-File (`cof`) needs Flutterwave approval and is not used.
 
@@ -292,7 +293,9 @@ scenario:auth_avs&issuer:approved
 scenario:no_auth&issuer:declined
 ```
 
-Only send this header when `FLUTTERWAVE_ENV=sandbox`.
+Only send this header when `FLUTTERWAVE_ENV=sandbox`. It is injected from
+`FLUTTERWAVE_SANDBOX_SCENARIO_KEY` by the HTTP client and ignored (forced to none) in production;
+a request can never choose its own scenario.
 Unit tests (HMAC, AES round trip, Decimal money) run in CI with no network. Sandbox tests need the
 sandbox secrets and run manually or in a gated job.
 
