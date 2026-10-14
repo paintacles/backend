@@ -68,6 +68,7 @@ from domains.payments.providers import (
     PaymentProvider,
     RefundSnapshot,
 )
+from shared.money import format_money
 from shared.providers import ProviderError, ProviderRequestRejected
 
 log = get_logger("paintacles.payments")
@@ -519,6 +520,9 @@ async def _confirm(
             f"charge succeeded but order is {order.status.value}; refund required",
             {"order_id": str(order.id), "charge": snapshot.provider_ref},
         )
+        await request_refund_for_cancellation(
+            db, order.id, actor, "Charge captured after the order was cancelled"
+        )
         return payment
 
     await _post_confirm(db, payment, txn, order, actor)
@@ -784,6 +788,30 @@ async def _open_request_locked(
     return payment, request
 
 
+async def _notify_refund_decision(
+    db: AsyncSession, payment: Payment, request: RefundRequest, approved: bool
+) -> None:
+    """Queue the customer email in the decision's own transaction (outbox: both runner modes)."""
+    order = (await db.execute(select(Order).where(Order.id == payment.order_id))).scalar_one()
+    customer = await customers_repo.get_customer(db, order.customer_id)
+    if customer is None:
+        return
+    from workers import dispatch
+
+    await dispatch.enqueue_refund_decision(
+        db,
+        request_id=request.id,
+        approved=approved,
+        to_email=customer.email,
+        to_name=customer.first_name or "there",
+        context={
+            "order_number": order.order_number,
+            "amount": format_money(request.amount_minor, payment.currency),
+            "requested_on": request.created_at.strftime("%Y-%m-%d"),
+        },
+    )
+
+
 async def cancel_refund_request(
     db: AsyncSession, customer_id: UUID, payment_id: UUID, request_id: UUID, actor: str
 ) -> RefundRequest:
@@ -820,6 +848,7 @@ async def reject_refund_request(
         actor,
         {"refund_rejected": str(request.id), "decision_reason": reason},
     )
+    await _notify_refund_decision(db, payment, request, approved=False)
     return request, payment
 
 
@@ -895,6 +924,7 @@ async def _execute_approved(
             "decision_reason": reason,
         },
     )
+    await _notify_refund_decision(db, payment, request, approved=True)
     await db.commit()  # the approval and the durable refund intent, before the provider call
     refreshed = await _send_refund(db, payment.id, txn.id, actor)
     return request, refreshed
@@ -1044,6 +1074,31 @@ async def _settle_refund(
             {"payment_id": str(payment.id)},
         )
     return payment
+
+
+async def request_refund_for_cancellation(
+    db: AsyncSession, order_id: UUID, actor: str, note: str
+) -> RefundRequest | None:
+    """A paid order that will not ship: open a refund REQUEST for what is still
+    refundable. It moves no money; an admin approves it like any other request.
+    Returns None when there is nothing to refund (unpaid, or already refunded)."""
+    payment = await repository.get_payment_for_order(db, order_id)
+    if payment is None:
+        return None
+    locked = await _lock_payment(db, payment.id)
+    if locked is None or locked.status not in (
+        PaymentStatus.CONFIRMED,
+        PaymentStatus.PARTIALLY_REFUNDED,
+    ):
+        return None
+    reserved = await repository.refunded_total(db, locked.id, repository.REFUND_COMMITTED)
+    open_amount, _ = await repository.open_request_totals(db, locked.id)
+    remaining = locked.amount_minor - reserved - open_amount
+    if remaining <= 0:
+        return None
+    return await _create_refund_request(
+        db, locked, remaining, RefundReason.CANCEL_PRE_PRODUCTION.value, note, actor
+    )
 
 
 # -- reconcile sweep -------------------------------------------------------------------------

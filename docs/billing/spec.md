@@ -90,6 +90,10 @@ and the result arrives through the confirm path.
 
 **Refunds need a human decision.** A customer can only ask. Asking records a request and moves nothing; the provider is contacted only when an admin approves, with a written reason and an explicit confirmation, and the approval is stamped with who, why and when. Decisions are final (a request is approved, rejected or withdrawn once). An admin can also refund directly (for example a duplicate charge), under the same safeguards, recorded as a request approved by its author. Open requests reserve nothing; the cap is checked again at approval.
 
+**Cancelling a paid order asks for the money back, it does not take it.** When a customer cancels an order that was already paid (and not yet routed), or a charge is captured after an order was cancelled, the domain opens a refund request for everything still refundable. An admin decides it like any other.
+
+**Customers hear the outcome.** Approving or rejecting a request queues one email to the customer in the same transaction as the decision. The admin's reason is internal and is never in the email.
+
 **Refund reservation.** A refund reserves its amount the moment it is approved, so two
 simultaneous refunds cannot together exceed what was captured. Nothing about the payment,
 order or documents changes until the provider reports the refund finished. A refund that fails
@@ -262,6 +266,10 @@ a receipt email is queued in the outbox (sent by the worker relay or the serverl
 is saved if the customer opted in.
 
 **On payment failed.** The order remains payable and a payment-failed event is recorded on the order.
+
+**On a refund request decided.** The customer is emailed (approved: sent to the card issuer, 3 to 15 days; rejected: reply for another look). The decision, the requester and the decider are order events.
+
+**On a paid order cancelled.** A refund request is opened for the remaining refundable amount; no money moves.
 
 **On refund completed.** The payment moves to partially refunded or refunded; at fully refunded the
 order becomes refunded. A credit note is issued and emailed. Defect and loss refunds open a provider
