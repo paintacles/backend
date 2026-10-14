@@ -15,6 +15,16 @@ except FileNotFoundError:
     pass
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+# Card payments need a body; TestProvider approves any valid card (declines ...0002).
+CARD = {
+    "card": {
+        "number": "4242424242424242",
+        "expiry_month": "09",
+        "expiry_year": "2099",
+        "cvv": "123",
+    }
+}
+
 import httpx2
 
 from core.base import Base
@@ -48,7 +58,9 @@ async def build_routed(c, ha, admin, tag):
     )
     assert rp.status_code == 201, rp.text[:200]
     pid, vid = rp.json()["id"], rp.json()["variants"][0]["id"]
-    assert (await c.post(f"/api/v1/catalog/products/{pid}/publish", headers=admin)).status_code == 200
+    assert (
+        await c.post(f"/api/v1/catalog/products/{pid}/publish", headers=admin)
+    ).status_code == 200
     ra = await c.post(
         "/api/v1/customers/me/addresses",
         json={
@@ -73,7 +85,9 @@ async def build_routed(c, ha, admin, tag):
     )
     assert r.status_code == 201, r.text[:300]
     oid, total = r.json()["id"], r.json()["total_minor"]
-    assert (await c.post(f"/api/v1/payments/orders/{oid}/pay", headers=ha)).status_code == 201
+    assert (
+        await c.post(f"/api/v1/payments/orders/{oid}/pay", json=CARD, headers=ha)
+    ).status_code == 201
     assert (
         await c.put(
             "/api/v1/fulfillment/variant-map",

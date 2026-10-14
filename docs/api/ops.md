@@ -8,6 +8,7 @@ crons 1:1 — same run functions, inline execution.
 |---|---|---|
 | `sync.reconcile_fulfillments` hourly | `POST /internal/tasks/pull` (queued rows) + `POST /internal/sync/reconcile-fulfillments` | hourly |
 | `sync.printify_availability` every 15 min | `POST /internal/sync/printify-availability` | `*/15 * * * *` |
+| `sync.reconcile_payments` every 10 min | `POST /internal/sync/reconcile-payments` | `*/10 * * * *` |
 
 Example (cron-job.org / GitHub Actions / systemd — any external cron):
 
@@ -19,3 +20,28 @@ curl -XPOST https://YOUR_API/internal/sync/printify-availability \
 Responses are the sweep reports (`{swept, flags_changed, levels_written,
 failed}` / `{swept, advanced, failed}`). Per-item failures dead-letter to
 `dead_letters`; rows never 500-loop the cron.
+
+## Payment reconcile sweep
+
+`POST /internal/sync/reconcile-payments` (worker mode: taskiq task
+`sync.reconcile_payments`, cron `*/10 * * * *`; both run
+`workers.tasks.sync.run_reconcile_payments`). It is the backstop for lost
+webhooks and unknown outcomes:
+
+- charge attempts `initiated` > 2 min (looked up by reference; `abandoned` and
+  failed after 10 min if the provider never saw them), `pending` /
+  `requires_action` > 15 min (re-read from the provider; `requires_action`
+  expires after 24 h);
+- refunds `initiated` (the POST is replayed with the same idempotency key) or
+  `pending` > 2 min (re-read);
+- recently paid orders (last 7 days) missing an invoice.
+
+Each item is locked per order with SKIP LOCKED and committed on its own, so a
+sweep never blocks a webhook for long and a failing item is dead-lettered
+(`payments.reconcile_*`) while the rest continue. Response:
+`{charges_confirmed, charges_failed, charges_waiting, refunds_settled,
+refunds_waiting, invoices_backfilled, skipped, errors}`.
+
+Operator alerts (dead letters, task `payments.<kind>`): `charge_mismatch`,
+`paid_order_not_payable` (refund needed), `invoice_failed`, `refund_failed`,
+`refund_mismatch`, `credit_note_failed`, `customer_mapping_conflict`.

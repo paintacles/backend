@@ -15,6 +15,16 @@ except FileNotFoundError:
     pass
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+# Card payments need a body; TestProvider approves any valid card (declines ...0002).
+CARD = {
+    "card": {
+        "number": "4242424242424242",
+        "expiry_month": "09",
+        "expiry_year": "2099",
+        "cvv": "123",
+    }
+}
+
 import httpx2
 
 from core.base import Base
@@ -117,7 +127,7 @@ async def main() -> None:
             headers={**ha, "Idempotency-Key": "op-1"},
         )
         oid = ro.json()["id"]
-        await c.post(f"/api/v1/payments/orders/{oid}/pay", headers=ha)
+        await c.post(f"/api/v1/payments/orders/{oid}/pay", json=CARD, headers=ha)
         await c.put(
             "/api/v1/fulfillment/variant-map",
             json={"variant_id": vid, "provider": "printify", "provider_variant_id": "pf-1"},

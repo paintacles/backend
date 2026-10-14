@@ -154,9 +154,7 @@ async def printify_import(
     except UnconfirmedError as exc:
         raise AppError(status.HTTP_422_UNPROCESSABLE_CONTENT, "unconfirmed", str(exc)) from exc
     except RuntimeError as exc:
-        raise AppError(
-            status.HTTP_503_SERVICE_UNAVAILABLE, "provider_unconfigured", str(exc)
-        ) from exc
+        raise AppError(status.HTTP_503_SERVICE_UNAVAILABLE, "provider_unconfigured", str(exc)) from exc
     return _sync_report(product.id, product.slug, report)
 
 
@@ -187,9 +185,7 @@ async def printify_refresh(
     except ValueError as exc:
         raise AppError(status.HTTP_422_UNPROCESSABLE_CONTENT, "sync_not_linked", str(exc)) from exc
     except RuntimeError as exc:
-        raise AppError(
-            status.HTTP_503_SERVICE_UNAVAILABLE, "provider_unconfigured", str(exc)
-        ) from exc
+        raise AppError(status.HTTP_503_SERVICE_UNAVAILABLE, "provider_unconfigured", str(exc)) from exc
     return _sync_report(product.id, product.slug, report)
 
 
@@ -215,7 +211,5 @@ async def printify_availability(
     except ValueError as exc:
         raise AppError(status.HTTP_422_UNPROCESSABLE_CONTENT, "sync_not_linked", str(exc)) from exc
     except RuntimeError as exc:
-        raise AppError(
-            status.HTTP_503_SERVICE_UNAVAILABLE, "provider_unconfigured", str(exc)
-        ) from exc
+        raise AppError(status.HTTP_503_SERVICE_UNAVAILABLE, "provider_unconfigured", str(exc)) from exc
     return _sync_report(product.id, product.slug, report)
