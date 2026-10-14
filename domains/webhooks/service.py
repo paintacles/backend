@@ -1,4 +1,4 @@
-"""Webhook ingestion: shared-secret gate, dedupe, fetch-and-confirm, dispatch.
+"""Webhook ingestion: HMAC gate, dedupe, fetch-and-confirm, dispatch.
 
 Every inbound body lands in processed_events exactly once (unique provider
 + event_id). Application order: parse → dedupe → confirm against the
@@ -8,7 +8,6 @@ a 500 loop helps nobody.
 """
 
 import hashlib
-import hmac
 import os
 from uuid import UUID
 
@@ -24,14 +23,6 @@ from domains.webhooks.models import ClaimStatus, ProviderClaim
 from shared.providers import ProviderError, ProviderNotFound, ProviderWebhookEvent
 
 _PROVIDERS = ("printful", "printify", "test")
-
-
-def check_shared_secret(provided: str | None) -> None:
-    expected = os.getenv("WEBHOOK_SHARED_SECRET", "")
-    if not expected:
-        return  # unset: gate open, logged at startup by the route layer note
-    if not provided or not hmac.compare_digest(provided, expected):
-        raise BadSharedSecretError()
 
 
 def check_printify_signature(raw_body: bytes, signature: str | None) -> None:
