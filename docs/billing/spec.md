@@ -120,6 +120,10 @@ deletion, so the token remains on their side.
 operator is alerted; the periodic sweep builds the invoice later. A refund that completes always
 settles even if its credit note fails.
 
+**Frozen means frozen.** A mismatch attempt stays a mismatch even if a later provider read agrees; a person decides what happens to it. A refund the provider refuses outright fails once (amount freed, operator alerted) instead of being retried; only an unknown outcome (timeout, idempotency conflict) is retried.
+
+**Customers see outcomes, not internals.** The order timeline a customer reads is a projection of the audit ledger: admin identities, written reasons and provider detail never appear in it.
+
 **Backstop.** A sweep re-checks anything unresolved. It never holds a lock across many provider
 calls and skips orders that something else is already handling.
 

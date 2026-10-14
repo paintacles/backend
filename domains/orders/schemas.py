@@ -77,3 +77,41 @@ class OrderResponse(BaseModel):
     updated_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
+
+
+# -- customer projection of the event ledger -------------------------------------------
+# The ledger is append-only and attributable, so it records admin identities, written
+# decision reasons and provider detail. Customers get a projection built from an
+# ALLOWLIST: an event type nobody has approved for customers stays hidden, so a new
+# internal note can never leak by default. Admin routes keep the full ledger.
+_CUSTOMER_ADJUSTMENTS: dict[str, tuple[str, ...]] = {
+    "refund_requested": ("refund_requested", "amount_minor", "reason"),
+    "refund_request_cancelled": ("refund_request_cancelled",),
+    "refund_approved": ("refund_approved", "amount_minor"),
+    "refund_rejected": ("refund_rejected",),
+    "delivered": ("delivered",),
+    "fulfillment_cancelled": ("fulfillment_cancelled",),
+}
+
+
+def _customer_actor(actor: str) -> str:
+    if actor.startswith("customer:"):
+        return actor  # their own action, their own id
+    return "staff" if actor.startswith("admin:") else "system"
+
+
+def _customer_event(event: OrderEventResponse) -> OrderEventResponse | None:
+    if event.kind != "adjustment":
+        return event.model_copy(update={"actor": _customer_actor(event.actor), "meta": {}})
+    for key, allowed in _CUSTOMER_ADJUSTMENTS.items():
+        if key in event.meta:
+            meta = {k: event.meta[k] for k in allowed if k in event.meta}
+            return event.model_copy(update={"actor": _customer_actor(event.actor), "meta": meta})
+    return None
+
+
+def customer_view(order: object) -> OrderResponse:
+    """The order as its customer may see it (events projected, see above)."""
+    full = OrderResponse.model_validate(order)
+    shown = [e for e in map(_customer_event, full.events) if e is not None]
+    return full.model_copy(update={"events": shown})

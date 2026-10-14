@@ -124,10 +124,18 @@ async def test_approval_calls_the_provider_once_and_records_who_and_why(
     assert txn.amount_minor == 1000 and txn.reason == "defect"
     assert str(txn.id) == out["payment_transaction_id"]
     assert [c["ref"] for c in scripted.refund_calls] == [str(txn.id)]
+    # The audit ledger names the admin and keeps the reason...
+    ledger = (
+        await db.scalars(select(OrderEvent).where(OrderEvent.order_id == uuid.UUID(order["id"])))
+    ).all()
+    approved = [e for e in ledger if (e.meta or {}).get("refund_approved")]
+    assert len(approved) == 1 and approved[0].actor == "admin:pytest-admin"
+    assert approved[0].meta["decision_reason"] == APPROVAL["reason"]
+    # ...while the customer sees the outcome only, never who decided or why.
     events = (await client.get(f"/api/v1/orders/{order['id']}", headers=h)).json()["events"]
-    approved = [e for e in events if (e["meta"] or {}).get("refund_approved")]
-    assert len(approved) == 1 and approved[0]["actor"] == "admin:pytest-admin"
-    assert approved[0]["meta"]["decision_reason"] == APPROVAL["reason"]
+    shown = [e for e in events if (e["meta"] or {}).get("refund_approved")]
+    assert len(shown) == 1 and shown[0]["actor"] == "staff"
+    assert set(shown[0]["meta"]) == {"refund_approved", "amount_minor"}
 
 
 async def test_decisions_are_final(client, db, admin_headers, scripted):

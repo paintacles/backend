@@ -29,6 +29,7 @@ from domains.orders.schemas import (
     CartResponse,
     CheckoutRequest,
     OrderResponse,
+    customer_view,
 )
 
 router = APIRouter(prefix="/orders", tags=["orders"])
@@ -99,7 +100,7 @@ async def checkout(
             str(exc),
             field="currency",
         ) from exc
-    return order
+    return customer_view(order)
 
 
 @router.get("", response_model=PaginatedResponse[OrderResponse])
@@ -114,7 +115,7 @@ async def list_orders(
     _ = request
     params = PaginationParams(page=page, page_size=page_size)
     items, total = await service.list_orders(db, UUID(payload.sub), params.page, params.page_size)
-    return PaginatedResponse.build(items, total, params)
+    return PaginatedResponse.build([customer_view(o) for o in items], total, params)
 
 
 @router.get("/{order_id}", response_model=OrderResponse)
@@ -127,7 +128,7 @@ async def get_order(
 ) -> OrderResponse:
     _ = request
     try:
-        return await service.get_order(db, UUID(payload.sub), order_id)
+        return customer_view(await service.get_order(db, UUID(payload.sub), order_id))
     except OrderNotFoundError as exc:
         raise AppError(status.HTTP_404_NOT_FOUND, "order_not_found", str(exc)) from exc
 
@@ -143,7 +144,9 @@ async def cancel_order(
     _ = request
     customer_id = UUID(payload.sub)
     try:
-        return await service.cancel(db, customer_id, order_id, actor=f"customer:{customer_id}")
+        return customer_view(
+            await service.cancel(db, customer_id, order_id, actor=f"customer:{customer_id}")
+        )
     except OrderNotFoundError as exc:
         raise AppError(status.HTTP_404_NOT_FOUND, "order_not_found", str(exc)) from exc
     except IllegalOrderTransitionError as exc:
