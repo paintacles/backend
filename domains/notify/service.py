@@ -6,7 +6,7 @@ SENT; losers (and replays) skip. Failed sends raise so taskiq retries with
 backoff; the placeholder keeps the retry sendable.
 
 Honesty note: a crash between vendor-send and mark_sent can duplicate one
-email on retry (taskiq is at-least-once; SendPulse SMTP takes no idempotency
+email on retry (taskiq is at-least-once; Brevo SMTP takes no idempotency
 key). Concurrent double-sends are impossible; crash-window duplicates are
 possible but rare, and email duplicates are benign — unlike money, which is
 why checkout uses DB-enforced idempotency instead of this pattern.
