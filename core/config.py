@@ -54,7 +54,7 @@ class FlutterwaveSettings:
     client_secret: str = field(repr=False)
     encryption_keys: tuple[str, ...] = field(repr=False)
     webhook_secret: str = field(repr=False)
-    redirect_url: str
+    redirect_url: str | None  # optional: sent on charges only when configured
     scenario_key: str | None  # sandbox-only X-Scenario-Key; always None in production
 
 
@@ -93,7 +93,6 @@ def load_flutterwave_settings(environ: Mapping[str, str] | None = None) -> Flutt
         "client_secret": prefix + "CLIENT_SECRET",
         "encryption_keys": prefix + "ENCRYPTION_KEYS",
         "webhook_secret": prefix + "WEBHOOK_SECRET",
-        "redirect_url": "FLUTTERWAVE_REDIRECT_URL",
     }
     missing = [name for name in names.values() if not get(name)]
     if missing:
@@ -108,9 +107,13 @@ def load_flutterwave_settings(environ: Mapping[str, str] | None = None) -> Flutt
         if size not in (16, 24, 32):
             raise ConfigError(f"{names['encryption_keys']} must decode to a 16/24/32 byte AES key")
 
-    redirect_url = get(names["redirect_url"])
-    if not redirect_url.startswith("https://") and not (
-        mode == "sandbox" and redirect_url.startswith("http://localhost")
+    # Optional: whether v4 needs a return URL depends on the integration. When set it is
+    # server-configured only (never client supplied) and must be https.
+    redirect_url = get("FLUTTERWAVE_REDIRECT_URL") or None
+    if (
+        redirect_url is not None
+        and not redirect_url.startswith("https://")
+        and not (mode == "sandbox" and redirect_url.startswith("http://localhost"))
     ):
         raise ConfigError("FLUTTERWAVE_REDIRECT_URL must be https")
 

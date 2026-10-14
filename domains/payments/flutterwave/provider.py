@@ -129,8 +129,9 @@ class FlutterwaveProvider:
             "amount": to_major_decimal(request.amount_minor, request.currency),
             "customer_id": customer_id,
             "payment_method_id": payment_method_id,
-            "redirect_url": self._settings.redirect_url,
         }
+        if self._settings.redirect_url:  # optional; never from the client
+            body["redirect_url"] = self._settings.redirect_url
         try:
             envelope = await self._client.request(
                 "POST",

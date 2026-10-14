@@ -17,16 +17,20 @@ from domains.payments.flutterwave.crypto import AESEncryptor
 KEY_B64 = "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE="  # 32 x "a"
 
 
-def make_settings(scenario_key: str | None = None) -> FlutterwaveSettings:
+def make_settings(
+    scenario_key: str | None = None,
+    redirect_url: str | None = "https://shop.example.com/return",
+    env: str = "sandbox",
+) -> FlutterwaveSettings:
     return FlutterwaveSettings(
-        env="sandbox",
+        env=env,
         base_url="https://flw.test",
         token_url="https://idp.test/token",
         client_id="test-client",
         client_secret="test-client-secret",
         encryption_keys=(KEY_B64,),
         webhook_secret="whsec_test",
-        redirect_url="https://shop.example.com/return",
+        redirect_url=redirect_url,
         scenario_key=scenario_key,
     )
 
@@ -74,8 +78,8 @@ class FakeFlutterwave:
                 return result
         return httpx2.Response(404, json={"status": "failed", "error": {"code": "10404"}})
 
-    def build(self, scenario_key: str | None = None, sleep=None):
-        settings = make_settings(scenario_key)
+    def build(self, scenario_key: str | None = None, sleep=None, **settings_kw):
+        settings = make_settings(scenario_key, **settings_kw)
         http = httpx2.AsyncClient(transport=httpx2.MockTransport(self))
         tokens = FlutterwaveTokenManager(settings, http)
 
@@ -85,10 +89,10 @@ class FakeFlutterwave:
         client = FlutterwaveClient(settings, tokens, http, sleep=sleep or _no_sleep)
         return settings, tokens, client
 
-    def provider(self, scenario_key: str | None = None):
+    def provider(self, scenario_key: str | None = None, **settings_kw):
         from domains.payments.flutterwave.provider import FlutterwaveProvider
 
-        settings, _, client = self.build(scenario_key)
+        settings, _, client = self.build(scenario_key, **settings_kw)
         return FlutterwaveProvider(settings, client, AESEncryptor(KEY_B64))
 
 
