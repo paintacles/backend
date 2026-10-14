@@ -560,3 +560,13 @@ of the refund desk. Migration `038363437b0f_payment_reviews`.
   make it legible (principle 5); it is a contract change so I did not add it unasked.
 - `payment_reviews` has no backfill: evidence flagged before the migration has only its operator alert (billing is unreleased).
 - Priority 1 (sandbox validation, tasks 47 and 63 to 67) is still blocked: the `FLUTTERWAVE_*` variables are not set in this environment.
+
+### Addendum: live sandbox check in CI
+
+`scripts/verify_flutterwave_sandbox.py` drives the real `FlutterwaveProvider` against the Flutterwave v4 sandbox through
+each scenario key (approved, 3DS, PIN, AVS, declined), then a fetch, a lookup by reference, and a refund with its read-back, and saves
+scrubbed provider responses to `.flutterwave_raw/` (task 47 evidence). The `flutterwave-sandbox` CI job runs it with
+repository secrets `FLUTTERWAVE_SANDBOX_CLIENT_ID`, `..._CLIENT_SECRET`, `..._ENCRYPTION_KEYS` and `..._WEBHOOK_SECRET`
+(skipped with a notice when unset, and not run for forks). Locally the same values go in a gitignored `.env`.
+Not covered: webhooks (CI has no public URL, so the signature scheme and id field still need one real delivery),
+PIN/OTP continuation (the sandbox values are not documented in the repo), and saved-card charging (task 67).
