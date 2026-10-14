@@ -1,7 +1,7 @@
 # Paintacles Backend — Build Plan
 
 S blind skeleton → totality of the domain-based architecture.
-Stack: FastAPI, SQLAlchemy async, Alembic, Celery + Redis, PostgreSQL, R2.
+Stack: FastAPI, SQLAlchemy async, Alembic, taskiq + Redis, PostgreSQL, R2.
 Conventions: `.agents/references/principles.md`, `fastapi-backend-architecture`,
 `shopify-schema-reference` (design reference only — Paintacles never calls Shopify).
 
