@@ -1,295 +1,319 @@
-# SKILL: Flutterwave Settings
+# SKILL: Flutterwave Settings (Paintacles)
 
 ## Scope
 
-This skill covers **card-only payments** for the Calyph-ant billing domain using the Flutterwave v4 API.
-Supported currencies: `USD` (global) and `NGN` (Nigerian users).
-Use cases: one-time checkout **and** recurring subscriptions (tokenization flow).
+Flutterwave **v4** direct API for the Paintacles `payments` and `billing` domains.
 
-This skill does NOT cover mobile money, bank transfer, USSD, or any other payment method.
+- Method: card only, processed on our server (the merchant encrypts card fields; see Card Data Handling).
+- Currency: `USD` only. Anything else is rejected before a provider call.
+- Flows: one-time checkout and **saved cards for easy checkout** (tokenization via `payment_method_id`).
+- NOT in scope: subscriptions, recurring billing schedules, mobile money, bank transfer, USSD, payouts, transfers, chargebacks.
+
+Flutterwave is an **adapter** behind the `PaymentProvider` port in `domains/payments/providers.py`
+(principle 2). Core code never imports it. Allowed import sites: `domains/payments/flutterwave/`,
+`domains/payments/registry.py`, `core/config.py`, and the signature check in `domains/webhooks/service.py`.
+
+Architecture reference: `docs/billing-plan.md`. Principles: `.agents/references/principles.md`.
 
 ---
 
 ## Reference Files
 
-After running `fetch_flutterwave_docs.py`, these local files are the source of truth.
-Never hallucinate API shapes — read these files:
+Local docs are the source of truth. Never invent API shapes; read these first.
+Refresh with `python fetch_flutterwave_docs.py`.
 
-| Topic | Local Path |
+| Topic | Local path (under `flutterwave_docs/`) |
 |---|---|
-| Card payments flow | `flutterwave_docs/docs/card.md` |
-| Encryption (AES-GCM) | `flutterwave_docs/docs/encryption.md` |
-| Authentication (OAuth2) | `flutterwave_docs/docs/authentication.md` |
-| Webhooks | `flutterwave_docs/docs/webhooks.md` |
-| Idempotency | `flutterwave_docs/docs/idempotency.md` |
-| Errors | `flutterwave_docs/docs/common-errors.md` |
-| Create customer | `flutterwave_docs/reference/customers_create.md` |
-| Retrieve customer | `flutterwave_docs/reference/customers_get.md` |
-| Create payment method | `flutterwave_docs/reference/payment_methods_post.md` |
-| Retrieve payment method | `flutterwave_docs/reference/payment_methods_get.md` |
-| Create charge | `flutterwave_docs/reference/charges_post.md` |
-| Update charge (auth) | `flutterwave_docs/reference/charges_put.md` |
-| Retrieve charge | `flutterwave_docs/reference/charges_get.md` |
+| Card flow, auth models, tokenization | `docs/card.md` |
+| Encryption (AES-GCM) | `docs/encryption.md` |
+| OAuth2 | `docs/authentication.md` |
+| Webhooks | `docs/webhooks.md` |
+| Idempotency | `docs/idempotency.md` |
+| Refunds | `docs/refunds.md`, `reference/refunds_post.md`, `reference/refunds_get.md` |
+| Errors | `docs/common-errors.md` |
+| Sandbox scenarios | `docs/testing.md` |
+| Customers | `reference/customers_create.md`, `reference/customers_get.md` |
+| Payment methods | `reference/payment_methods_post.md`, `reference/payment_methods_get.md`, `reference/payment_methods_list.md` |
+| Charges | `reference/charges_post.md`, `reference/charges_put.md`, `reference/charges_get.md` |
+| Webhook payload shapes | `reference/refund_completed_webhook.md` |
+
+There is no delete or update endpoint for payment methods in the local reference.
+Deleting a saved card is local only (soft delete); we simply stop using the id.
 
 ---
 
-## Environments
+## Environments and Credentials
 
 | Environment | Base URL |
 |---|---|
 | Sandbox | `https://developersandbox-api.flutterwave.com` |
-| Production | `https://api.flutterwave.com` (verify in dashboard) |
+| Production | `https://api.flutterwave.com` (confirm in dashboard before go-live) |
 
-OAuth token endpoint (both environments):
-`https://idp.flutterwave.com/realms/flutterwave/protocol/openid-connect/token`
+Token endpoint (both): `https://idp.flutterwave.com/realms/flutterwave/protocol/openid-connect/token`
+
+Env vars (names only here, never values; real values live in environment secrets):
+
+```
+PAYMENT_PROVIDER=test|flutterwave        # default test; test is refused when ENV=production
+FLUTTERWAVE_ENV=sandbox|production
+FLUTTERWAVE_REDIRECT_URL=                # server-configured 3DS return URL, never client supplied
+FLUTTERWAVE_SANDBOX_CLIENT_ID=
+FLUTTERWAVE_SANDBOX_CLIENT_SECRET=
+FLUTTERWAVE_SANDBOX_ENCRYPTION_KEYS=     # comma separated, first key is used to encrypt
+FLUTTERWAVE_SANDBOX_WEBHOOK_SECRET=
+FLUTTERWAVE_PRODUCTION_CLIENT_ID=
+FLUTTERWAVE_PRODUCTION_CLIENT_SECRET=
+FLUTTERWAVE_PRODUCTION_ENCRYPTION_KEYS=
+FLUTTERWAVE_PRODUCTION_WEBHOOK_SECRET=
+```
+
+Selection is by `FLUTTERWAVE_ENV`. With `PAYMENT_PROVIDER=flutterwave`, any missing value for the
+selected environment must fail startup (same fail-fast rule as the Printify registry).
 
 ---
 
 ## Authentication
 
-v4 uses **OAuth 2.0 client credentials**. There is NO static API key — tokens expire in **10 minutes**.
+OAuth 2.0 client credentials. No static key. Tokens last **10 minutes**.
 
-```python
-# Required env vars
-FLW_CLIENT_ID=...
-FLW_CLIENT_SECRET=...
-FLW_ENCRYPTION_KEY=...   # base64-encoded AES key from dashboard
-FLW_WEBHOOK_SECRET=...   # HMAC-SHA256 secret hash
+- One `FlutterwaveTokenManager` per process: cache token, refresh when under 60 seconds remain,
+  single-flight with an `asyncio.Lock`.
+- Serverless note: instances are short lived, so the cache is per instance and cold starts fetch a
+  fresh token. That is acceptable; do not add Redis for it.
+- On `401`, refresh once and retry once. Never log tokens or the client secret.
+
+Headers on every request:
+
 ```
-
-Token must be refreshed **at least 60 seconds before expiry**. Build a token manager — do not fetch a new token on every request.
-
-Required headers on every request:
-```
-Authorization: Bearer {access_token}
+Authorization: Bearer {token}
 Content-Type: application/json
-X-Trace-Id: {unique_uuid_per_request}
-X-Idempotency-Key: {unique_uuid_per_operation}
+X-Trace-Id: {uuid4, logged with order_id and payment_id}
+X-Idempotency-Key: {deterministic key, required on every POST}
 ```
 
 ---
 
-## Encryption
+## Card Data Handling (server side, PCI)
 
-All card fields must be encrypted with **AES-256-GCM** before sending. Never send raw card data.
+In v4 the **merchant encrypts** card fields with the AES key from the dashboard, so the card number,
+expiry and CVV reach our server in plaintext before encryption. This is a deliberate decision:
+Paintacles is in PCI-DSS SAQ D scope for the card route. Required controls:
 
-Fields that must be encrypted:
-- `card_number` → `encrypted_card_number`
-- `expiry_month` → `encrypted_expiry_month`
-- `expiry_year` → `encrypted_expiry_year`
-- `cvv` → `encrypted_cvv`
-- PIN (if PIN auth model) → `encrypted_pin`
+- Card fields are `SecretStr` in request models, excluded from `repr`/`model_dump`.
+- Never persisted, never logged, never in `PaymentTransaction.raw`, `ProcessedEvent.raw`, exceptions,
+  or Sentry (`max_request_body_size="never"`, `before_send` scrub).
+- Plaintext lives only inside `AESEncryptor.encrypt_card()` scope; no module-level or cached copies.
+- Only these derived values may be stored: `last4`, `expiry_month`, `expiry_year`, and the provider
+  `payment_method_id`. Brand only if returned by the provider.
+- Card routes get their own tight rate limit and a per-payment attempt cap.
 
-Each encrypt call shares the same `nonce` (12-char alphanumeric, randomly generated per payment method creation). The nonce is sent **plaintext** alongside the encrypted fields.
+Encryption is AES-256-GCM. The 12 character alphanumeric `nonce` is generated per payment method
+creation, shared by every field of that call, and sent in plaintext. See `docs/encryption.md`.
 
 ```python
-# Python implementation (from encryption.md)
-import base64, secrets, string
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-
 class AESEncryptor:
-    def __init__(self, encryption_key: str):
+    def __init__(self, encryption_key: str) -> None:
         self.aes_key = base64.b64decode(encryption_key)
 
     @staticmethod
     def generate_nonce(length: int = 12) -> str:
         chars = string.ascii_letters + string.digits
-        return ''.join(secrets.choice(chars) for _ in range(length))
+        return "".join(secrets.choice(chars) for _ in range(length))
 
     def encrypt(self, plain_text: str, nonce: str) -> str:
-        nonce_bytes = nonce.encode()
-        aes_gcm = AESGCM(self.aes_key)
-        cipher_text = aes_gcm.encrypt(nonce_bytes, plain_text.encode(), None)
-        return base64.b64encode(cipher_text).decode()
-
-    def encrypt_card(self, card_number: str, expiry_month: str,
-                     expiry_year: str, cvv: str) -> dict:
-        nonce = self.generate_nonce()
-        return {
-            "nonce": nonce,
-            "encrypted_card_number": self.encrypt(card_number, nonce),
-            "encrypted_expiry_month": self.encrypt(expiry_month, nonce),
-            "encrypted_expiry_year": self.encrypt(expiry_year, nonce),
-            "encrypted_cvv": self.encrypt(cvv, nonce),
-        }
+        cipher = AESGCM(self.aes_key).encrypt(nonce.encode(), plain_text.encode(), None)
+        return base64.b64encode(cipher).decode()
 ```
 
-A `422 CLIENT_ENCRYPTION_ERROR` means the card fields are malformed or improperly encrypted.
+`422 CLIENT_ENCRYPTION_ERROR` means a field was encrypted wrongly.
 
 ---
 
-## One-Time Payment Flow
+## Money
 
-Four sequential steps. Do not skip or reorder.
+Flutterwave amounts are **decimal major units** (`49.00`). Paintacles stores integer minor units.
+Convert only at the adapter edge with `Decimal` (`shared/money.py: to_major_decimal`,
+`to_minor_from_decimal`). Never pass a `float`. The webhook/fetch comparison converts the provider
+amount back to minor units and compares integers.
 
-### Step 1 — Create or Retrieve Customer
+---
 
-`POST /customers` — only `email` is required, but collect `name` and `phone` when available.
+## Payment Flow (one time)
 
-Returns: `customer.id` (e.g. `cus_X0yJv3ZMpL`) — store against your `BillingSubscription`.
+State is ours: `pending -> requires_action -> confirmed | failed`.
 
-For returning users: `GET /customers/{id}` to confirm they exist before charging.
+1. **Customer.** `ensure_customer()` looks up `ProviderCustomer(provider, customer_id)`, else
+   `POST /customers`, idempotency key `cust:{customer_id}`.
+2. **Reference first.** `reference = "{payment.id}-{attempt}"`, flushed to the DB **before** any
+   provider call. A failed attempt increments `attempt`, giving a fresh reference.
+3. **Payment method.** `POST /payment-methods` with encrypted card + nonce (new card), or reuse a saved
+   `payment_method_id` (no card data).
+4. **Charge.** `POST /charges` with `reference`, `amount`, `currency=USD`, `customer_id`,
+   `payment_method_id`, server-configured `redirect_url`. Idempotency key `charge:{reference}`.
+5. **Branch on `next_action`** (always read it, never guess; an unknown type raises):
 
-### Step 2 — Create Payment Method
-
-`POST /payment-methods` — submit encrypted card fields + nonce.
-
-```json
-{
-  "type": "card",
-  "card": {
-    "encrypted_card_number": "...",
-    "encrypted_expiry_month": "...",
-    "encrypted_expiry_year": "...",
-    "encrypted_cvv": "...",
-    "nonce": "abc123xyz012"
-  }
-}
-```
-
-Returns: `payment_method.id` (e.g. `pmd_wlVhaYmkl2`) — store this for recurring use.
-
-### Step 3 — Create Charge
-
-`POST /charges`
-
-```json
-{
-  "reference": "{your_unique_tx_ref}",
-  "currency": "USD",
-  "amount": 49.00,
-  "customer_id": "cus_X0yJv3ZMpL",
-  "payment_method_id": "pmd_wlVhaYmkl2",
-  "redirect_url": "https://app.calyph-ant.com/billing/confirm"
-}
-```
-
-`reference` must be unique per transaction. Use a UUID. This is your idempotency anchor.
-
-### Step 4 — Handle Auth Model
-
-The charge response includes `next_action` — always read it and branch:
-
-| `next_action.type` | What to do |
+| `next_action.type` | Result |
 |---|---|
-| `redirect_url` | Redirect user to `next_action.redirect_url.url` (3DS / VBVSECURECODE) |
-| `requires_additional_fields` | Collect AVS address fields, `PUT /charges/{id}` with `authorization.type: "avs"` |
-| `requires_pin` | Collect encrypted PIN, `PUT /charges/{id}` with `authorization.type: "pin"`, then handle `requires_otp` |
-| `requires_otp` | Collect OTP, `PUT /charges/{id}` with `authorization.type: "otp"` |
-| *(absent)* | No auth needed — proceed to verification |
+| `redirect_url` | Payment `requires_action`; return the URL; confirmation arrives by webhook |
+| `requires_additional_fields` | AVS: customer submits address to `POST /payments/{id}/authorize`, we `PUT /charges/{id}` |
+| `requires_pin` | PIN (encrypted) via authorize, then possibly `requires_otp` |
+| `requires_otp` | OTP via authorize |
+| absent | No auth needed; still confirm through the fetch-and-confirm path |
 
-After 3DS redirect, Flutterwave POSTs to your `redirect_url` with the result.
+6. **Confirm** (the only path to `orders_service.mark_paid`): `apply_charge_event()` takes a row lock,
+   calls `GET /charges/{id}`, and requires `status == succeeded`, amount, currency and `reference`
+   to match our stored values. A mismatch records a `mismatch` transaction, leaves the order unpaid,
+   and raises an ops alert. Success sets `CONFIRMED`, records `fee_minor`, marks the order paid and
+   issues the invoice in the same transaction.
 
----
-
-## Recurring Payments (Subscriptions)
-
-For Calyph-ant subscription billing: store `payment_method_id` after the first charge.
-On renewal, charge with `recurring: true` — no auth model is triggered.
-
-```json
-{
-  "reference": "{new_unique_ref}",
-  "currency": "USD",
-  "amount": 49.00,
-  "customer_id": "cus_X0yJv3ZMpL",
-  "payment_method_id": "pmd_wlVhaYmkl2",
-  "recurring": true
-}
-```
-
-No re-encryption. No auth step. Fire and verify via webhook.
+The webhook, the 3DS return, and the reconcile sweep all call the same `apply_charge_event()`.
 
 ---
 
-## Webhook Verification
+## Saved Cards (tokenization, no subscriptions)
 
-All transaction outcomes arrive via webhook. Do not trust the payload without verifying the signature.
+Goal: faster repeat checkout. Flutterwave tokenization: store the `payment_method_id`, never the card.
 
-```python
-import hmac, hashlib, base64
+- Saving is **explicit opt-in** (`save_card: true`, default false). Principle 9.
+- On a confirmed charge with `save_card`, create `SavedCard(customer_id, provider, payment_method_id,
+  last4, expiry_month, expiry_year)`. Unique on `(provider, payment_method_id)`.
+- Checkout with a saved card sends `saved_card_id`, never card data. Ownership is enforced: the card
+  must belong to the authenticated customer and to the same provider customer id, else `404`.
+- Charging a saved method: do **not** blindly send `recurring: true`. That flag is documented for
+  merchant-initiated recurring charges ("no authorization required"); a customer-present checkout may
+  still be stepped up by the issuer. Default: omit it and handle any `next_action`.
+  Verify in sandbox which behavior applies (validation task 67) before enabling a one-click path.
+- Deleting a card is a local soft delete (no provider endpoint). The id is never charged again.
+- Credential-on-File (`cof`) needs Flutterwave approval and is not used.
 
-def verify_flutterwave_webhook(raw_body: bytes, signature: str, secret: str) -> bool:
-    expected = hmac.new(
-        secret.encode(), raw_body, hashlib.sha256
-    ).digest()
-    expected_b64 = base64.b64encode(expected).decode()
-    return hmac.compare_digest(expected_b64, signature)
-```
+---
 
-Signature is in the `flutterwave-signature` request header.
+## Refunds
 
-After signature passes — **always re-query** `GET /charges/{id}` and verify:
-- `status == "succeeded"`
-- `amount` matches your order
-- `currency` matches your order
-- `reference` matches your stored tx ref
+- `POST /refunds {charge_id, amount, reason}`; amount in decimal major units; idempotency key
+  `refund:{transaction_id}`.
+- Flutterwave reasons are `duplicate | fraudulent | requested_by_customer | expired_uncaptured_charge`.
+  Map every Paintacles `RefundReason` to `requested_by_customer` and carry the original in `meta`.
+- Refunds are **asynchronous**: `new -> pending -> succeeded | failed`; cards take 3 to 15 days.
+  Record the refund transaction as `pending`. Payment becomes `PARTIALLY_REFUNDED`/`REFUNDED`, the order
+  `REFUNDED`, and the credit note is issued only when the refund **succeeds** (`refund.completed` webhook
+  or the sweep via `GET /refunds/{id}`).
+- Over-refund cap counts `pending` plus `succeeded`. A `failed` refund frees its amount.
 
-Only then provision access / confirm subscription.
+---
 
-### Key Webhook Events
+## Webhooks
 
-| Event type | Meaning |
-|---|---|
-| `charge.completed` | Payment succeeded — provision value |
-| `charge.failed` | Payment failed — notify user |
+Route: `POST /api/v1/webhooks/flutterwave`, rate limit surface `webhooks`.
 
-Respond `200` within **60 seconds**. Hand off to Celery immediately; never do heavy work inline.
+1. Read the **raw** body bytes.
+2. Verify `base64(HMAC-SHA256(raw_body, FLUTTERWAVE_<ENV>_WEBHOOK_SECRET))` equals header
+   `flutterwave-signature` using `hmac.compare_digest`. Failure is `401` before any DB access.
+   (Some doc samples compare the header to the plain secret. Confirm against one real sandbox
+   delivery; billing-plan task 47.)
+3. Dedupe on `ProcessedEvent(provider="flutterwave", event_id=<id>)`. The docs use top-level `id` in
+   prose and `webhook_id` in the schema; accept either.
+4. Dispatch: `charge.completed` -> `apply_charge_event`, `refund.completed` -> `apply_refund_event`.
+   Unknown types are recorded, not applied.
+5. Return `200` for handled, duplicate and unknown events. Return non-200 only for a bad signature or a
+   transient failure, so Flutterwave retries (3 attempts, 30 minutes apart, 60 second timeout).
 
-Webhook retries: **3 attempts**, **30-minute intervals** if no `200` received.
+Payload fields are never trusted. The handler re-queries the provider (`fetch_charge`) first.
+
+---
+
+## Workers: dual runner (taskiq and router pull)
+
+Paintacles runs two ways, switched by `TASK_RUNNER` (see `docs/plan.md` Amendment A):
+
+- `worker`: taskiq on Redis. `workers/scheduler.py` schedules crons; `relay_outbox` pumps due outbox rows.
+- `route`: serverless. No process stays alive. External cron calls secret-guarded `POST /internal/*`
+  routes (`X-Task-Secret` = `TASK_PULL_SECRET`) that run the **same plain async functions** inline.
+
+Rules for everything billing adds:
+
+1. **Webhooks stay synchronous in the route** in both modes (no broker). Keep the handler inside the
+   60 second window: provider calls from the webhook use a single attempt and a short timeout; on
+   provider failure return `500` so Flutterwave retries and the sweep is the backstop.
+2. **Emails go through the outbox**, same as `workers/dispatch.py`: call `ops_service.enqueue(
+   "notify.send_email", payload, dedupe_key=...)` inside the request transaction. The existing task name
+   works in both modes (relay in worker mode, `run_pulled` in route mode), so no new `_LOCAL` entry.
+3. **Reconcile is a shared function** `run_reconcile_payments(db)` in `workers/tasks/sync.py`:
+   - worker mode: taskiq task + `schedule_by_cron(source, "*/10 * * * *")` in `workers/scheduler.py`
+   - route mode: `POST /internal/sync/reconcile-payments` in `domains/ops/router.py`, hit by an
+     external cron every 10 minutes
+   Both call the identical function object.
+4. Task functions take primitives only and open their own session. Bounded batch (50),
+   `FOR UPDATE SKIP LOCKED`, row lock again inside `apply_charge_event`, so a sweep racing a webhook
+   yields exactly one confirm.
+5. Idempotency everywhere: reconcile and webhook may both apply the same event; the second is a no-op.
+6. Give up after 24 hours without a terminal state and flag the payment for admin review. Never loop
+   blindly, never drop silently (dead letter via `ops_service.record_failure`).
+
+Pending refunds are polled by the same sweep (`GET /refunds/{id}`).
 
 ---
 
 ## Idempotency
 
-- Every `POST` must include a unique `X-Idempotency-Key` header.
-- The `reference` field on a charge is your business-level idempotency key.
-- Sending the same `reference` twice will NOT create a duplicate charge — Flutterwave returns the original result.
-- Store `reference` in your `BillingSubscription` or checkout intent before calling the API. If the call fails, you can retry with the same reference safely.
+- Every POST carries `X-Idempotency-Key`. Keys are deterministic from our own ids so a retry after a
+  timeout reuses the same key: `cust:{customer_id}`, `pm:{reference}`, `charge:{reference}`,
+  `auth:{reference}:{step}`, `refund:{transaction_id}`.
+- Same key returns the original response (`X-Idempotency-Cache-Hit: true`).
+- Retry on network errors and 5xx with the same key, ceiling 3 attempts (1 in webhook context).
+- `reference` is stored before the call. Business-level idempotency lives in our DB first.
 
 ---
 
-## Error Handling
+## Errors
 
-| Code | Meaning |
-|---|---|
-| `422 CLIENT_ENCRYPTION_ERROR` | Card fields not encrypted correctly |
-| `401` | Token expired or invalid — refresh OAuth token |
-| `409` | Idempotency conflict — duplicate `X-Idempotency-Key` with different body |
-| `400` | Bad request shape — check required fields |
+| Code | Meaning | Action |
+|---|---|---|
+| `422 CLIENT_ENCRYPTION_ERROR` | Card fields malformed | Do not retry; surface a generic card error |
+| `401` | Token expired | Refresh once, retry once |
+| `409` | Idempotency conflict (same key, different body) | Bug in key derivation; alert |
+| `400` | Bad request shape | Do not retry |
+| `429` | Rate limited | Honor `Retry-After` via `ProviderRateLimited` |
 
-Always log `X-Trace-Id` you sent — required when raising issues with Flutterwave support.
+Always log the `X-Trace-Id` you sent. Error bodies shown to customers are generic; provider detail
+stays in logs.
 
 ---
 
-## Testing
+## Testing (sandbox)
 
-Use the `X-Scenario-Key` header in sandbox to simulate auth models:
+`X-Scenario-Key` header selects behavior (full list in `docs/testing.md`):
 
 ```
-X-Scenario-Key: scenario:auth_3ds&issuer:approved
-X-Scenario-Key: scenario:auth_pin&issuer:approved
-X-Scenario-Key: scenario:auth_avs&issuer:approved
-X-Scenario-Key: scenario:no_auth&issuer:approved
-X-Scenario-Key: scenario:no_auth&issuer:declined
+scenario:no_auth&issuer:approved
+scenario:auth_3ds&issuer:approved
+scenario:auth_pin&issuer:approved
+scenario:auth_avs&issuer:approved
+scenario:no_auth&issuer:declined
 ```
 
-See `flutterwave_docs/docs/testing.md` for the complete scenario key list.
+Only send this header when `FLUTTERWAVE_ENV=sandbox`.
+Unit tests (HMAC, AES round trip, Decimal money) run in CI with no network. Sandbox tests need the
+sandbox secrets and run manually or in a gated job.
 
 ---
 
-## Calyph-ant Integration Checklist
+## Go-live Checklist
 
-Before going live:
-
-- [ ] `AESEncryptor` initialised from encryption key env var
-- [ ] Token manager implemented with auto-refresh at T-60s
-- [ ] `customer_id` stored on user record after first payment
-- [ ] `payment_method_id` stored for recurring billing
-- [ ] All `POST` requests include `X-Idempotency-Key`
-- [ ] `reference` stored in DB **before** charge API call
-- [ ] Webhook endpoint verifies `flutterwave-signature` before processing
-- [ ] Webhook handler re-queries charge before provisioning
-- [ ] Celery task handles webhook async — endpoint returns `200` immediately
-- [ ] Webhook retries handled idempotently (check existing status before acting)
-- [ ] Sandbox tested with all auth model scenario keys
+- [ ] `PAYMENT_PROVIDER=flutterwave`, `FLUTTERWAVE_ENV=production`, all production values set, startup passes
+- [ ] `TestProvider` refused in production
+- [ ] USD-only allowlist enforced at checkout and in `initiate()`
+- [ ] `AESEncryptor` uses the first production encryption key; round trip tested
+- [ ] Token manager refreshes at T-60s, single flight
+- [ ] Every POST has `X-Idempotency-Key` and `X-Trace-Id`
+- [ ] `reference` flushed before the first provider call
+- [ ] Webhook verifies `flutterwave-signature` before any DB access; dedupes; responds within 60s
+- [ ] `apply_charge_event` re-queries the charge and compares amount, currency, reference
+- [ ] `mark_paid` reachable only from the confirm path
+- [ ] Refund order/payment/credit note settle only on refund success; cap counts pending
+- [ ] Saved cards: opt-in, last4/expiry/pmd only, ownership enforced, local soft delete
+- [ ] No card data in logs, DB raw columns, or Sentry (verified)
+- [ ] Reconcile sweep scheduled in worker mode and mirrored at `/internal/sync/reconcile-payments`
+- [ ] External cron configured for serverless deploys, `TASK_PULL_SECRET` set
+- [ ] PCI-DSS SAQ D attestation completed by the business
+- [ ] All sandbox scenario keys exercised
