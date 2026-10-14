@@ -1,6 +1,6 @@
 # Paintacles Billing Domain: Build Plan (Flutterwave v4)
 
-Status: DRAFT v2 for review. No application code changed.
+Status: IMPLEMENTED (see Build log at the end). Sandbox validation tasks are pending credentials and network access.
 Follows `plan-creator` format and `.agents/references/principles.md`.
 Companion: `.agents/skills/flutterwave-settings/SKILL.md` (rewired for Paintacles in this revision).
 Conventions: each task names the exact file/function, the gap it closes, and what gets built.
@@ -468,3 +468,37 @@ Total: 43 fixes + 17 verifications + 17 validations = 77 tasks
 ## Non-goals
 
 Subscriptions and recurring schedules, mobile money, bank transfer, USSD, payouts and transfers, settlement import, multi-currency pricing, chargeback handling, tax filing and VAT reporting, provider-side payment method deletion (no endpoint), Credential-on-File (needs Flutterwave approval).
+
+
+---
+
+## Build log (2026-10-14)
+
+Everything in the 77-task list is built and verified except the tasks that need the live
+Flutterwave sandbox (47, 63 to 67: they need the network allowlist for
+`developersandbox-api.flutterwave.com` / `idp.flutterwave.com` and the sandbox secrets).
+
+Deviations from the plan, and why:
+
+- **Gapless counter instead of DB sequences** (tasks 9, 10, 11): `document_counters` row-locked
+  inside the issuing transaction. Sequences leave gaps on rollback; this also runs on SQLite.
+- **Extra column** `payments.failure_code` (task 4): needed to show why an attempt failed.
+- **No `recurring` flag / config switch** (task 20): omitted entirely until sandbox task 67 shows
+  it is safe for customer-present checkout.
+- **`PUT /charges` has no idempotency key** (task 21): the API reference defines none; our lock +
+  state check covers replays.
+- **Ordered locking** (tasks 25, 35): Postgres validation found a sweep/webhook deadlock; every path
+  now locks order, then payment, then ledger, and the sweep try-locks per order and commits per item.
+- **Sweep also backfills recent invoices** (task 35) and replays `initiated` refunds with the same key.
+- **Card rate limit is per customer, 10/min** (task 41), not 5/min per IP: behind a proxy every
+  caller can share an IP.
+- **Validation errors never echo input** (task 42 and verification 44): FastAPI's default 422 body
+  echoes the submitted card. All 422s now use the error envelope.
+- **Sentry**: no request bodies, no frame locals, plus a scrub hook (task 42).
+- **`Cache-Control: no-store`** on payments and billing responses.
+- **Pagination dependency** `core.pagination.pagination` for the new list routes (bad paging is a 422,
+  not a 500). Older list routes still build `PaginationParams` by hand and 500 on `page=0`.
+
+Proof: 168 pytest tests on SQLite and on Postgres (`PAINT_TEST_DB_URL`), the 12 `scripts/verify_*.py`
+checks, and `scripts/verify_payments_concurrency.py` (10-way confirm race, double pay, concurrent
+refunds) against Postgres. CI now runs the suite on Postgres and the concurrency script.

@@ -103,7 +103,7 @@ Replays are safe: paying a `confirmed` or `requires_action` order again returns 
 | `404 Not Found` | `saved_card_id` is unknown, deleted, expired or not yours |
 | `409 Conflict` | Order not payable, attempt already in flight, or attempt limit reached |
 | `422 Unprocessable Entity` | Invalid body (`validation_error`) or order currency not USD (`unsupported_currency`) |
-| `429 Too Many Requests` | 5 requests per minute per IP on card routes. `Retry-After` is set |
+| `429 Too Many Requests` | 10 requests per minute per customer on card routes. `Retry-After` is set |
 | `503 Service Unavailable` | The payment provider did not answer; outcome unknown |
 
 **Error Codes**

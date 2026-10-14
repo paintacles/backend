@@ -131,3 +131,16 @@ async def test_one_invoice_per_order_even_if_issued_twice(client, db, admin_head
     from domains.billing.models import Invoice
 
     assert await db.scalar(select(func.count()).select_from(Invoice)) == 1
+
+
+async def test_money_responses_are_never_cacheable(client, admin_headers):
+    a = await register(client)
+    order, _pay = await _paid_order(client, a, admin_headers)
+    for path in (
+        f"/api/v1/payments/orders/{order['id']}",
+        "/api/v1/billing/invoices",
+        "/api/v1/billing/cards",
+    ):
+        r = await client.get(path, headers=a)
+        assert r.headers["cache-control"] == "no-store", path
+    assert "cache-control" not in (await client.get("/health")).headers

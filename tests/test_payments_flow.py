@@ -235,15 +235,25 @@ async def test_no_card_data_persisted_anywhere(client, db, admin_headers):
     assert "4242424242424242" not in dump and "'cvv'" not in dump
 
 
-async def test_card_route_is_rate_limited(client, admin_headers, rate_limits_on):
-    h = await register(client)
-    order = await make_order(client, h, admin_headers)
-    url = f"/api/v1/payments/orders/{order['id']}/pay"
+async def test_card_route_is_rate_limited_per_customer_not_per_ip(
+    client, admin_headers, rate_limits_on
+):
+    a, b = await register(client), await register(client)
+    order_a = await make_order(client, a, admin_headers)
+    order_b = await make_order(client, b, admin_headers)
+    url_a = f"/api/v1/payments/orders/{order_a['id']}/pay"
     codes = [
-        (await client.post(url, json=pay_body(DECLINE_CARD), headers=h)).status_code
-        for _ in range(5)
+        (await client.post(url_a, json=pay_body(DECLINE_CARD), headers=a)).status_code
+        for _ in range(5)  # five declines then the cap, all counted against customer A
     ]
-    assert codes == [201, 201, 201, 201, 201]
-    r = await client.post(url, json=pay_body(), headers=h)
+    assert codes[:5] == [201] * 5
+    for _ in range(5):
+        await client.post(url_a, json=pay_body(), headers=a)  # attempt cap 409s still count
+    r = await client.post(url_a, json=pay_body(), headers=a)
     assert r.status_code == 429 and r.json()["error"]["code"] == "rate_limited"
     assert int(r.headers["Retry-After"]) > 0
+    # same IP, different customer: unaffected
+    other = await client.post(
+        f"/api/v1/payments/orders/{order_b['id']}/pay", json=pay_body(), headers=b
+    )
+    assert other.status_code == 201 and other.json()["status"] == "confirmed"

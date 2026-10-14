@@ -15,20 +15,39 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from core.errors import ErrorDetail, ErrorResponse
+from core.security import InvalidTokenError, verify_token
 
 limiter = Limiter(key_func=get_remote_address)
+
+
+def _customer_or_ip(request: Request) -> str:
+    """Per-customer bucket for card routes. Behind a proxy or serverless gateway every
+    caller can share one IP, which would make a per-IP card limit a global outage;
+    a verified customer id is the right unit (and a card tester cannot dodge it by
+    rotating IPs). Unverifiable tokens fall back to the IP."""
+    header = request.headers.get("authorization", "")
+    if header.lower().startswith("bearer "):
+        try:
+            return "customer:" + verify_token(header[7:]).sub
+        except InvalidTokenError:
+            pass  # ExpiredTokenError subclasses it; the route will 401 anyway
+    return get_remote_address(request)
+
 
 LIMITS = {
     "auth": "10/minute",
     "checkout": "20/minute",
-    "card": "5/minute",  # card entry/authorization: tight, card-testing defence
+    "card": "10/minute",  # card entry/authorization, per customer: card-testing defence
     "webhooks": "60/minute",
     "default": "200/minute",
 }
 
 
+_KEY_FUNCS: dict[str, Callable[[Request], str]] = {"card": _customer_or_ip}
+
+
 def limit(surface: str) -> Callable[..., Any]:
-    return limiter.limit(LIMITS[surface])
+    return limiter.limit(LIMITS[surface], key_func=_KEY_FUNCS.get(surface))
 
 
 def _retry_after_seconds(exc: RateLimitExceeded) -> str:
