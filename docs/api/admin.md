@@ -6,7 +6,27 @@ event. There is no quiet admin path.
 
 | Method | Path | Body | Success | Errors |
 |---|---|---|---|---|
-| GET | `/review-queue` | — | 200 `{items: [{kind, order_id, detail}]}` kinds: `stale_unpaid`, `paid_unrouted`, `open_claim`, `fulfillment_created` | 403 |
+| GET | `/review-queue` | — | 200 `{items: [{kind, order_id?, product_id?, detail}]}` kinds: `stale_unpaid`, `paid_unrouted`, `open_claim`, `fulfillment_created`, `price_drift` | 403 |
 | POST | `/orders/{id}/override-total` | `{new_total_minor, reason, confirmed}` (pending-payment orders only) | 200 repriced order + adjustment event | 404, 409 `override_not_allowed`, 422 `unconfirmed`/short reason |
 | POST | `/orders/{id}/force-fulfilled` | `{reason, confirmed}` (routed/shipped only) | 200 fulfilled + events | 404, 409 `illegal_transition`, 422 `unconfirmed` |
 | POST | `/orders/{id}/cancel-after-route` | `{reason, confirmed}` | 200 cancelled fulfillment + event | 404, 409 `cancel_not_allowed`/`provider_cancel_failed`, 422 `unconfirmed` |
+
+## Printify sync
+
+Import once, then refresh on schedule/event. Every call needs `reason`
+(≥ 10 chars) + `confirmed: true`. Reports return
+`{product_id, slug, report}` with change counts — identical payloads report
+`unchanged: true` with (almost) no writes. Retail `price_minor` never
+follows the provider unless `sync.manage_price` is set; provider price is
+always recorded as `provider_price_minor` (drift surfaces in `price_drift`
+review items). `print_files` and local `listed`/title/status are never
+touched by sync.
+
+| Method | Path | Body | Success | Errors |
+|---|---|---|---|---|
+| POST | `/sync/printify/import` | `{printify_product_id, reason, confirmed, mirror_images?}` | 200 report (`variants_imported`, `skipped_disabled`, `images_imported/mirrored`) | 404 `printify_product_not_found`, 409 `sync_conflict`, 422 `unconfirmed`, 503 `provider_unconfigured` |
+| POST | `/sync/printify/products/{id}/refresh` | `{reason, confirmed, mirror_images?}` | 200 report (`variants_updated/added/retired`, `images_reconciled`) | 404, 422 `sync_not_linked`/`unconfirmed`, 503 |
+| POST | `/sync/printify/products/{id}/availability` | `{reason, confirmed}` | 200 report (`flags_changed`, `levels_written`) — no content writes | 404, 422, 503 |
+
+`mirror_images: true` copies new mockups to R2 (slow); default keeps the
+Printify source URL with `images_meta` tracking what came from where.

@@ -13,4 +13,5 @@ Mutating checkout/payment routes require `Idempotency-Key` semantics (see orders
 | inventory | [inventory.md](inventory.md) — provider locations, levels, availability |
 | fulfillment | [fulfillment.md](fulfillment.md) — routing, variant maps, cancel |
 | webhooks | [webhooks.md](webhooks.md) — provider ingestion, claims, events |
-| admin | [admin.md](admin.md) — review queue, overrides, force actions |
+| admin | [admin.md](admin.md) — review queue, overrides, force actions, Printify sync |
+| ops | [ops.md](ops.md) — serverless cron surface (task pull + sweeps) |

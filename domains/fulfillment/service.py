@@ -88,6 +88,9 @@ async def route(db: AsyncSession, order_id: UUID, actor: str) -> Fulfillment:
         )
 
     addr = order.shipping_address
+    # Shipping method is standard (1) until checkout offers express/economy;
+    # per-variant eligibility lives in variant attributes (express_eligible,
+    # economy_eligible) for that future choice. Recorded for audit.
     created = await adapter.create_order(
         CreateOrder(
             external_id=str(order.id),
@@ -103,7 +106,8 @@ async def route(db: AsyncSession, order_id: UUID, actor: str) -> Fulfillment:
                 phone=addr.get("phone"),
             ),
             lines=lines,
-        )
+        ),
+        **({"shipping_method": 1} if adapter.name == "printify" else {}),
     )
     fulfillment = Fulfillment(
         order_id=order.id,
@@ -113,7 +117,7 @@ async def route(db: AsyncSession, order_id: UUID, actor: str) -> Fulfillment:
         tracking_number=created.tracking_number,
         tracking_url=created.tracking_url,
         carrier=created.carrier,
-        raw={"create": created.raw},
+        raw={"create": created.raw, "shipping_method": 1 if order.provider == "printify" else None},
     )
     await repository.save(db, fulfillment)
     await orders_service.mark_routed(db, order.id, actor)

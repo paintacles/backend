@@ -25,6 +25,9 @@ async def main() -> None:
     await scheduler.startup()
     # Webhook-miss backstop: reconcile non-terminal fulfillments hourly.
     await sync.reconcile_fulfillments.schedule_by_cron(source, "0 * * * *")
+    # Printify availability sweep: flags + inventory levels every 15 min.
+    # Serverless mirror: POST /internal/sync/printify-availability.
+    await sync.printify_availability.schedule_by_cron(source, "*/15 * * * *")
     # Outbox pump: relay due rows to Redis every minute (worker mode).
     await relay.relay_outbox.schedule_by_cron(source, "* * * * *")
     try:

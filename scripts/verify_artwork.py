@@ -96,10 +96,11 @@ async def main() -> None:
                 "title": "AP",
                 "variants": [{"sku": "AP1", "title": "A2", "price_minor": 1000, "position": 0}],
             },
+            headers=admin,
         )
         vid = rp.json()["variants"][0]["id"]
         pid = rp.json()["id"]
-        await c.post(f"/api/v1/catalog/products/{pid}/publish")
+        await c.post(f"/api/v1/catalog/products/{pid}/publish", headers=admin)
 
         r = await c.post(
             f"/api/v1/catalog/variants/{vid}/artwork",

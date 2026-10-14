@@ -13,6 +13,8 @@ from workers.tasks import notify, sync  # noqa: F401 — registration side effec
 _TASKS = {
     "notify.send_email": "notify.send_email",
     "sync.reconcile_fulfillments": "sync.reconcile_fulfillments",
+    "sync.printify_availability": "sync.printify_availability",
+    "sync.printify_refresh": "sync.printify_refresh",
 }
 
 

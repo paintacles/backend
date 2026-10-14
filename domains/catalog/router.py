@@ -15,7 +15,7 @@ from core.dependencies import require_admin, require_customer
 from core.errors import AppError
 from core.pagination import PaginatedResponse, PaginationParams
 from core.rate_limit import limit
-from core.security import TokenPayload
+from core.security import Role, TokenPayload, verify_token
 from domains.catalog import artwork_service, service
 from domains.catalog.artwork_schemas import (
     ArtworkResponse,
@@ -51,14 +51,40 @@ def _error(status_code: int, code: str, message: str) -> AppError:
     return AppError(status_code=status_code, code=code, message=message)
 
 
+def _optional_admin(request: Request) -> TokenPayload | None:
+    """Best-effort admin identity for role-aware reads. Never raises:
+    missing/invalid tokens read as public."""
+    header = request.headers.get("Authorization", "")
+    scheme, _, token = header.partition(" ")
+    if scheme.lower() != "bearer" or not token:
+        return None
+    try:
+        payload = verify_token(token)
+    except Exception:  # noqa: BLE001 — any token problem reads as public
+        return None
+    return payload if payload.role == Role.ADMIN else None
+
+
+def _view(product, request: Request):
+    """Admins see the full product; everyone else gets the storefront view
+    (no provider ids, cost, safety raw, or sync internals)."""
+    if _optional_admin(request) is not None:
+        return product
+    from domains.catalog import printify_sync
+
+    return printify_sync.present_public(product)
+
+
 @router.post("/products", response_model=ProductResponse, status_code=201)
 @limit("default")
 async def create_product(
     request: Request,
     body: ProductCreate,
+    payload: TokenPayload = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> ProductResponse:
     _ = request
+    _ = payload
     try:
         return await service.create(db, body)
     except SlugConflictError as exc:
@@ -67,46 +93,67 @@ async def create_product(
         raise _error(status.HTTP_409_CONFLICT, "variant_conflict", str(exc)) from exc
 
 
-@router.get("/products", response_model=PaginatedResponse[ProductResponse])
+@router.get("/products", response_model=PaginatedResponse[ProductResponse | dict])
 @limit("default")
 async def list_products(
     request: Request,
     page: int = 1,
     page_size: int = 20,
     db: AsyncSession = Depends(get_db),
-) -> PaginatedResponse[ProductResponse]:
-    _ = request
+):
     params = PaginationParams(page=page, page_size=page_size)
     items, total = await service.list_products(db, params.page, params.page_size)
-    return PaginatedResponse.build(items, total, params)
+    return PaginatedResponse.build([_view(p, request) for p in items], total, params)
 
 
 # NOTE: slug route precedes the UUID route — Starlette skips non-matching
 # converters, but explicit order removes all doubt.
-@router.get("/products/slug/{slug}", response_model=ProductResponse)
+@router.get("/products/slug/{slug}", response_model=ProductResponse | dict)
 @limit("default")
 async def get_product_by_slug(
     request: Request,
     slug: str,
     db: AsyncSession = Depends(get_db),
-) -> ProductResponse:
-    _ = request
+):
     try:
-        return await service.get_by_slug(db, slug)
+        return _view(await service.get_by_slug(db, slug), request)
     except ProductNotFoundError as exc:
         raise _error(status.HTTP_404_NOT_FOUND, "product_not_found", str(exc)) from exc
 
 
-@router.get("/products/{product_id}", response_model=ProductResponse)
+@router.get("/products/slug/{slug}/storefront", response_model=dict)
+@limit("default")
+async def get_product_storefront(
+    request: Request,
+    slug: str,
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Customer-safe view: options/size_guide/variants/images only.
+
+    Provider ids, cost, safety raw, and sync internals never leave the
+    server here (see printify_sync.present_public). Non-active products 404.
+    """
+    _ = request
+    from domains.catalog import printify_sync
+
+    try:
+        product = await service.get_by_slug(db, slug)
+    except ProductNotFoundError as exc:
+        raise _error(status.HTTP_404_NOT_FOUND, "product_not_found", str(exc)) from exc
+    if product.status != ProductStatus.ACTIVE:
+        raise _error(status.HTTP_404_NOT_FOUND, "product_not_found", slug)
+    return printify_sync.present_public(product)
+
+
+@router.get("/products/{product_id}", response_model=ProductResponse | dict)
 @limit("default")
 async def get_product(
     request: Request,
     product_id: UUID,
     db: AsyncSession = Depends(get_db),
-) -> ProductResponse:
-    _ = request
+):
     try:
-        return await service.get_by_id(db, product_id)
+        return _view(await service.get_by_id(db, product_id), request)
     except ProductNotFoundError as exc:
         raise _error(status.HTTP_404_NOT_FOUND, "product_not_found", str(exc)) from exc
 
@@ -117,9 +164,11 @@ async def update_product(
     request: Request,
     product_id: UUID,
     body: ProductUpdate,
+    payload: TokenPayload = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> ProductResponse:
     _ = request
+    _ = payload
     try:
         return await service.update(db, product_id, body)
     except ProductNotFoundError as exc:
@@ -131,9 +180,11 @@ async def update_product(
 async def publish_product(
     request: Request,
     product_id: UUID,
+    payload: TokenPayload = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> ProductResponse:
     _ = request
+    _ = payload
     try:
         return await service.transition(db, product_id, ProductStatus.ACTIVE)
     except ProductNotFoundError as exc:
@@ -147,9 +198,11 @@ async def publish_product(
 async def archive_product(
     request: Request,
     product_id: UUID,
+    payload: TokenPayload = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> ProductResponse:
     _ = request
+    _ = payload
     try:
         return await service.transition(db, product_id, ProductStatus.ARCHIVED)
     except ProductNotFoundError as exc:
@@ -163,9 +216,11 @@ async def archive_product(
 async def delete_product(
     request: Request,
     product_id: UUID,
+    payload: TokenPayload = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> None:
     _ = request
+    _ = payload
     try:
         await service.delete_draft(db, product_id)
     except ProductNotFoundError as exc:
@@ -180,9 +235,11 @@ async def add_image(
     request: Request,
     product_id: UUID,
     body: ImageCreate,
+    payload: TokenPayload = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> ImageResponse:
     _ = request
+    _ = payload
     try:
         return await service.add_image(db, product_id, body)
     except ProductNotFoundError as exc:

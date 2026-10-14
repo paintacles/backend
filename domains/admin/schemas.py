@@ -30,10 +30,29 @@ class CancelAfterRouteRequest(ReasonedRequest):
 
 class ReviewItem(BaseModel):
     kind: str
-    order_id: UUID
+    order_id: UUID | None = None
+    product_id: UUID | None = None
     detail: str
     created_at: datetime
 
 
 class ReviewQueueResponse(BaseModel):
     items: list[ReviewItem]
+
+
+class PrintifyImportRequest(ReasonedRequest):
+    printify_product_id: str = Field(..., min_length=1, max_length=64)
+    mirror_images: bool = Field(
+        default=False,
+        description="Copy Printify mockups to R2 (slow, ~1 fetch/image). Off by default.",
+    )
+
+
+class SyncRequest(ReasonedRequest):
+    mirror_images: bool = Field(default=False, description="Copy new mockups to R2 on refresh.")
+
+
+class SyncReport(BaseModel):
+    product_id: str
+    slug: str
+    report: dict

@@ -33,9 +33,17 @@ async def _ingest(provider: str, request: Request, db: AsyncSession) -> dict:
         raise AppError(
             status.HTTP_401_UNAUTHORIZED, "bad_webhook_secret", "Bad webhook secret"
         ) from None
+    raw_body = await request.body()
+    if provider == "printify":
+        try:
+            service.check_printify_signature(raw_body, request.headers.get("X-Pfy-Signature"))
+        except BadSharedSecretError:
+            raise AppError(
+                status.HTTP_401_UNAUTHORIZED, "bad_webhook_signature", "Bad webhook signature"
+            ) from None
     try:
-        body = await request.json()
-    except json.JSONDecodeError:
+        body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+    except (json.JSONDecodeError, UnicodeDecodeError):
         raise AppError(
             status.HTTP_400_BAD_REQUEST, "bad_webhook_body", "Body must be JSON"
         ) from None

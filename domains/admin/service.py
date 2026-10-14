@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from domains.admin.errors import OverrideNotAllowedError, UnconfirmedError
 from domains.admin.schemas import ReviewItem
+from domains.catalog.models import Product
 from domains.fulfillment import service as fulfillment_service
 from domains.fulfillment.models import Fulfillment, FulfillmentStatus
 from domains.orders import service as orders_service
@@ -92,6 +93,31 @@ async def review_queue(db: AsyncSession) -> list[ReviewItem]:
                 created_at=fulfillment.created_at,
             )
         )
+
+    # Retail-vs-provider price drift (sync records provider_price_minor but
+    # never moves retail unless sync.manage_price is set — surface the gap).
+    from domains.catalog import repository as catalog_repo
+
+    products, _ = await catalog_repo.list_products(db, 200, 0)
+    for product in products[:100]:
+        sync = (product.metafields or {}).get("sync", {}) or {}
+        if sync.get("manage_price"):
+            continue
+        drifted = sum(
+            1
+            for v in product.variants
+            if (v.attributes or {}).get("provider_price_minor") is not None
+            and v.price_minor != (v.attributes or {})["provider_price_minor"]
+        )
+        if drifted:
+            items.append(
+                ReviewItem(
+                    kind="price_drift",
+                    product_id=product.id,
+                    detail=f"{drifted} variant(s) priced off provider",
+                    created_at=product.updated_at,
+                )
+            )
     return items
 
 
@@ -151,3 +177,101 @@ async def cancel_after_route(
         db, order_id, actor, {"cancel_after_route": True, "reason": reason}
     )
     return fulfillment
+
+
+async def printify_import(
+    db: AsyncSession,
+    printify_product_id: str,
+    reason: str,
+    confirmed: bool,
+    actor: str,
+    *,
+    mirror_images: bool = False,
+) -> tuple[object, dict]:
+    """Import a Printify shop product as a new local product (content +
+    availability in one pass). Provider fetch + size guide included."""
+    from domains.catalog import printify_sync
+    from domains.catalog.errors import ProductNotFoundError
+    from domains.fulfillment.adapters import registry
+
+    _need_confirmation(confirmed)
+    _ = reason
+    _ = actor
+    adapter = registry.get("printify")
+    raw = await adapter.get_shop_product(printify_product_id=printify_product_id)
+    if not raw.get("id"):
+        raise ProductNotFoundError(printify_product_id)
+    size_guide: dict | None = None
+    if isinstance(raw.get("blueprint_id"), int):
+        try:
+            size_guide = await adapter.get_size_guide(blueprint_id=raw["blueprint_id"])
+        except Exception:  # noqa: BLE001 — guide is enrichment; sync survives without it
+            size_guide = None
+    product, report = await printify_sync.import_printify_product(
+        db, raw, size_guide, mirror_images=mirror_images
+    )
+    await _availability_pass(db, product, raw)
+    return product, report
+
+
+async def printify_refresh(
+    db: AsyncSession,
+    product_id: UUID,
+    reason: str,
+    confirmed: bool,
+    actor: str,
+    *,
+    mirror_images: bool = False,
+) -> tuple[object, dict]:
+    """Content sync for an already-imported product. No merchandising writes."""
+    from domains.catalog import printify_sync
+    from domains.catalog import service as catalog_service
+    from domains.fulfillment.adapters import registry
+
+    _need_confirmation(confirmed)
+    _ = reason
+    _ = actor
+    product = await catalog_service.get_by_id(db, product_id)
+    pid = ((product.metafields or {}).get("provider", {}) or {}).get("printify_product_id")
+    if not pid:
+        raise ValueError("product is not linked to Printify")
+    adapter = registry.get("printify")
+    raw = await adapter.get_shop_product(printify_product_id=str(pid))
+    size_guide: dict | None = None
+    if isinstance(raw.get("blueprint_id"), int):
+        try:
+            size_guide = await adapter.get_size_guide(blueprint_id=raw["blueprint_id"])
+        except Exception:  # noqa: BLE001
+            size_guide = None
+    report = await printify_sync.apply_content_sync(
+        db, product, raw, size_guide, mirror_images=mirror_images
+    )
+    return product, report
+
+
+async def printify_availability(
+    db: AsyncSession, product_id: UUID, reason: str, confirmed: bool, actor: str
+) -> tuple[object, dict]:
+    """Light availability sync: flags + inventory levels only."""
+    from domains.catalog import printify_sync
+    from domains.catalog import service as catalog_service
+    from domains.fulfillment.adapters import registry
+
+    _need_confirmation(confirmed)
+    _ = reason
+    _ = actor
+    product = await catalog_service.get_by_id(db, product_id)
+    pid = ((product.metafields or {}).get("provider", {}) or {}).get("printify_product_id")
+    if not pid:
+        raise ValueError("product is not linked to Printify")
+    adapter = registry.get("printify")
+    raw = await adapter.get_shop_product(printify_product_id=str(pid))
+    report = await printify_sync.apply_availability_sync(db, product, raw)
+    return product, report
+
+
+async def _availability_pass(db: AsyncSession, product: object, raw: dict) -> dict:
+    from domains.catalog import printify_sync
+
+    assert isinstance(product, Product)
+    return await printify_sync.apply_availability_sync(db, product, raw)
