@@ -1,3 +1,8 @@
+---
+name: flutterwave-settings
+description: Flutterwave v4 card payments for Paintacles (server-side card handling, USD only, saved cards, no subscriptions, taskiq worker and serverless route-pull modes). Use when touching domains/payments/flutterwave, payment webhooks, refunds, the reconcile sweep, or Flutterwave settings and sandbox testing.
+---
+
 # SKILL: Flutterwave Settings (Paintacles)
 
 ## Scope
@@ -213,10 +218,15 @@ Route: `POST /api/v1/webhooks/flutterwave`, rate limit surface `webhooks`.
 1. Read the **raw** body bytes.
 2. Verify `base64(HMAC-SHA256(raw_body, FLUTTERWAVE_<ENV>_WEBHOOK_SECRET))` equals header
    `flutterwave-signature` using `hmac.compare_digest`. Failure is `401` before any DB access.
-   (Some doc samples compare the header to the plain secret. Confirm against one real sandbox
-   delivery; billing-plan task 47.)
-3. Dedupe on `ProcessedEvent(provider="flutterwave", event_id=<id>)`. The docs use top-level `id` in
-   prose and `webhook_id` in the schema; accept either.
+   The v4 docs contradict themselves: the prose and the first sample use this HMAC; the
+   per-language samples further down compare the header to the plain secret. We implement the
+   HMAC (it authenticates the body, and fails closed). Capture ONE real delivery (webhook.site,
+   see `docs/webhooks.md`) and confirm before go-live; billing-plan task 47.
+3. Dedupe on `ProcessedEvent(provider="flutterwave", event_id=<id>)`. The docs use top-level `id`
+   (e.g. `wbk_...`) in the prose and sample, and `webhook_id` (required) in the OpenAPI schema; we
+   accept either. The event type is `type` (not `event`), the charge id is `data.id` and our
+   reference is `data.reference`; for `refund.completed`, `data` is the refund (`id`, `charge_id`,
+   `amount_refunded`, `status`). Payloads only LOCATE records; truth is the provider read.
 4. Dispatch: `charge.completed` -> `apply_charge_event`, `refund.completed` -> `apply_refund_event`.
    Unknown types are recorded, not applied.
 5. Return `200` for handled, duplicate and unknown events. Return non-200 only for a bad signature or a
