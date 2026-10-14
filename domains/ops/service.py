@@ -9,34 +9,53 @@ from datetime import UTC, datetime
 from uuid import UUID
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domains.ops.models import DeadLetter, OutboxStatus, TaskOutbox
 
 
+async def _find(db: AsyncSession, task_name: str, dedupe_key: str) -> DeadLetter | None:
+    """Fetch (and row-lock, on databases that lock) the dead letter for this task and key."""
+    result = await db.execute(
+        select(DeadLetter)
+        .where(DeadLetter.task_name == task_name, DeadLetter.dedupe_key == dedupe_key)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    return result.scalar_one_or_none()
+
+
 async def record_failure(
     db: AsyncSession, task_name: str, dedupe_key: str, error: str, payload: dict | None = None
 ) -> DeadLetter:
-    result = await db.execute(
-        select(DeadLetter).where(
-            DeadLetter.task_name == task_name, DeadLetter.dedupe_key == dedupe_key
-        )
-    )
-    row = result.scalar_one_or_none()
+    """Upsert by (task, key). Safe under concurrency: two sweeps alerting on the same stuck
+    item both succeed (the one that loses the insert race updates the winner's row), so an
+    alert can never crash the batch that raised it."""
+    row = await _find(db, task_name, dedupe_key)
     if row is None:
-        row = DeadLetter(
-            task_name=task_name,
-            dedupe_key=dedupe_key,
-            attempts=1,
-            last_error=error[:2048],
-            payload=payload or {},
-        )
-        db.add(row)
-    else:
-        row.attempts += 1
-        row.last_error = error[:2048]
-        if payload is not None:
-            row.payload = payload
+        try:
+            async with db.begin_nested():
+                row = DeadLetter(
+                    task_name=task_name,
+                    dedupe_key=dedupe_key,
+                    attempts=1,
+                    last_error=error[:2048],
+                    payload=payload or {},
+                )
+                db.add(row)
+                await db.flush()
+        except IntegrityError:
+            row = await _find(db, task_name, dedupe_key)  # lost the race: the row exists now
+            if row is None:
+                raise
+        else:
+            await db.refresh(row)
+            return row
+    row.attempts += 1
+    row.last_error = error[:2048]
+    if payload is not None:
+        row.payload = payload
     await db.flush()
     await db.refresh(row)
     return row

@@ -517,3 +517,46 @@ Follow-ups delivered with the refund workflow: `refund_approved` / `refund_decli
 (outbox, one per decision, internal reason never included) and the cancel link
 (`orders.service.cancel` on a PAID order, and a charge captured after cancellation, open a
 `cancel_pre_production` refund request; still admin-approved).
+
+### Addendum: payment review desk (priority 2) and findings
+
+**Built.** Admin tool to resolve `payment_under_review` (mismatch) and `duplicate_charge` alerts, in the style
+of the refund desk. Migration `038363437b0f_payment_reviews`.
+
+- `payment_reviews` table: one row per evidence ledger charge, opened in the same transaction that flags it.
+  Statuses `open`, `refunding`, `refunded`, `closed_external`; who, why and when on every decision.
+- Two decisions, no "accept as payment" (it would confirm money that does not match the order):
+  `refund` (asks the provider first, then refunds the whole captured charge) and `close-external`
+  (operator attestation, reason is the evidence). Both need reason plus `confirmed: true`, write an order event naming the admin,
+  and are decided one at a time under the order, payment, review lock order.
+- `payment_transactions.refund_of_id` marks a refund of a charge that is not the order's paid charge. Those refunds
+  are outside the order's refund cap, never change payment or order status, never issue a credit note, and settle through
+  the same webhook and sweep paths (checked against the duplicate's charge id, not the paid one).
+- A mismatched attempt is released (payment `failed`, `failure_code: review_resolved`, order still `pending_payment`)
+  only when the money is dealt with: the refund succeeded, or the review was closed externally.
+- Customer email `charge_returned` on a refund decision (outbox, one per decision, generic text).
+- Open reviews appear in `GET /api/v1/admin/review-queue` as `payment_under_review` and `duplicate_charge`.
+- Tests: `tests/test_payment_reviews.py` (17), plus races in `scripts/verify_payments_concurrency.py` (flagging a
+  mismatch from 10 concurrent events and sweeps yields one review and one alert; conflicting decisions on one review
+  yield exactly one winner).
+
+**Findings that violated the principles, found while validating, all fixed with tests** (`tests/test_payment_guards.py`,
+`tests/test_ops_dead_letter_race.py`):
+
+1. **Customers could read internal order events** (principle 3 and the spec's "reason is internal"): `GET /orders/{id}`
+   returned the raw ledger, including `admin:<id>` and the admin's written decision reason on refund rejections, plus
+   override and force-fulfil reasons and provider status notes. Customer routes now return an allowlisted projection
+   (`orders.schemas.customer_view`); admin routes keep the ledger. An earlier test had asserted the leak and was corrected.
+2. **A frozen mismatch could be released by a webhook redelivery** whose provider read later agreed, bypassing the operator
+   and contradicting "mismatch rows are evidence and never become succeeded". `_confirm` now refuses mismatch rows.
+3. **A refund the provider rejected for good was retried forever** behind a 503 (principle: never infinite blind
+   retries). It now fails once, frees the cap and alerts; only 409 and unknown outcomes stay retryable.
+4. **Dead-letter upsert was not race safe**: two overlapping sweeps alerting on one stuck item crashed one sweep with
+   `uq_dead_letter` (found by looping the concurrency script, 1 failure in 4 runs; 0 in 15 after the fix).
+
+**Observations not changed (decision for you).**
+- A customer polling a frozen mismatch sees `requires_action` with its old 3DS link and no hint that it is under review
+  (they only learn it from `payment_under_review` on a pay attempt). An `under_review` flag on the payment response would
+  make it legible (principle 5); it is a contract change so I did not add it unasked.
+- `payment_reviews` has no backfill: evidence flagged before the migration has only its operator alert (billing is unreleased).
+- Priority 1 (sandbox validation, tasks 47 and 63 to 67) is still blocked: the `FLUTTERWAVE_*` variables are not set in this environment.

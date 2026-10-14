@@ -36,22 +36,30 @@ from domains.payments import registry, repository
 from domains.payments.errors import (
     AuthorizationMismatchError,
     AuthorizationRejectedError,
+    ChargeCheckUnavailableError,
+    ChargeNotRefundableError,
     OrderNotPayableError,
     OverRefundError,
     PaymentInProgressError,
     PaymentNotAwaitingActionError,
     PaymentNotFoundError,
     PaymentProviderUnavailableError,
+    PaymentReviewNotFoundError,
+    PaymentReviewNotOpenError,
     PaymentUnderReviewError,
     RefundNotAllowedError,
     RefundNotConfirmedError,
     RefundRequestNotFoundError,
     RefundRequestNotOpenError,
+    ReviewRefundUnsupportedError,
     TooManyAttemptsError,
     TooManyRefundRequestsError,
 )
 from domains.payments.models import (
     Payment,
+    PaymentReview,
+    PaymentReviewKind,
+    PaymentReviewStatus,
     PaymentStatus,
     PaymentTransaction,
     RefundReason,
@@ -427,7 +435,9 @@ async def apply_charge_event(
     provider = _provider()
     charge_id = provider_ref or txn.provider_ref
     if payment.status in _PAID_STATES:
-        await _check_duplicate(db, payment, _txn_by_id(payment, txn.id), charge_id, single_attempt)
+        await _check_duplicate(
+            db, payment, _txn_by_id(payment, txn.id), charge_id, actor, single_attempt
+        )
         return payment
     if charge_id:
         snapshot = await provider.fetch_charge(charge_id=charge_id, single_attempt=single_attempt)
@@ -457,7 +467,7 @@ async def _settle_from_snapshot(
             None,
         )
         await _flag_mismatch(
-            db, payment, snapshot, "reference does not belong to this payment", known
+            db, payment, snapshot, "reference does not belong to this payment", actor, known
         )
         return payment
     txn = matching[0]
@@ -485,7 +495,7 @@ async def _confirm(
     """The ONLY place a card payment becomes paid. Preconditions are all re-checked
     against the provider's own record, not against anything a webhook claimed."""
     if payment.status in _PAID_STATES:
-        await _check_duplicate(db, payment, txn, snapshot.provider_ref)
+        await _check_duplicate(db, payment, txn, snapshot.provider_ref, actor)
         return payment
     if txn.status == "succeeded":
         return payment
@@ -494,10 +504,12 @@ async def _confirm(
         # release it. Only an operator decision does (payment reviews).
         return payment
     if snapshot.amount_minor != payment.amount_minor:
-        await _flag_mismatch(db, payment, snapshot, "amount differs from the order total", txn)
+        await _flag_mismatch(
+            db, payment, snapshot, "amount differs from the order total", actor, txn
+        )
         return payment
     if snapshot.currency != payment.currency:
-        await _flag_mismatch(db, payment, snapshot, "currency differs from the order", txn)
+        await _flag_mismatch(db, payment, snapshot, "currency differs from the order", actor, txn)
         return payment
 
     order = await _lock_order(db, payment.order_id)
@@ -599,6 +611,7 @@ async def _check_duplicate(
     payment: Payment,
     txn: PaymentTransaction,
     charge_id: str | None,
+    actor: str,
     single_attempt: bool = False,
 ) -> None:
     """A different charge than the one that paid this order. If the provider says it
@@ -628,6 +641,15 @@ async def _check_duplicate(
                 "amount_minor": snapshot.amount_minor,
             },
         )
+        await _open_review(
+            db,
+            payment,
+            txn,
+            PaymentReviewKind.DUPLICATE,
+            "second successful charge for an order that is already paid",
+            snapshot,
+            actor,
+        )
     elif snapshot.status in ("failed", "voided"):
         txn.status = "failed"
         _with_raw(txn, failure="superseded")
@@ -639,31 +661,35 @@ async def _flag_mismatch(
     payment: Payment,
     snapshot: ChargeSnapshot,
     why: str,
+    actor: str,
     txn: PaymentTransaction | None = None,
 ) -> None:
     """Provider says succeeded but the facts disagree with our order. Never confirm.
 
     The matched attempt is frozen as `mismatch` (evidence on the row) so the sweep stops
     re-reading it and `initiate` refuses retries while money may have moved. With no
-    matching attempt, one evidence row per provider charge is recorded."""
+    matching attempt, one evidence row per provider charge is recorded. Either way one
+    payment review is opened for a person to decide, and flagging is idempotent: a charge
+    already under review is not re-alerted."""
+    target = txn or await repository.get_txn_by_provider_ref(db, "charge", snapshot.provider_ref)
+    if target is not None and await repository.get_review_for_charge_txn(db, target.id):
+        return
     evidence = {"reason": why, "snapshot": snapshot.raw}
     if txn is not None:
         txn.status = "mismatch"
         txn.provider_ref = txn.provider_ref or snapshot.provider_ref
         _with_raw(txn, mismatch=evidence)
         await repository.save(db, txn)
-    else:
-        known = await repository.get_txn_by_provider_ref(db, "charge", snapshot.provider_ref)
-        if known is None:
-            await repository.record_transaction(
-                db,
-                payment,
-                "charge",
-                snapshot.amount_minor,
-                "mismatch",
-                provider_ref=snapshot.provider_ref,
-                raw=evidence,
-            )
+    elif target is None:
+        target = await repository.record_transaction(
+            db,
+            payment,
+            "charge",
+            snapshot.amount_minor,
+            "mismatch",
+            provider_ref=snapshot.provider_ref,
+            raw=evidence,
+        )
     await _alert(
         db,
         "charge_mismatch",
@@ -678,6 +704,8 @@ async def _flag_mismatch(
             "charge": snapshot.provider_ref,
         },
     )
+    assert target is not None
+    await _open_review(db, payment, target, PaymentReviewKind.MISMATCH, why, snapshot, actor)
 
 
 # -- refunds -------------------------------------------------------------------------------
@@ -935,6 +963,14 @@ async def _execute_approved(
     return request, refreshed
 
 
+def _refunded_charge_id(payment: Payment, txn: PaymentTransaction) -> str:
+    """The provider charge a refund returns: the order's paid charge, or (for a refund
+    decided in a payment review) the duplicate or mismatched charge it points at."""
+    if txn.refund_of_id is not None:
+        return _txn_by_id(payment, txn.refund_of_id).provider_ref or ""
+    return payment.provider_ref or ""
+
+
 async def _send_refund(db: AsyncSession, payment_id: UUID, txn_id: UUID, actor: str) -> Payment:
     """POST the refund (idempotency key = txn id, so a replay returns the original)."""
     payment = await _lock_payment(db, payment_id)
@@ -943,7 +979,7 @@ async def _send_refund(db: AsyncSession, payment_id: UUID, txn_id: UUID, actor: 
     provider = _provider()
     try:
         result = await provider.refund(
-            charge_id=payment.provider_ref or "",
+            charge_id=_refunded_charge_id(payment, txn),
             amount_minor=txn.amount_minor,
             currency=payment.currency,
             reason=txn.reason or "",
@@ -974,7 +1010,7 @@ async def _send_refund(db: AsyncSession, payment_id: UUID, txn_id: UUID, actor: 
     if result.status == "succeeded":
         return await _settle_refund(db, payment, txn, actor)
     if result.status == "failed":
-        await _fail_refund(db, payment, txn, result.failure or "rejected")
+        await _fail_refund(db, payment, txn, result.failure or "rejected", actor)
         return payment
     txn.status = "pending"
     await repository.save(db, txn)
@@ -1005,8 +1041,9 @@ async def _apply_refund_snapshot(
     snapshot: RefundSnapshot,
     actor: str,
 ) -> Payment:
+    expected_charge = _refunded_charge_id(payment, txn)
     if snapshot.amount_minor != txn.amount_minor or (
-        payment.provider_ref and snapshot.charge_id != payment.provider_ref
+        expected_charge and snapshot.charge_id != expected_charge
     ):
         await _alert(
             db,
@@ -1023,16 +1060,18 @@ async def _apply_refund_snapshot(
     if snapshot.status == "succeeded":
         return await _settle_refund(db, payment, txn, actor)
     if snapshot.status == "failed":
-        await _fail_refund(db, payment, txn, "provider_failed")
+        await _fail_refund(db, payment, txn, "provider_failed", actor)
     return payment
 
 
 async def _fail_refund(
-    db: AsyncSession, payment: Payment, txn: PaymentTransaction, code: str
+    db: AsyncSession, payment: Payment, txn: PaymentTransaction, code: str, actor: str
 ) -> None:
     txn.status = "failed"  # frees its share of the cap
     _with_raw(txn, failure=code)
     await repository.save(db, txn)
+    if txn.refund_of_id is not None:
+        await _reopen_review(db, payment, txn, code, actor)
     await _alert(
         db,
         "refund_failed",
@@ -1047,6 +1086,8 @@ async def _settle_refund(
 ) -> Payment:
     if txn.status == "succeeded":
         return payment
+    if txn.refund_of_id is not None:
+        return await _settle_review_refund(db, payment, txn, actor)
     txn.status = "succeeded"
     await repository.save(db, txn)
     refunded = await repository.refunded_total(db, payment.id, ("succeeded",))
@@ -1113,6 +1154,271 @@ async def request_refund_for_cancellation(
     return await _create_refund_request(
         db, locked, remaining, RefundReason.CANCEL_PRE_PRODUCTION.value, note, actor
     )
+
+
+# -- payment reviews -----------------------------------------------------------------------
+#
+# A charge the provider captured that must NOT count as the order's payment (a mismatch, or a
+# second charge on a paid order) is evidence, never a payment. A person decides what becomes
+# of it: refund it through the provider, or attest it was handled outside. There is
+# deliberately no "accept it as the payment" decision: that would mark an order paid for money
+# that does not match it (principle 1). Every decision needs a reason AND explicit
+# confirmation, locks order -> payment -> review, and leaves an audit event naming the admin.
+
+_REVIEW_REFUND_REASON = {
+    PaymentReviewKind.MISMATCH: "charge_mismatch",
+    PaymentReviewKind.DUPLICATE: "duplicate_charge",
+}
+
+
+async def _open_review(
+    db: AsyncSession,
+    payment: Payment,
+    txn: PaymentTransaction,
+    kind: PaymentReviewKind,
+    why: str,
+    snapshot: ChargeSnapshot,
+    actor: str,
+) -> None:
+    """One review per evidence ledger row; opening is idempotent. The operator alert is the
+    caller's, so each flagged charge alerts exactly once."""
+    if await repository.get_review_for_charge_txn(db, txn.id) is not None:
+        return
+    review = PaymentReview(
+        payment_id=payment.id,
+        charge_txn_id=txn.id,
+        kind=kind,
+        why=why[:255],
+        charged_minor=snapshot.amount_minor,
+        charged_currency=snapshot.currency[:8],
+    )
+    await repository.save(db, review)
+    await orders_service.record_adjustment(
+        db,
+        payment.order_id,
+        actor,
+        {
+            "payment_review_opened": str(review.id),
+            "kind": kind.value,
+            "charged_minor": snapshot.amount_minor,
+        },
+    )
+
+
+async def _open_review_locked(db: AsyncSession, review_id: UUID) -> tuple[Payment, PaymentReview]:
+    """Lock order -> payment -> review and require the review to be undecided."""
+    found = await repository.get_review(db, review_id)
+    if found is None:
+        raise PaymentReviewNotFoundError(review_id)
+    payment = await _lock_payment(db, found.payment_id)
+    assert payment is not None
+    review = await repository.get_review(db, review_id, lock=True)
+    assert review is not None
+    if review.status != PaymentReviewStatus.OPEN:
+        raise PaymentReviewNotOpenError(review.id, review.status.value)
+    return payment, review
+
+
+def _record_decision(
+    review: PaymentReview, status: PaymentReviewStatus, reason: str, actor: str
+) -> None:
+    review.status = status
+    review.decided_by = actor
+    review.decision_reason = reason
+    review.decided_at = datetime.now(UTC)
+
+
+async def _release_payment(
+    db: AsyncSession, payment: Payment, review: PaymentReview, actor: str
+) -> None:
+    """A mismatch froze the attempt the customer was on. Once the money is dealt with the
+    attempt counts as failed (it did not pay the order) and they may pay again. Reviews of
+    older attempts or of duplicates never touched the payment, so they change nothing."""
+    if review.kind != PaymentReviewKind.MISMATCH:
+        return
+    charge = _txn_by_id(payment, review.charge_txn_id)
+    if charge.reference != _reference(payment) or payment.status not in (
+        PaymentStatus.PENDING,
+        PaymentStatus.REQUIRES_ACTION,
+    ):
+        return
+    payment.status = PaymentStatus.FAILED
+    payment.failure_code = "review_resolved"
+    payment.next_action = None
+    await repository.save(db, payment)
+    await orders_service.record_failure(db, payment.order_id, actor)
+
+
+async def refund_review(
+    db: AsyncSession, review_id: UUID, reason: str, confirmed: bool, actor: str
+) -> tuple[PaymentReview, Payment]:
+    """Return the captured charge through the provider. The refund settles later (days for
+    cards); the order's own payment, cap and credit notes are never touched."""
+    _need_confirmation(confirmed)
+    payment, review = await _open_review_locked(db, review_id)
+    charge = _txn_by_id(payment, review.charge_txn_id)
+    if review.charged_minor <= 0:
+        raise ReviewRefundUnsupportedError(review.id, "zero amount")
+    if review.charged_currency != payment.currency:
+        raise ReviewRefundUnsupportedError(review.id, "currency differs from the order")
+    if not charge.provider_ref:
+        raise ReviewRefundUnsupportedError(review.id, "no provider charge id")
+
+    # Look before refunding: the provider must still show exactly what we flagged. Nothing is
+    # recorded until it does, so an outage here is a clean retry.
+    try:
+        snapshot = await _provider().fetch_charge(charge_id=charge.provider_ref)
+    except ProviderNotFound:
+        raise ChargeNotRefundableError(review.id, "not_found") from None
+    except ProviderError as exc:
+        log.warning("review refund pre-read failed review=%s: %s", review.id, type(exc).__name__)
+        raise ChargeCheckUnavailableError(payment.id) from None
+    if (
+        snapshot.status != "succeeded"
+        or snapshot.amount_minor != review.charged_minor
+        or snapshot.currency != review.charged_currency
+    ):
+        raise ChargeNotRefundableError(review.id, snapshot.status)
+
+    txn = PaymentTransaction(
+        payment_id=payment.id,
+        kind="refund",
+        amount_minor=review.charged_minor,
+        status="initiated",
+        reason=_REVIEW_REFUND_REASON[review.kind],
+        refund_of_id=charge.id,
+        raw={"payment_review": str(review.id)},
+    )
+    db.add(txn)
+    await db.flush()
+    _record_decision(review, PaymentReviewStatus.REFUNDING, reason, actor)
+    review.refund_txn_id = txn.id
+    await repository.save(db, review)
+    await orders_service.record_adjustment(
+        db,
+        payment.order_id,
+        actor,
+        {
+            "payment_review_refund": str(review.id),
+            "kind": review.kind.value,
+            "amount_minor": review.charged_minor,
+            "decision_reason": reason,
+        },
+    )
+    await _notify_charge_returned(db, payment, review, txn.id)
+    await db.commit()  # the decision and the durable refund intent, before the provider call
+    refreshed = await _send_refund(db, payment.id, txn.id, actor)
+    current = await repository.get_review(db, review.id)
+    assert current is not None
+    return current, refreshed
+
+
+async def close_review_external(
+    db: AsyncSession, review_id: UUID, reason: str, confirmed: bool, actor: str
+) -> tuple[PaymentReview, Payment]:
+    """The operator attests the money was dealt with outside Paintacles (for example a refund
+    in the provider dashboard). The reason must say what was done; it is the only evidence."""
+    _need_confirmation(confirmed)
+    payment, review = await _open_review_locked(db, review_id)
+    _record_decision(review, PaymentReviewStatus.CLOSED_EXTERNAL, reason, actor)
+    review.resolved_at = review.decided_at
+    await repository.save(db, review)
+    await orders_service.record_adjustment(
+        db,
+        payment.order_id,
+        actor,
+        {
+            "payment_review_closed_external": str(review.id),
+            "kind": review.kind.value,
+            "decision_reason": reason,
+        },
+    )
+    await _release_payment(db, payment, review, actor)
+    return review, payment
+
+
+async def _settle_review_refund(
+    db: AsyncSession, payment: Payment, txn: PaymentTransaction, actor: str
+) -> Payment:
+    """The provider returned a duplicate or mismatched charge. Only the review resolves: the
+    order's payment status, cap, credit notes and order status are deliberately untouched."""
+    txn.status = "succeeded"
+    await repository.save(db, txn)
+    assert txn.refund_of_id is not None
+    review = await repository.get_review_for_charge_txn(db, txn.refund_of_id, lock=True)
+    if review is not None and review.status == PaymentReviewStatus.REFUNDING:
+        review.status = PaymentReviewStatus.REFUNDED
+        review.resolved_at = datetime.now(UTC)
+        await repository.save(db, review)
+        await orders_service.record_adjustment(
+            db,
+            payment.order_id,
+            actor,
+            {"payment_review_refunded": str(review.id), "amount_minor": txn.amount_minor},
+        )
+        await _release_payment(db, payment, review, actor)
+    return payment
+
+
+async def _reopen_review(
+    db: AsyncSession, payment: Payment, txn: PaymentTransaction, code: str, actor: str
+) -> None:
+    """The provider failed the refund: the money is still out, so the review is open again
+    (the only backward step, and it is loud: the refund_failed alert is raised by the caller)."""
+    assert txn.refund_of_id is not None
+    review = await repository.get_review_for_charge_txn(db, txn.refund_of_id, lock=True)
+    if review is not None and review.status == PaymentReviewStatus.REFUNDING:
+        review.status = PaymentReviewStatus.OPEN
+        await repository.save(db, review)
+        await orders_service.record_adjustment(
+            db,
+            payment.order_id,
+            actor,
+            {"payment_review_refund_failed": str(review.id), "code": code},
+        )
+
+
+async def _notify_charge_returned(
+    db: AsyncSession, payment: Payment, review: PaymentReview, refund_txn_id: UUID
+) -> None:
+    """Tell the customer money is being returned, atomically with the decision (outbox)."""
+    order = (await db.execute(select(Order).where(Order.id == payment.order_id))).scalar_one()
+    customer = await customers_repo.get_customer(db, order.customer_id)
+    if customer is None:
+        return
+    from workers import dispatch
+
+    await dispatch.enqueue_charge_returned(
+        db,
+        review_id=review.id,
+        refund_txn_id=refund_txn_id,
+        kind=review.kind.value,
+        to_email=customer.email,
+        to_name=customer.first_name or "there",
+        context={
+            "order_number": order.order_number,
+            "amount": format_money(review.charged_minor, review.charged_currency),
+            "charged_on": review.created_at.strftime("%Y-%m-%d"),
+            "kind": review.kind.value,
+        },
+    )
+
+
+async def list_reviews_admin(
+    db: AsyncSession,
+    status: PaymentReviewStatus | None,
+    kind: PaymentReviewKind | None,
+    page: int,
+    page_size: int,
+) -> tuple[list[repository.ReviewRow], int]:
+    return await repository.list_review_rows(db, status, kind, page_size, (page - 1) * page_size)
+
+
+async def get_review_admin(db: AsyncSession, review_id: UUID) -> repository.ReviewRow:
+    row = await repository.get_review_row(db, review_id)
+    if row is None:
+        raise PaymentReviewNotFoundError(review_id)
+    return row
 
 
 # -- reconcile sweep -------------------------------------------------------------------------
@@ -1188,7 +1494,7 @@ async def _reconcile_charge(db: AsyncSession, txn_id: UUID, now: datetime, actor
         return "waiting"
     if payment.status in _PAID_STATES:
         # A leftover attempt on an order that is already paid: confirm it is not a second charge.
-        await _check_duplicate(db, payment, txn, txn.provider_ref)
+        await _check_duplicate(db, payment, txn, txn.provider_ref, actor)
         if txn.status not in _SETTLED:
             txn.status = "failed"  # never charged (or no id): close it so it is not re-read forever
             _with_raw(txn, failure="superseded")

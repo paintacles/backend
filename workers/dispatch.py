@@ -118,3 +118,34 @@ async def enqueue_refund_decision(
         },
         dedupe_key=dedupe,
     )
+
+
+async def enqueue_charge_returned(
+    db: AsyncSession,
+    *,
+    review_id: object,
+    refund_txn_id: object,
+    kind: str,
+    to_email: str,
+    to_name: str,
+    context: dict,
+) -> None:
+    """Tell the customer an unexpected charge on their card is being returned, atomically with
+    the operator's decision. One email per refund decision (a refund the provider fails and an
+    operator re-decides gets its own)."""
+    _ = kind
+    subject, html, text = render("charge_returned", context)
+    dedupe = f"payment-review:{review_id}:{refund_txn_id}"
+    await ops_service.enqueue(
+        db,
+        "notify.send_email",
+        {
+            "dedupe_key": dedupe,
+            "to_email": to_email,
+            "to_name": to_name,
+            "subject": subject,
+            "html": html,
+            "text": text,
+        },
+        dedupe_key=dedupe,
+    )

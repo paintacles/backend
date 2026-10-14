@@ -107,6 +107,30 @@ class AdminRefundCreate(RefundDecisionRequest):
     note: str | None = Field(None, max_length=500)
 
 
+class AdminPaymentReviewResponse(BaseModel):
+    """A captured charge waiting for (or past) an operator decision. Admin only: it carries
+    the provider's charge id so it can be matched against the provider dashboard."""
+
+    id: UUID
+    kind: str  # mismatch | duplicate
+    status: str  # open | refunding | refunded | closed_external
+    why: str
+    payment_id: UUID
+    order_id: UUID
+    payment_status: str
+    expected_minor: int  # what the order's payment should have been
+    charged_minor: int  # what the provider says it captured for this charge
+    charged_currency: str
+    provider_charge_ref: str | None
+    refund_transaction_id: UUID | None
+    refund_status: str | None
+    decided_by: str | None
+    decision_reason: str | None
+    decided_at: datetime | None
+    resolved_at: datetime | None
+    created_at: datetime
+
+
 class TransactionResponse(BaseModel):
     id: UUID
     kind: str
