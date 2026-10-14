@@ -51,3 +51,15 @@ def to_minor_from_decimal(amount: Decimal | int | str, currency: str) -> int:
     if scaled != scaled.to_integral_value(rounding=ROUND_HALF_EVEN):
         raise ValueError(f"amount has more than {exponent} decimal places: {value}")
     return int(scaled)
+
+
+_SYMBOL = {"USD": "$"}
+
+
+def format_money(minor: int, currency: str) -> str:
+    """Human display for receipts and emails: 4900 USD -> "$49.00"."""
+    amount = to_major_decimal(minor, currency)
+    sign = "-" if amount < 0 else ""
+    body = f"{abs(amount):,.{_exponent(currency)}f}"
+    symbol = _SYMBOL.get(currency)
+    return f"{sign}{symbol}{body}" if symbol else f"{sign}{currency} {body}"

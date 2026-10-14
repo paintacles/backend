@@ -9,20 +9,22 @@ import os
 
 import sentry_sdk
 from fastapi import FastAPI, Response, status
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 from sqlalchemy import text
 
-from core.config import ENV
+from core.config import ENV, assert_payment_provider_safe
 from core.db import engine
-from core.errors import AppError, app_error_handler
+from core.errors import AppError, app_error_handler, validation_error_handler
 from core.headers import SecureHeadersMiddleware
 from core.logging import configure as configure_logging
 from core.logging import get_logger
 from core.middleware import RequestIDMiddleware
 from core.rate_limit import limiter, rate_limit_handler
 from domains.admin.router import router as admin_router
+from domains.billing.router import router as billing_router
 from domains.catalog.router import router as catalog_router
 from domains.customers.router import router as customers_router
 from domains.fulfillment.router import router as fulfillment_router
@@ -34,6 +36,9 @@ from domains.webhooks.router import router as webhooks_router
 
 configure_logging(os.getenv("LOG_LEVEL", "INFO"))
 log = get_logger("paintacles.main")
+
+# Fail closed at boot: no TestProvider in production, Flutterwave fully configured.
+assert_payment_provider_safe()
 
 if dsn := os.getenv("SENTRY_DSN", ""):
     sentry_sdk.init(
@@ -50,6 +55,7 @@ app = FastAPI(title="Paintacles API", version="0.1.0")
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, rate_limit_handler)  # type: ignore[arg-type]
 app.add_exception_handler(AppError, app_error_handler)
+app.add_exception_handler(RequestValidationError, validation_error_handler)  # type: ignore[arg-type]
 
 origins = [o.strip() for o in os.getenv("CORS_ORIGINS", "").split(",") if o.strip()]
 app.add_middleware(
@@ -86,6 +92,7 @@ app.include_router(admin_router, prefix="/api/v1")
 app.include_router(customers_router, prefix="/api/v1")
 app.include_router(orders_router, prefix="/api/v1")
 app.include_router(payments_router, prefix="/api/v1")
+app.include_router(billing_router, prefix="/api/v1")
 app.include_router(inventory_router, prefix="/api/v1")
 app.include_router(fulfillment_router, prefix="/api/v1")
 app.include_router(webhooks_router, prefix="/api/v1")

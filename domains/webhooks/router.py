@@ -21,6 +21,7 @@ from domains.webhooks.errors import (
     UnknownProviderError,
 )
 from domains.webhooks.schemas import ClaimResponse, ClaimStatusUpdate, ProcessedEventResponse
+from shared.providers import ProviderError
 
 router = APIRouter(prefix="/webhooks", tags=["webhooks"])
 
@@ -36,7 +37,7 @@ async def _ingest(provider: str, request: Request, db: AsyncSession) -> dict:
             ) from None
     try:
         body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
-    except (json.JSONDecodeError, UnicodeDecodeError):
+    except json.JSONDecodeError, UnicodeDecodeError:
         raise AppError(
             status.HTTP_400_BAD_REQUEST, "bad_webhook_body", "Body must be JSON"
         ) from None
@@ -72,6 +73,47 @@ async def test_hook(request: Request, db: AsyncSession = Depends(get_db)) -> dic
 @limit("webhooks")
 async def printify_hook(request: Request, db: AsyncSession = Depends(get_db)) -> dict:
     return await _ingest("printify", request, db)
+
+
+@router.post("/flutterwave", response_model=dict, status_code=200)
+@limit("webhooks")
+async def flutterwave_hook(request: Request, db: AsyncSession = Depends(get_db)) -> dict:
+    """Flutterwave v4 events. Flutterwave treats anything but 200 as a failure and
+    retries (3x, 30 min apart), so 200 means "handled, duplicate or ignored" and
+    every retryable problem answers non-200."""
+    raw_body = await request.body()
+    try:
+        service.check_flutterwave_signature(raw_body, request.headers.get("flutterwave-signature"))
+    except BadSharedSecretError:
+        raise AppError(
+            status.HTTP_401_UNAUTHORIZED, "bad_webhook_signature", "Bad webhook signature"
+        ) from None
+    except RuntimeError:  # ConfigError: provider unconfigured, fail closed
+        raise AppError(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "provider_unconfigured",
+            "Flutterwave is not configured",
+        ) from None
+    try:
+        body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+    except json.JSONDecodeError, UnicodeDecodeError:
+        raise AppError(
+            status.HTTP_400_BAD_REQUEST, "bad_webhook_body", "Body must be JSON"
+        ) from None
+    if not isinstance(body, dict):
+        raise AppError(
+            status.HTTP_400_BAD_REQUEST, "bad_webhook_body", "Body must be a JSON object"
+        )
+    try:
+        applied, note = await service.ingest_flutterwave(db, body)
+    except ProviderError:
+        # Could not confirm with Flutterwave right now: not handled, ask for a retry.
+        raise AppError(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "provider_unavailable",
+            "Could not confirm the event with the provider; retry later",
+        ) from None
+    return {"applied": applied, "note": note}
 
 
 @router.get("/claims", response_model=PaginatedResponse[ClaimResponse])

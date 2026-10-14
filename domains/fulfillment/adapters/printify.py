@@ -14,6 +14,7 @@ shipped/delivered never appear as order `status` (they arrive via
 shipment webhook events); mappings kept as safety. Anything else maps
 to None: recorded, never transitioned.
 """
+
 import hashlib
 import hmac
 
@@ -251,9 +252,7 @@ class PrintifyAdapter:
         data = resource.get("data")
         data = data if isinstance(data, dict) else {}
         provider_order_id = resource.get("id")
-        provider_order_id = (
-            str(provider_order_id) if provider_order_id is not None else None
-        )
+        provider_order_id = str(provider_order_id) if provider_order_id is not None else None
         number, url, carrier = self._event_tracking(data)
         if topic == "order:updated":
             status_raw = str(data.get("status", "")) or None

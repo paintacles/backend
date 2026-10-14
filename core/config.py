@@ -3,7 +3,10 @@
 Full settings (pydantic-settings) come with the first vertical slice.
 """
 
+import base64
 import os
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 
 
 def getenv(name: str, default: str = "") -> str:
@@ -14,7 +17,7 @@ DATABASE_URL = getenv("DATABASE_URL", "postgresql+asyncpg://localhost/paintacles
 if DATABASE_URL.startswith("postgresql://"):
     # Providers (e.g. Neon) hand out the plain scheme; our async engine
     # needs the asyncpg driver qualifier.
-    DATABASE_URL = "postgresql+asyncpg://" + DATABASE_URL[len("postgresql://"):]
+    DATABASE_URL = "postgresql+asyncpg://" + DATABASE_URL[len("postgresql://") :]
 
 DB_CONNECT_ARGS: dict = {}
 if "sslmode=" in DATABASE_URL or "channel_binding=" in DATABASE_URL:
@@ -33,3 +36,108 @@ ENV = getenv("ENV", "local")
 # domains/orders/pricing.py are USD-scale integers and the PSP integration is
 # scoped to USD. Widening this requires per-currency pricing first.
 SUPPORTED_CURRENCIES: frozenset[str] = frozenset({"USD"})
+
+# --- Payment provider ---------------------------------------------------------
+PAYMENT_PROVIDER = getenv("PAYMENT_PROVIDER", "test")  # test | flutterwave
+
+
+class ConfigError(RuntimeError):
+    """Missing or unsafe configuration. Messages name variables, never values."""
+
+
+@dataclass(frozen=True)
+class FlutterwaveSettings:
+    env: str
+    base_url: str
+    token_url: str
+    client_id: str
+    client_secret: str = field(repr=False)
+    encryption_keys: tuple[str, ...] = field(repr=False)
+    webhook_secret: str = field(repr=False)
+    redirect_url: str
+    scenario_key: str | None  # sandbox-only X-Scenario-Key; always None in production
+
+
+_FLW_BASE_URLS = {
+    "sandbox": "https://developersandbox-api.flutterwave.com",
+    "production": "https://api.flutterwave.com",
+}
+_FLW_TOKEN_URL = "https://idp.flutterwave.com/realms/flutterwave/protocol/openid-connect/token"
+
+
+def load_flutterwave_settings(environ: Mapping[str, str] | None = None) -> FlutterwaveSettings:
+    """Resolve and validate Flutterwave settings for FLUTTERWAVE_ENV.
+
+    Fails fast and closed: every missing variable is named in one error, and
+    sandbox credentials are refused when ENV=production (and the reverse), so
+    a mis-set environment can never silently approve fake charges or move
+    real money from a dev box.
+    """
+    env_map = os.environ if environ is None else environ
+
+    def get(name: str) -> str:
+        return env_map.get(name, "").strip()
+
+    mode = (get("FLUTTERWAVE_ENV") or "sandbox").lower()
+    if mode not in _FLW_BASE_URLS:
+        raise ConfigError("FLUTTERWAVE_ENV must be 'sandbox' or 'production'")
+    app_env = (get("ENV") or "local").lower()
+    if app_env == "production" and mode != "production":
+        raise ConfigError("FLUTTERWAVE_ENV=sandbox is not allowed when ENV=production")
+    if mode == "production" and app_env != "production":
+        raise ConfigError("FLUTTERWAVE_ENV=production requires ENV=production")
+
+    prefix = f"FLUTTERWAVE_{mode.upper()}_"
+    names = {
+        "client_id": prefix + "CLIENT_ID",
+        "client_secret": prefix + "CLIENT_SECRET",
+        "encryption_keys": prefix + "ENCRYPTION_KEYS",
+        "webhook_secret": prefix + "WEBHOOK_SECRET",
+        "redirect_url": "FLUTTERWAVE_REDIRECT_URL",
+    }
+    missing = [name for name in names.values() if not get(name)]
+    if missing:
+        raise ConfigError("missing Flutterwave settings: " + ", ".join(missing))
+
+    keys = tuple(k.strip() for k in get(names["encryption_keys"]).split(",") if k.strip())
+    for key in keys:
+        try:
+            size = len(base64.b64decode(key, validate=True))
+        except ValueError:
+            raise ConfigError(f"{names['encryption_keys']} must be base64") from None
+        if size not in (16, 24, 32):
+            raise ConfigError(f"{names['encryption_keys']} must decode to a 16/24/32 byte AES key")
+
+    redirect_url = get(names["redirect_url"])
+    if not redirect_url.startswith("https://") and not (
+        mode == "sandbox" and redirect_url.startswith("http://localhost")
+    ):
+        raise ConfigError("FLUTTERWAVE_REDIRECT_URL must be https")
+
+    return FlutterwaveSettings(
+        env=mode,
+        base_url=_FLW_BASE_URLS[mode],
+        token_url=_FLW_TOKEN_URL,
+        client_id=get(names["client_id"]),
+        client_secret=get(names["client_secret"]),
+        encryption_keys=keys,
+        webhook_secret=get(names["webhook_secret"]),
+        redirect_url=redirect_url,
+        scenario_key=(get("FLUTTERWAVE_SANDBOX_SCENARIO_KEY") or None)
+        if mode == "sandbox"
+        else None,
+    )
+
+
+def assert_payment_provider_safe(environ: Mapping[str, str] | None = None) -> None:
+    """Startup guard: no TestProvider in production; Flutterwave must be fully configured."""
+    env_map = os.environ if environ is None else environ
+    provider = (env_map.get("PAYMENT_PROVIDER") or "test").lower()
+    app_env = (env_map.get("ENV") or "local").lower()
+    if provider == "test":
+        if app_env == "production":
+            raise ConfigError("PAYMENT_PROVIDER=test is not allowed when ENV=production")
+        return
+    if provider != "flutterwave":
+        raise ConfigError("PAYMENT_PROVIDER must be 'test' or 'flutterwave'")
+    load_flutterwave_settings(env_map)

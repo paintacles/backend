@@ -10,13 +10,181 @@ TEMPLATES = (
     "order_delivered",
     "order_cancelled",
     "order_refunded",
+    "order_receipt",
+    "credit_note_issued",
 )
+
+_FONT = "Arial, Helvetica, sans-serif"
+_TH = (
+    f"padding:8px 0; border-bottom:2px solid #e5e7eb; font-family:{_FONT}; font-size:12px; "
+    "font-weight:bold; color:#6b7280; text-transform:uppercase;"
+)
+_TD = (
+    f"padding:12px 0; border-bottom:1px solid #f3f4f6; font-family:{_FONT}; font-size:14px; "
+    "color:#111827;"
+)
+_KEY = f"padding:4px 0; font-family:{_FONT}; font-size:13px; color:#6b7280;"
+_VAL = f"padding:4px 0; font-family:{_FONT}; font-size:13px; color:#111827;"
+_TOTAL = (
+    f"padding:12px 0 0 0; border-top:2px solid #111827; font-family:{_FONT}; font-size:16px; "
+    "font-weight:bold; color:#111827;"
+)
+
+# Outlook-safe skeleton from .agents/skills/email-newsletter (table layout, inlined CSS,
+# MSO fixed-width wrapper, dark-mode overrides in <style>). Transactional footer.
+_PAGE = """<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta http-equiv="X-UA-Compatible" content="IE=edge">
+<meta name="color-scheme" content="light dark">
+<meta name="supported-color-schemes" content="light dark">
+<title>{title}</title>
+<style>
+  body, table, td, a {{ -webkit-text-size-adjust: 100%; -ms-text-size-adjust: 100%; }}
+  table, td {{ mso-table-lspace: 0pt; mso-table-rspace: 0pt; }}
+  body {{ margin: 0; padding: 0; width: 100% !important; height: 100% !important; }}
+  @media only screen and (max-width: 600px) {{
+    .email-container {{ width: 100% !important; max-width: 100% !important; }}
+    .mobile-padding {{ padding-left: 20px !important; padding-right: 20px !important; }}
+  }}
+  @media (prefers-color-scheme: dark) {{
+    .dark-bg {{ background-color: #1a1a1a !important; }}
+    .dark-text {{ color: #f0f0f0 !important; }}
+    .dark-card {{ background-color: #2a2a2a !important; }}
+    .dark-border {{ border-color: #3a3a3a !important; }}
+  }}
+</style>
+</head>
+<body style="margin:0; padding:0; background-color:#f4f4f5;" class="dark-bg">
+<div style="display:none; max-height:0; overflow:hidden; opacity:0; mso-hide:all;">
+  {preheader}&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;
+</div>
+<center style="width:100%; background-color:#f4f4f5;" class="dark-bg">
+<!--[if mso]>
+<table role="presentation" width="600" align="center" cellpadding="0" cellspacing="0" border="0">
+<tr><td>
+<![endif]-->
+<table role="presentation" class="email-container" width="100%" style="max-width:600px; margin:0 auto; background-color:#ffffff;" cellpadding="0" cellspacing="0" border="0" align="center" bgcolor="#ffffff">
+{rows}
+  <tr>
+    <td style="padding:24px 20px; font-family:{font}; font-size:12px; color:#6b7280; text-align:center;" class="mobile-padding dark-text">
+      Paintacles. Questions about this message? Just reply to this email.
+    </td>
+  </tr>
+</table>
+<!--[if mso]>
+</td></tr>
+</table>
+<![endif]-->
+</center>
+</body>
+</html>
+"""
+
+
+def _row(inner: str, pad: str = "0 20px") -> str:
+    return f'  <tr><td style="padding:{pad};" class="mobile-padding">{inner}</td></tr>\n'
+
+
+def _totals(pairs: list[tuple[str, str]], total_label: str, total_value: str) -> str:
+    rows = "".join(
+        f'<tr><td style="{_KEY}" class="dark-text" align="right" width="70%">{k}</td>'
+        f'<td style="{_VAL}" class="dark-text" align="right">{v}</td></tr>'
+        for k, v in pairs
+    )
+    rows += (
+        f'<tr><td style="{_TOTAL}" class="dark-text dark-border" align="right">{total_label}</td>'
+        f'<td style="{_TOTAL}" class="dark-text dark-border" align="right">{total_value}</td></tr>'
+    )
+    return f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">{rows}</table>'
+
+
+def _render_receipt(ctx: dict) -> tuple[str, str, str]:
+    """Context holds pre-formatted strings plus `lines`: [{title, qty, line_total}]."""
+    e = {k: html.escape(str(v)) for k, v in ctx.items() if k != "lines"}
+    lines = ctx.get("lines") or []
+    subject = f"Receipt {e['invoice_number']} for order {e['order_number']}"
+    head = (
+        f'<p style="margin:0; font-family:{_FONT}; font-size:20px; font-weight:bold; '
+        f'color:#111827;" class="dark-text">Thanks {e["name"]}, payment received</p>'
+        f'<p style="margin:8px 0 0 0; font-family:{_FONT}; font-size:13px; color:#6b7280;" '
+        f'class="dark-text">Receipt {e["invoice_number"]} &middot; Order {e["order_number"]} '
+        f"&middot; {e['date']}</p>"
+    )
+    items = (
+        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">'
+        f'<tr><td style="{_TH}" class="dark-text dark-border">Item</td>'
+        f'<td style="{_TH} text-align:center;" class="dark-text dark-border" width="60">Qty</td>'
+        f'<td style="{_TH} text-align:right;" class="dark-text dark-border" width="90">Price</td></tr>'
+    )
+    for line in lines:
+        items += (
+            f'<tr><td style="{_TD}" class="dark-text dark-border">{html.escape(str(line["title"]))}</td>'
+            f'<td style="{_TD} text-align:center;" class="dark-text dark-border">{html.escape(str(line["qty"]))}</td>'
+            f'<td style="{_TD} text-align:right;" class="dark-text dark-border">{html.escape(str(line["line_total"]))}</td></tr>'
+        )
+    items += "</table>"
+    pairs = [("Subtotal", e["subtotal"])]
+    if ctx.get("discount_raw"):
+        pairs.append(("Discount", "-" + e["discount"]))
+    pairs += [("Shipping", e["shipping"]), (f"Tax ({e['tax_rule']})", e["tax"])]
+    rows = (
+        _row("&nbsp;", "12px 20px 0 20px")
+        + _row(head, "16px 20px 8px 20px")
+        + _row(items)
+        + _row(_totals(pairs, "Total paid", e["total"]), "16px 20px 24px 20px")
+    )
+    page = _PAGE.format(title=subject, preheader=f"Total {e['total']}", rows=rows, font=_FONT)
+    text_lines = "\n".join(f"{ln['title']} x{ln['qty']}  {ln['line_total']}" for ln in lines)
+    text = (
+        f"Thanks {ctx['name']}, payment received.\n"
+        f"Receipt {ctx['invoice_number']} / Order {ctx['order_number']} / {ctx['date']}\n\n"
+        f"{text_lines}\n\nSubtotal {ctx['subtotal']}\n"
+        + (f"Discount -{ctx['discount']}\n" if ctx.get("discount_raw") else "")
+        + f"Shipping {ctx['shipping']}\nTax ({ctx['tax_rule']}) {ctx['tax']}\n"
+        f"Total paid {ctx['total']}\n"
+    )
+    return subject, page, text
+
+
+def _render_credit_note(ctx: dict) -> tuple[str, str, str]:
+    e = {k: html.escape(str(v)) for k, v in ctx.items()}
+    subject = f"Credit note {e['credit_note_number']} for order {e['order_number']}"
+    head = (
+        f'<p style="margin:0; font-family:{_FONT}; font-size:20px; font-weight:bold; '
+        f'color:#111827;" class="dark-text">Refund of {e["amount"]} issued</p>'
+        f'<p style="margin:8px 0 0 0; font-family:{_FONT}; font-size:13px; color:#6b7280;" '
+        f'class="dark-text">Credit note {e["credit_note_number"]} for receipt {e["invoice_number"]} '
+        f"&middot; Order {e['order_number']} &middot; {e['date']}</p>"
+        f'<p style="margin:12px 0 0 0; font-family:{_FONT}; font-size:13px; color:#111827;" '
+        f'class="dark-text">Card refunds can take 3 to 15 days to appear, depending on your bank.</p>'
+    )
+    pairs = [("Includes tax", e["tax"])]
+    rows = (
+        _row("&nbsp;", "12px 20px 0 20px")
+        + _row(head, "16px 20px 8px 20px")
+        + _row(_totals(pairs, "Refunded", e["amount"]), "16px 20px 24px 20px")
+    )
+    page = _PAGE.format(title=subject, preheader=f"Refunded {e['amount']}", rows=rows, font=_FONT)
+    text = (
+        f"Refund of {ctx['amount']} issued.\n"
+        f"Credit note {ctx['credit_note_number']} for receipt {ctx['invoice_number']} "
+        f"/ Order {ctx['order_number']} / {ctx['date']}\n"
+        f"Includes tax {ctx['tax']}. Card refunds can take 3 to 15 days to appear.\n"
+    )
+    return subject, page, text
 
 
 def render(template: str, context: dict) -> tuple[str, str, str]:
     """Returns (subject, html, text). Unknown template → ValueError."""
     if template not in TEMPLATES:
         raise ValueError(f"unknown template: {template}")
+    if template == "order_receipt":
+        return _render_receipt(context)
+    if template == "credit_note_issued":
+        return _render_credit_note(context)
     esc = {k: html.escape(str(v)) for k, v in context.items()}
     order_no = esc.get("order_number", "?")
     if template == "order_confirmation":

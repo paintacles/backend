@@ -32,6 +32,19 @@ class ProviderNotFound(ProviderError):
     pass
 
 
+class ProviderRequestRejected(ProviderError):
+    """The provider understood and refused a request (4xx): not processed.
+
+    Carries the HTTP status and provider error code so callers can tell a
+    declined card from an integration fault without importing a vendor module.
+    """
+
+    def __init__(self, message: str, status_code: int = 400, code: str = "") -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.code = code
+
+
 class ProviderAuthError(ProviderError):
     pass
 

@@ -1,5 +1,6 @@
 """Uniform error envelope. Every 4xx/5xx response uses this shape."""
 
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from starlette.requests import Request
@@ -41,5 +42,41 @@ async def app_error_handler(request: Request, exc: AppError) -> JSONResponse:
         status_code=exc.status_code,
         content=ErrorResponse(
             error=ErrorDetail(code=exc.code, message=exc.message, field=exc.field, meta=exc.meta)
+        ).model_dump(),
+    )
+
+
+def _loc(loc: tuple) -> str:
+    return ".".join(str(part) for part in loc)
+
+
+async def validation_error_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
+    """Uniform 422 envelope that never echoes the request.
+
+    FastAPI's default body includes each error's `input`, which for the card
+    route is the customer's card number and CVV. We keep only where and why
+    (location, rule, message), never what was submitted.
+    """
+    _ = request
+    errors = [
+        {
+            "field": _loc(err.get("loc", ())),
+            "type": err.get("type", ""),
+            "message": err.get("msg", ""),
+        }
+        for err in exc.errors()
+    ]
+    # Pydantic messages for our own validators never contain the value, but strip
+    # the generic "Value error, " prefix noise and cap the list.
+    first = errors[0]["field"] if errors else None
+    return JSONResponse(
+        status_code=422,
+        content=ErrorResponse(
+            error=ErrorDetail(
+                code="validation_error",
+                message="Request validation failed",
+                field=first,
+                meta={"errors": errors[:20]},
+            )
         ).model_dump(),
     )

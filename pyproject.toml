@@ -21,6 +21,7 @@ dependencies = [
     "taskiq-redis==1.2.4",
     "redis==8.1.0",
     "boto3==1.43.113",
+    "cryptography==50.0.2",
 ]
 
 [dependency-groups]

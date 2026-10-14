@@ -38,3 +38,54 @@ async def enqueue_order_confirmation(
         },
         dedupe_key=dedupe,
     )
+
+
+async def enqueue_receipt(
+    db: AsyncSession,
+    *,
+    invoice_id: object,
+    to_email: str,
+    to_name: str,
+    context: dict,
+) -> None:
+    """Receipt email, atomic with the invoice (outbox row commits or rolls back with it)."""
+    subject, html, text = render("order_receipt", {**context, "name": to_name})
+    dedupe = f"invoice:{invoice_id}:receipt"
+    await ops_service.enqueue(
+        db,
+        "notify.send_email",
+        {
+            "dedupe_key": dedupe,
+            "to_email": to_email,
+            "to_name": to_name,
+            "subject": subject,
+            "html": html,
+            "text": text,
+        },
+        dedupe_key=dedupe,
+    )
+
+
+async def enqueue_credit_note(
+    db: AsyncSession,
+    *,
+    credit_note_id: object,
+    to_email: str,
+    to_name: str,
+    context: dict,
+) -> None:
+    subject, html, text = render("credit_note_issued", context)
+    dedupe = f"credit-note:{credit_note_id}:issued"
+    await ops_service.enqueue(
+        db,
+        "notify.send_email",
+        {
+            "dedupe_key": dedupe,
+            "to_email": to_email,
+            "to_name": to_name,
+            "subject": subject,
+            "html": html,
+            "text": text,
+        },
+        dedupe_key=dedupe,
+    )

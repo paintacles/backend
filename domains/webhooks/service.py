@@ -7,7 +7,9 @@ nothing applied) instead of failing loudly — providers retry webhooks, and
 a 500 loop helps nobody.
 """
 
+import base64
 import hashlib
+import hmac
 import os
 from uuid import UUID
 
@@ -38,6 +40,81 @@ def check_printify_signature(raw_body: bytes, signature: str | None) -> None:
         return
     if not PrintifyAdapter.verify_signature(raw_body, signature, secret):
         raise BadSharedSecretError()
+
+
+def check_flutterwave_signature(raw_body: bytes, signature: str | None) -> None:
+    """Verify `flutterwave-signature: base64(HMAC-SHA256(raw body, webhook secret))`.
+
+    Fails closed: with no configured secret this raises ConfigError (a
+    RuntimeError the router maps to 503) rather than accepting anything.
+    Constant-time compare; the secret is never logged.
+    """
+    from core.config import load_flutterwave_settings
+
+    secret = load_flutterwave_settings().webhook_secret
+    expected = base64.b64encode(hmac.new(secret.encode(), raw_body, hashlib.sha256).digest())
+    if not signature or not hmac.compare_digest(expected, signature.encode()):
+        raise BadSharedSecretError()
+
+
+FLUTTERWAVE_ACTOR = "provider:flutterwave"
+
+
+async def ingest_flutterwave(db: AsyncSession, body: dict) -> tuple[bool, str]:
+    """Flutterwave payment events: dedupe, then resolve against the provider.
+
+    Payload fields are only used to LOCATE our records; truth comes from a
+    provider read inside payments.apply_*_event. A provider read failure
+    propagates (the router answers non-200 so Flutterwave retries, and the
+    whole transaction, including the dedupe row, rolls back so the retry is
+    processed, not deduped). Mirrors the printify path: record, then apply.
+    """
+    from domains.payments import service as payments_service
+
+    event_id = body.get("webhook_id") or body.get("id")  # docs use both spellings
+    etype = body.get("type")
+    data = body.get("data")
+    if not isinstance(event_id, str) or not isinstance(etype, str) or not isinstance(data, dict):
+        await repository.record(
+            db,
+            "flutterwave",
+            _fallback_id(body),
+            applied=False,
+            note="unrecognized shape",
+        )
+        return False, "unrecognized shape recorded"
+    if await repository.get_event(db, "flutterwave", event_id) is not None:
+        return False, "duplicate acknowledged"
+
+    payment = None
+    note = "applied"
+    if etype == "charge.completed":
+        reference = data.get("reference")
+        charge_id = data.get("id")
+        payment = await payments_service.apply_charge_event(
+            db,
+            provider_ref=charge_id if isinstance(charge_id, str) else None,
+            reference=reference if isinstance(reference, str) else None,
+            actor=FLUTTERWAVE_ACTOR,
+            single_attempt=True,  # 60s webhook budget; Flutterwave and the sweep retry
+        )
+        if payment is None:
+            note = "unknown charge; sweep will reconcile"
+    elif etype == "refund.completed":
+        refund_id = data.get("id")
+        if isinstance(refund_id, str):
+            payment = await payments_service.apply_refund_event(
+                db, provider_ref=refund_id, actor=FLUTTERWAVE_ACTOR, single_attempt=True
+            )
+        if payment is None:
+            note = "unknown refund; sweep will reconcile"
+    else:
+        note = f"ignored event type {etype[:60]}"
+    applied = payment is not None
+    await repository.record(
+        db, "flutterwave", event_id, applied=applied, note=None if applied else note, raw=body
+    )
+    return applied, note
 
 
 async def ingest(db: AsyncSession, provider: str, body: dict, actor: str) -> tuple[bool, str]:
@@ -83,7 +160,9 @@ def _fallback_id(body: dict) -> str:
     return f"unknown:{digest}"
 
 
-async def _dispatch(db: AsyncSession, provider: str, event: ProviderWebhookEvent, actor: str) -> None:
+async def _dispatch(
+    db: AsyncSession, provider: str, event: ProviderWebhookEvent, actor: str
+) -> None:
     etype = event.event_type
     if etype.startswith("product:"):
         await _dispatch_product_event(db, provider, event, actor)
