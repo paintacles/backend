@@ -22,3 +22,8 @@ broker.with_middlewares(
         max_delay_exponent=600,
     )
 )
+
+# Task registration side effects: importing the worker only needs the
+# broker, but the worker PROCESS needs every task registered on it.
+# Importing here (after broker creation) keeps one registration path.
+from workers.tasks import notify, relay, sync  # noqa: F401

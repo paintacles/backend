@@ -1,0 +1,40 @@
+"""Dispatch helper: producers enqueue, runners execute.
+
+Both modes write to the outbox INSIDE the request transaction (atomic with
+the order — a rolled-back order never notifies). Worker mode relays outbox
+rows to Redis tasks on a schedule; route mode executes them inline on pull.
+"""
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from domains.ops import service as ops_service
+from shared.notify_templates import render
+
+
+async def enqueue_order_confirmation(
+    db: AsyncSession,
+    *,
+    order_id: object,
+    order_number: str,
+    total_minor: int,
+    to_email: str,
+    to_name: str,
+) -> None:
+    subject, html, text = render(
+        "order_confirmation",
+        {"order_number": order_number, "name": to_name, "total": str(total_minor)},
+    )
+    dedupe = f"order:{order_id}:confirmation"
+    await ops_service.enqueue(
+        db,
+        "notify.send_email",
+        {
+            "dedupe_key": dedupe,  # in-payload too: task functions take it explicitly
+            "to_email": to_email,
+            "to_name": to_name,
+            "subject": subject,
+            "html": html,
+            "text": text,
+        },
+        dedupe_key=dedupe,
+    )

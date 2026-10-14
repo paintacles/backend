@@ -166,6 +166,21 @@ async def checkout(
         order.id,
         [(item.id, item.variant_id) for item in order.items if item.variant_id is not None],
     )
+    # Outbox (atomic with the order): worker mode relays to Redis, route
+    # mode executes on pull. Never kiq() pre-commit — a rolled-back order
+    # must not notify.
+    customer = await customers_repo.get_customer(db, customer_id)
+    if customer is not None:
+        from workers import dispatch as _dispatch
+
+        await _dispatch.enqueue_order_confirmation(
+            db,
+            order_id=order.id,
+            order_number=order.order_number,
+            total_minor=order.total_minor,
+            to_email=customer.email,
+            to_name=customer.first_name or "there",
+        )
     await db.refresh(order, attribute_names=["items", "events"])
     return order, True
 
