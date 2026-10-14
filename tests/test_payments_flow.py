@@ -233,3 +233,17 @@ async def test_no_card_data_persisted_anywhere(client, db, admin_headers):
             parts.extend(str(v) for v in vars(row).values())
     dump = " ".join(parts)
     assert "4242424242424242" not in dump and "'cvv'" not in dump
+
+
+async def test_card_route_is_rate_limited(client, admin_headers, rate_limits_on):
+    h = await register(client)
+    order = await make_order(client, h, admin_headers)
+    url = f"/api/v1/payments/orders/{order['id']}/pay"
+    codes = [
+        (await client.post(url, json=pay_body(DECLINE_CARD), headers=h)).status_code
+        for _ in range(5)
+    ]
+    assert codes == [201, 201, 201, 201, 201]
+    r = await client.post(url, json=pay_body(), headers=h)
+    assert r.status_code == 429 and r.json()["error"]["code"] == "rate_limited"
+    assert int(r.headers["Retry-After"]) > 0

@@ -31,10 +31,19 @@ def limit(surface: str) -> Callable[..., Any]:
     return limiter.limit(LIMITS[surface])
 
 
+def _retry_after_seconds(exc: RateLimitExceeded) -> str:
+    """Upper bound until the window resets (the limit's period); conservative on purpose."""
+    try:
+        return str(int(exc.limit.limit.get_expiry()))  # type: ignore[union-attr]
+    except AttributeError, TypeError, ValueError:
+        return "60"
+
+
 async def rate_limit_handler(request: Request, exc: RateLimitExceeded) -> JSONResponse:
     _ = request
     return JSONResponse(
         status_code=429,
+        headers={"Retry-After": _retry_after_seconds(exc)},
         content=ErrorResponse(
             error=ErrorDetail(
                 code="rate_limited",

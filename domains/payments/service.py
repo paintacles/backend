@@ -107,14 +107,32 @@ async def _alert(db: AsyncSession, kind: str, key: str, detail: str, payload: di
     await ops_service.record_failure(db, f"payments.{kind}", key, detail, payload)
 
 
-async def _lock_order(db: AsyncSession, order_id: UUID) -> Order | None:
-    result = await db.execute(
+async def _lock_order(db: AsyncSession, order_id: UUID, skip_locked: bool = False) -> Order | None:
+    stmt = (
         select(Order)
         .where(Order.id == order_id)
-        .with_for_update()
+        .with_for_update(skip_locked=skip_locked)
         .execution_options(populate_existing=True)
     )
-    return result.scalar_one_or_none()
+    return (await db.execute(stmt)).scalar_one_or_none()
+
+
+async def _lock_payment(
+    db: AsyncSession, payment_id: UUID, skip_locked: bool = False
+) -> Payment | None:
+    """Lock the payment's ORDER row, then the payment (and re-read its ledger).
+
+    One global lock order everywhere (order, payment, ledger rows) is what keeps
+    initiate, authorize, webhooks, refunds and the sweep from deadlocking: the sweep
+    deadlocked against a webhook until every path took the order row first.
+    skip_locked=True returns None instead of waiting (the sweep skips busy orders).
+    """
+    order_id = await db.scalar(select(Payment.order_id).where(Payment.id == payment_id))
+    if order_id is None:
+        return None
+    if await _lock_order(db, order_id, skip_locked) is None:
+        return None
+    return await repository.lock_payment(db, payment_id)
 
 
 def _txn_by_id(payment: Payment, txn_id: UUID) -> PaymentTransaction:
@@ -127,7 +145,7 @@ def _with_raw(txn: PaymentTransaction, **extra: object) -> None:
 
 async def _owned_payment(db: AsyncSession, customer_id: UUID, payment_id: UUID) -> Payment:
     """Lock + ownership check. Cross-owner reads as not-found (no oracle)."""
-    payment = await repository.lock_payment(db, payment_id)
+    payment = await _lock_payment(db, payment_id)
     if payment is None:
         raise PaymentNotFoundError(payment_id)
     order = (await db.execute(select(Order).where(Order.id == payment.order_id))).scalar_one()
@@ -248,7 +266,7 @@ async def _record_charge_result(
     customer_id: UUID,
     actor: str,
 ) -> Payment:
-    payment = await repository.lock_payment(db, payment_id)
+    payment = await _lock_payment(db, payment_id)
     assert payment is not None  # we created it
     txn = _txn_by_id(payment, txn_id)
 
@@ -365,7 +383,7 @@ async def apply_charge_event(
         txn = await repository.get_txn_by_provider_ref(db, "charge", provider_ref)
     if txn is None:
         return None
-    payment = await repository.lock_payment(db, txn.payment_id)
+    payment = await _lock_payment(db, txn.payment_id)
     assert payment is not None
     if payment.status in (
         PaymentStatus.CONFIRMED,
@@ -576,7 +594,7 @@ async def refund(
 
 async def _send_refund(db: AsyncSession, payment_id: UUID, txn_id: UUID, actor: str) -> Payment:
     """POST the refund (idempotency key = txn id, so a replay returns the original)."""
-    payment = await repository.lock_payment(db, payment_id)
+    payment = await _lock_payment(db, payment_id)
     assert payment is not None
     txn = _txn_by_id(payment, txn_id)
     provider = _provider()
@@ -593,7 +611,7 @@ async def _send_refund(db: AsyncSession, payment_id: UUID, txn_id: UUID, actor: 
             "refund outcome unknown payment=%s txn=%s: %s", payment.id, txn.id, type(exc).__name__
         )
         raise PaymentProviderUnavailableError(payment.id) from None
-    payment = await repository.lock_payment(db, payment_id)
+    payment = await _lock_payment(db, payment_id)
     assert payment is not None
     txn = _txn_by_id(payment, txn_id)
     if txn.status in ("succeeded", "failed"):
@@ -617,7 +635,7 @@ async def apply_refund_event(
     txn = await repository.get_txn_by_provider_ref(db, "refund", provider_ref)
     if txn is None:
         return None  # not ours yet (initiated, response not stored): the sweep replays it
-    payment = await repository.lock_payment(db, txn.payment_id)
+    payment = await _lock_payment(db, txn.payment_id)
     assert payment is not None
     txn = _txn_by_id(payment, txn.id)
     if txn.status in ("succeeded", "failed"):
@@ -729,58 +747,65 @@ async def reconcile(
     """Webhook-miss backstop (webhooks plus bounded polling, never one alone).
 
     Same code paths as the webhook, so a sweep racing a late webhook yields one
-    confirm. Per-item failures are dead-lettered and the batch continues. Runs
-    identically in worker (taskiq cron) and route (POST /internal/...) mode.
+    confirm. Candidates are selected without locks; each item then try-locks its
+    order (SKIP LOCKED: a busy order is someone else's work) and COMMITS before
+    the next, so no lock is held across a batch of provider calls. A failing item
+    is rolled back, dead-lettered, and the batch continues. Runs identically in
+    worker (taskiq cron) and route (POST /internal/...) mode.
     """
     now = now or datetime.now(UTC)
     stats = {"charges_confirmed": 0, "charges_failed": 0, "charges_waiting": 0, "refunds_settled": 0,
-             "refunds_waiting": 0, "invoices_backfilled": 0, "errors": 0}  # fmt: skip
+             "refunds_waiting": 0, "invoices_backfilled": 0, "skipped": 0, "errors": 0}  # fmt: skip
     actor = "sync:payments"
 
-    stale = await repository.stale_charge_txns(db, ("initiated",), now - STALE_INITIATED, limit)
-    stale += await repository.stale_charge_txns(
+    charge_ids = await repository.stale_charge_ids(db, ("initiated",), now - STALE_INITIATED, limit)
+    charge_ids += await repository.stale_charge_ids(
         db, ("pending", "requires_action"), now - STALE_OPEN, limit
     )
-    for txn in stale:
-        try:
-            async with db.begin_nested():
-                outcome = await _reconcile_charge(db, txn.id, now, actor)
-            stats[f"charges_{outcome}"] += 1
-        except Exception as exc:  # noqa: BLE001 - boundary: one bad item must not stop the sweep
-            stats["errors"] += 1
-            await _alert(db, "reconcile_charge", str(txn.id), f"{type(exc).__name__}: {exc}", {})
-
-    for txn in await repository.open_refund_txns(db, now - STALE_REFUND, limit):
-        try:
-            async with db.begin_nested():
-                done = await _reconcile_refund(db, txn.id, actor)
-            stats["refunds_settled" if done else "refunds_waiting"] += 1
-        except Exception as exc:  # noqa: BLE001
-            stats["errors"] += 1
-            await _alert(db, "reconcile_refund", str(txn.id), f"{type(exc).__name__}: {exc}", {})
-
-    for payment in await repository.confirmed_payments_without_invoice(
+    refund_ids = await repository.open_refund_ids(db, now - STALE_REFUND, limit)
+    invoice_order_ids = await repository.confirmed_order_ids_without_invoice(
         db, limit, since=now - INVOICE_BACKFILL_WINDOW
-    ):
+    )
+    await db.commit()  # end the read transaction; items below each get their own
+
+    async def run(kind: str, key: UUID, work, tally) -> None:
         try:
-            async with db.begin_nested():
-                await billing_service.issue_invoice(db, payment.order_id, actor)
-            stats["invoices_backfilled"] += 1
-        except Exception as exc:  # noqa: BLE001
+            outcome = await work()
+            await db.commit()
+            tally(outcome)
+        except Exception as exc:  # noqa: BLE001 - boundary: one bad item must not stop the sweep
+            await db.rollback()
             stats["errors"] += 1
-            await _alert(
-                db, "invoice_backfill", str(payment.order_id), f"{type(exc).__name__}: {exc}", {}
-            )
-    await db.flush()
+            await _alert(db, f"reconcile_{kind}", str(key), f"{type(exc).__name__}: {exc}", {})
+            await db.commit()
+
+    def charge_tally(outcome: str) -> None:
+        stats[f"charges_{outcome}" if outcome != "skipped" else "skipped"] += 1
+
+    def refund_tally(outcome: str) -> None:
+        stats["skipped" if outcome == "skipped" else f"refunds_{outcome}"] += 1
+
+    def invoice_tally(outcome: str) -> None:
+        stats["skipped" if outcome == "skipped" else "invoices_backfilled"] += 1
+
+    for txn_id in charge_ids:
+        await run(
+            "charge", txn_id, lambda t=txn_id: _reconcile_charge(db, t, now, actor), charge_tally
+        )
+    for txn_id in refund_ids:
+        await run("refund", txn_id, lambda t=txn_id: _reconcile_refund(db, t, actor), refund_tally)
+    for order_id in invoice_order_ids:
+        await run(
+            "invoice", order_id, lambda o=order_id: _backfill_invoice(db, o, actor), invoice_tally
+        )
     return stats
 
 
 async def _reconcile_charge(db: AsyncSession, txn_id: UUID, now: datetime, actor: str) -> str:
-    base = (
-        await db.execute(select(PaymentTransaction).where(PaymentTransaction.id == txn_id))
-    ).scalar_one()
-    payment = await repository.lock_payment(db, base.payment_id)
-    assert payment is not None
+    payment_id = await repository.payment_id_for_txn(db, txn_id)
+    payment = await _lock_payment(db, payment_id, skip_locked=True) if payment_id else None
+    if payment is None:
+        return "skipped"  # busy (a webhook or another sweep owns it) or gone
     txn = _txn_by_id(payment, txn_id)
     if txn.status in _SETTLED or payment.status in (
         PaymentStatus.CONFIRMED,
@@ -811,15 +836,14 @@ async def _reconcile_charge(db: AsyncSession, txn_id: UUID, now: datetime, actor
     return "waiting"
 
 
-async def _reconcile_refund(db: AsyncSession, txn_id: UUID, actor: str) -> bool:
-    base = (
-        await db.execute(select(PaymentTransaction).where(PaymentTransaction.id == txn_id))
-    ).scalar_one()
-    payment = await repository.lock_payment(db, base.payment_id)
-    assert payment is not None
+async def _reconcile_refund(db: AsyncSession, txn_id: UUID, actor: str) -> str:
+    payment_id = await repository.payment_id_for_txn(db, txn_id)
+    payment = await _lock_payment(db, payment_id, skip_locked=True) if payment_id else None
+    if payment is None:
+        return "skipped"
     txn = _txn_by_id(payment, txn_id)
     if txn.status in ("succeeded", "failed"):
-        return True
+        return "settled"
     if txn.status == "initiated":
         await _send_refund(db, payment.id, txn.id, actor)  # idempotent replay of the POST
     else:
@@ -829,7 +853,15 @@ async def _reconcile_refund(db: AsyncSession, txn_id: UUID, actor: str) -> bool:
         await _apply_refund_snapshot(db, payment, txn, snapshot, actor)
     refreshed = await repository.lock_payment(db, payment.id)
     assert refreshed is not None
-    return _txn_by_id(refreshed, txn_id).status in ("succeeded", "failed")
+    done = _txn_by_id(refreshed, txn_id).status in ("succeeded", "failed")
+    return "settled" if done else "waiting"
+
+
+async def _backfill_invoice(db: AsyncSession, order_id: UUID, actor: str) -> str:
+    if await _lock_order(db, order_id, skip_locked=True) is None:
+        return "skipped"
+    await billing_service.issue_invoice(db, order_id, actor)
+    return "issued"
 
 
 # -- reads --------------------------------------------------------------------------------------

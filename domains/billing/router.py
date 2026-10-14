@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from core.db import get_db
 from core.dependencies import require_admin, require_customer
 from core.errors import AppError
-from core.pagination import PaginatedResponse, PaginationParams
+from core.pagination import PaginatedResponse, PaginationParams, pagination
 from core.rate_limit import limit
 from core.security import TokenPayload
 from domains.billing import service
@@ -38,13 +38,11 @@ def _invoice_404(exc: InvoiceNotFoundError) -> AppError:
 @limit("default")
 async def list_cards(
     request: Request,
-    page: int = 1,
-    page_size: int = 20,
+    params: PaginationParams = Depends(pagination),
     payload: TokenPayload = Depends(require_customer),
     db: AsyncSession = Depends(get_db),
 ) -> PaginatedResponse[SavedCardResponse]:
     _ = request
-    params = PaginationParams(page=page, page_size=page_size)
     items, total = await service.list_cards(db, UUID(payload.sub), params.page, params.page_size)
     return PaginatedResponse.build(items, total, params)
 
@@ -70,13 +68,11 @@ async def delete_card(
 @limit("default")
 async def list_invoices(
     request: Request,
-    page: int = 1,
-    page_size: int = 20,
+    params: PaginationParams = Depends(pagination),
     payload: TokenPayload = Depends(require_customer),
     db: AsyncSession = Depends(get_db),
 ) -> PaginatedResponse[InvoiceResponse]:
     _ = request
-    params = PaginationParams(page=page, page_size=page_size)
     items, total = await service.list_invoices(db, params.page, params.page_size, UUID(payload.sub))
     return PaginatedResponse.build(items, total, params)
 
@@ -115,13 +111,11 @@ async def get_order_invoice(
 @limit("default")
 async def admin_list_invoices(
     request: Request,
-    page: int = 1,
-    page_size: int = 20,
+    params: PaginationParams = Depends(pagination),
     payload: TokenPayload = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> PaginatedResponse[InvoiceResponse]:
     _ = request, payload
-    params = PaginationParams(page=page, page_size=page_size)
     items, total = await service.list_invoices(db, params.page, params.page_size)
     return PaginatedResponse.build(items, total, params)
 
@@ -130,12 +124,10 @@ async def admin_list_invoices(
 @limit("default")
 async def admin_list_credit_notes(
     request: Request,
-    page: int = 1,
-    page_size: int = 20,
+    params: PaginationParams = Depends(pagination),
     payload: TokenPayload = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> PaginatedResponse[CreditNoteResponse]:
     _ = request, payload
-    params = PaginationParams(page=page, page_size=page_size)
     items, total = await service.list_credit_notes(db, params.page, params.page_size)
     return PaginatedResponse.build(items, total, params)

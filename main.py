@@ -23,6 +23,7 @@ from core.logging import configure as configure_logging
 from core.logging import get_logger
 from core.middleware import RequestIDMiddleware
 from core.rate_limit import limiter, rate_limit_handler
+from core.sentry import scrub_event
 from domains.admin.router import router as admin_router
 from domains.billing.router import router as billing_router
 from domains.catalog.router import router as catalog_router
@@ -45,6 +46,11 @@ if dsn := os.getenv("SENTRY_DSN", ""):
         dsn=dsn,
         environment=ENV,
         traces_sample_rate=float(os.getenv("SENTRY_TRACES_SAMPLE_RATE", "0.1")),
+        # Card routes: nothing from a request body or a stack frame may be shipped.
+        send_default_pii=False,
+        max_request_body_size="never",
+        include_local_variables=False,
+        before_send=scrub_event,
     )
     log.info("sentry enabled")
 else:

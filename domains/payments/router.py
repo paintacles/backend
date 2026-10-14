@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from core.db import get_db
 from core.dependencies import require_customer
 from core.errors import AppError
-from core.pagination import PaginatedResponse, PaginationParams
+from core.pagination import PaginatedResponse, PaginationParams, pagination
 from core.rate_limit import limit
 from core.security import TokenPayload
 from domains.billing.errors import CardNotFoundError
@@ -188,13 +188,11 @@ async def refund_payment(
 async def list_transactions(
     request: Request,
     payment_id: UUID,
-    page: int = 1,
-    page_size: int = 20,
+    params: PaginationParams = Depends(pagination),
     payload: TokenPayload = Depends(require_customer),
     db: AsyncSession = Depends(get_db),
 ) -> PaginatedResponse[TransactionResponse]:
     _ = request
-    params = PaginationParams(page=page, page_size=page_size)
     try:
         items, total = await service.transactions(
             db, UUID(payload.sub), payment_id, params.page, params.page_size
