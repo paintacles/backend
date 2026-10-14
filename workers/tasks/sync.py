@@ -15,6 +15,7 @@ from domains.fulfillment import service as fulfillment_service
 from domains.fulfillment.adapters import registry
 from domains.fulfillment.models import Fulfillment, FulfillmentStatus
 from domains.ops import service as ops_service
+from domains.payments import service as payments_service
 from workers.taskiq_app import broker
 
 TERMINAL = {FulfillmentStatus.DELIVERED, FulfillmentStatus.CANCELLED}
@@ -99,9 +100,11 @@ async def run_printify_availability_sweep(
         for p in products
         if ((p.metafields or {}).get("provider", {}) or {}).get("printify_product_id")
     ]
-    linked.sort(key=lambda p: ((p.metafields or {}).get("sync", {}) or {}).get(
-        "availability_checked_at"
-    ) or "")
+    linked.sort(
+        key=lambda p: (
+            ((p.metafields or {}).get("sync", {}) or {}).get("availability_checked_at") or ""
+        )
+    )
     if not linked:
         return {"swept": 0, "flags_changed": 0, "levels_written": 0, "failed": 0}
     adapter = registry.get("printify")  # fail fast → caller dead-letters
@@ -180,3 +183,31 @@ async def run_refresh_wrapper(product_id: str) -> dict:
 
 
 printify_refresh = broker.task(task_name="sync.printify_refresh")(run_refresh_wrapper)
+
+
+async def run_reconcile_payments(
+    db: AsyncSession, limit: int = payments_service.RECONCILE_BATCH
+) -> dict:
+    """Payment and refund sweep: the webhook-miss backstop (also backfills recent
+    missing invoices). One function behind both runners: the taskiq cron task
+    (worker mode) and POST /internal/sync/reconcile-payments (route mode).
+    Flushes only; the caller owns the commit."""
+    return await payments_service.reconcile(db, limit=limit)
+
+
+async def run_payments_wrapper() -> dict:
+    async with async_session_factory() as session:
+        try:
+            report = await run_reconcile_payments(session)
+            await session.commit()
+            return report
+        except Exception as exc:
+            await session.rollback()
+            await ops_service.record_failure(
+                session, "sync.reconcile_payments", "sweep", f"{type(exc).__name__}: {exc}", {}
+            )
+            await session.commit()
+            raise
+
+
+reconcile_payments = broker.task(task_name="sync.reconcile_payments")(run_payments_wrapper)

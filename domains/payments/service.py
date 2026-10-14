@@ -1,86 +1,543 @@
-"""Payment logic: charge once per order, refund with reason codes.
+"""Payment logic: durable intent, one confirm path, asynchronous refunds.
 
-Money rules: the amount always comes from the order total (never the
-client); one successful charge per order; refunds ledger every attempt and
-cap at the captured total. defect/lost refunds expect a provider claim
-(webhooks task); preference refunds settle as store cost.
+Money rules (principles 4, 9, 24):
+- The amount always comes from the order total, never the client.
+- Every charge attempt is written as an `initiated` ledger row and COMMITTED
+  before the provider is called, so a crash or timeout leaves a reconcilable
+  record. The reference is "{payment.id}-{attempt}" and is the idempotency anchor.
+- `mark_paid` is reachable only from `_confirm`, which runs only after an
+  authoritative provider read (`fetch_charge`) agrees on status, amount,
+  currency and reference. The webhook, the 3DS return and the reconcile sweep
+  all funnel into `apply_charge_event`, under one row lock, so they cannot
+  diverge or double-confirm.
+- Refunds are asynchronous: they reserve their amount (cap counts initiated,
+  pending and succeeded), and the payment/order/credit note only change when
+  the provider reports success.
+- A provider failure with an unknown outcome never marks a payment failed; it
+  surfaces as 503 and the sweep resolves it by reference lookup.
 """
 
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.config import SUPPORTED_CURRENCIES
+from core.logging import get_logger
+from domains.billing import service as billing_service
+from domains.billing.errors import InvoiceMismatchError
+from domains.customers import repository as customers_repo
+from domains.ops import service as ops_service
 from domains.orders import service as orders_service
+from domains.orders.errors import IllegalOrderTransitionError, UnsupportedCurrencyError
 from domains.orders.models import Order, OrderStatus
-from domains.payments import repository
+from domains.payments import registry, repository
 from domains.payments.errors import (
+    AuthorizationMismatchError,
+    AuthorizationRejectedError,
     OrderNotPayableError,
     OverRefundError,
+    PaymentInProgressError,
+    PaymentNotAwaitingActionError,
     PaymentNotFoundError,
+    PaymentProviderUnavailableError,
     RefundNotAllowedError,
+    TooManyAttemptsError,
 )
-from domains.payments.models import Payment, PaymentStatus, RefundReason
-from domains.payments.providers import PaymentProvider, TestProvider
+from domains.payments.models import Payment, PaymentStatus, PaymentTransaction, RefundReason
+from domains.payments.providers import (
+    Authorization,
+    CardDetails,
+    ChargeCustomer,
+    ChargeRequest,
+    ChargeResult,
+    ChargeSnapshot,
+    PaymentProvider,
+    RefundSnapshot,
+)
+from shared.providers import ProviderError, ProviderRequestRejected
 
-_provider: PaymentProvider = TestProvider()
+log = get_logger("paintacles.payments")
+
+MAX_ATTEMPTS = 5  # charge attempts per order
+MAX_AUTH_STEPS = 6  # PIN/OTP/AVS submissions per attempt
+
+# Reconcile thresholds (see reconcile()).
+STALE_INITIATED = timedelta(minutes=2)  # the originating request is certainly dead
+ABANDON_INITIATED = timedelta(minutes=10)  # provider has no record: the attempt never happened
+STALE_OPEN = timedelta(minutes=15)  # pending / requires_action: ask the provider
+EXPIRE_ACTION = timedelta(hours=24)  # customer never completed 3DS/PIN/OTP
+STALE_REFUND = timedelta(minutes=2)
+INVOICE_BACKFILL_WINDOW = timedelta(days=7)  # never email receipts for old orders
+RECONCILE_BATCH = 50
+
+# next_action.type -> authorization type the customer must submit
+_ACTION_TO_AUTH = {
+    "requires_pin": "pin",
+    "requires_otp": "otp",
+    "requires_additional_fields": "avs",
+}
+_SETTLED = ("succeeded", "failed", "mismatch")
 
 
-def set_provider(provider: PaymentProvider) -> None:
-    """Swap the PSP (tests, future Flutterwave). Process-global by design."""
-    global _provider
-    _provider = provider
+# -- plumbing -----------------------------------------------------------------------
 
 
-async def initiate(db: AsyncSession, customer_id: UUID, order_id: UUID, actor: str) -> Payment:
+def _provider() -> PaymentProvider:
+    return registry.get_provider()
+
+
+def set_provider(provider: PaymentProvider | None) -> None:
+    """Swap the PSP process-wide (tests, ops tooling)."""
+    registry.set_provider(provider)
+
+
+def _reference(payment: Payment) -> str:
+    return f"{payment.id}-{payment.attempt}"
+
+
+def _utc(moment: datetime) -> datetime:
+    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
+
+
+async def _alert(db: AsyncSession, kind: str, key: str, detail: str, payload: dict) -> None:
+    """Operator-visible record (dead letter, upserted by kind+key). Never silent."""
+    log.error("payments alert kind=%s key=%s: %s", kind, key, detail)
+    await ops_service.record_failure(db, f"payments.{kind}", key, detail, payload)
+
+
+async def _lock_order(db: AsyncSession, order_id: UUID) -> Order | None:
     result = await db.execute(
-        select(Order).where(Order.id == order_id, Order.customer_id == customer_id)
+        select(Order)
+        .where(Order.id == order_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
-    order = result.scalar_one_or_none()
-    if order is None:
-        raise OrderNotPayableError(order_id, "missing")
+    return result.scalar_one_or_none()
 
-    # Idempotent replay: an already-confirmed payment returns as-is, so
-    # retries never double-charge.
-    existing = await repository.get_payment_for_order(db, order_id)
-    if existing is not None and existing.status == PaymentStatus.CONFIRMED:
-        return existing
+
+def _txn_by_id(payment: Payment, txn_id: UUID) -> PaymentTransaction:
+    return next(t for t in payment.transactions if t.id == txn_id)
+
+
+def _with_raw(txn: PaymentTransaction, **extra: object) -> None:
+    txn.raw = {**(txn.raw or {}), **extra}  # reassign so the JSONB change is tracked
+
+
+async def _owned_payment(db: AsyncSession, customer_id: UUID, payment_id: UUID) -> Payment:
+    """Lock + ownership check. Cross-owner reads as not-found (no oracle)."""
+    payment = await repository.lock_payment(db, payment_id)
+    if payment is None:
+        raise PaymentNotFoundError(payment_id)
+    order = (await db.execute(select(Order).where(Order.id == payment.order_id))).scalar_one()
+    if order.customer_id != customer_id:
+        raise PaymentNotFoundError(payment_id)
+    return payment
+
+
+# -- charging ---------------------------------------------------------------------------
+
+
+async def initiate(
+    db: AsyncSession,
+    customer_id: UUID,
+    order_id: UUID,
+    actor: str,
+    *,
+    card: CardDetails | None = None,
+    saved_card_id: UUID | None = None,
+    save_card: bool = False,
+) -> Payment:
+    """Start (or replay) a charge attempt for an order the caller owns."""
+    order = await _lock_order(db, order_id)
+    if order is None or order.customer_id != customer_id:
+        raise OrderNotPayableError(order_id, "missing")  # cross-owner: same as missing
+    if order.currency not in SUPPORTED_CURRENCIES:
+        raise UnsupportedCurrencyError(order.currency)
+    provider = _provider()
+
+    payment = await repository.get_payment_for_order(db, order.id, lock=True)
+    if payment is not None:
+        # Idempotent replays return the payment as is: no second charge, ever.
+        if payment.status in (PaymentStatus.CONFIRMED, PaymentStatus.REQUIRES_ACTION):
+            return payment
+        if payment.status == PaymentStatus.PENDING:
+            current = await repository.get_txn_by_reference(db, _reference(payment))
+            if current is not None and current.status == "initiated":
+                raise PaymentInProgressError(payment.id)
+            if current is not None and current.status == "pending":
+                return payment
     if order.status != OrderStatus.PENDING_PAYMENT:
-        raise OrderNotPayableError(order_id, order.status.value)
+        raise OrderNotPayableError(order.id, order.status.value)
 
-    payment = existing or Payment(
-        order_id=order.id, amount_minor=order.total_minor, currency=order.currency
-    )
-    if existing is None:
-        await repository.save(db, payment)
+    # Resolve the instrument before mutating anything (a bad card id changes nothing).
+    payment_method_id: str | None = None
+    if saved_card_id is not None:
+        saved = await billing_service.get_usable_card(db, customer_id, saved_card_id, provider.name)
+        payment_method_id = saved.provider_payment_method_id
+    customer = await customers_repo.get_customer(db, customer_id)
+    if customer is None:  # unreachable (FK), but fail closed
+        raise OrderNotPayableError(order.id, "missing")
 
-    charge = await _provider.charge(
-        amount_minor=order.total_minor, currency=order.currency, reference=str(order.id)
-    )
-    if not charge.ok:
-        await repository.record_transaction(
-            db, payment, "charge", order.total_minor, "failed", raw=charge.raw
+    if payment is None:
+        payment = Payment(
+            order_id=order.id,
+            amount_minor=order.total_minor,
+            currency=order.currency,
+            provider=provider.name,
         )
-        payment.status = PaymentStatus.FAILED
-        await repository.save(db, payment)
-        await orders_service.record_failure(db, order.id, actor)  # stays pending; explicit event
+    elif payment.status == PaymentStatus.FAILED:
+        if payment.attempt >= MAX_ATTEMPTS:
+            raise TooManyAttemptsError(payment.id, MAX_ATTEMPTS)
+        payment.attempt += 1
+    payment.status = PaymentStatus.PENDING
+    payment.provider = provider.name
+    payment.failure_code = None
+    payment.next_action = None
+    await repository.save(db, payment)
+
+    reference = _reference(payment)
+    txn = PaymentTransaction(
+        payment_id=payment.id,
+        kind="charge",
+        amount_minor=payment.amount_minor,
+        status="initiated",
+        reference=reference,
+        raw={"intent": {"save_card": bool(save_card and card is not None)}},
+    )
+    db.add(txn)
+    await db.flush()
+    await db.commit()  # durable intent BEFORE the provider is called
+
+    request = ChargeRequest(
+        amount_minor=payment.amount_minor,
+        currency=payment.currency,
+        reference=reference,
+        customer=ChargeCustomer(
+            ref=str(customer_id),
+            email=customer.email,
+            first_name=customer.first_name,
+            last_name=customer.last_name,
+            provider_customer_id=await billing_service.get_provider_customer_id(
+                db, customer_id, provider.name
+            ),
+        ),
+        card=card,
+        payment_method_id=payment_method_id,
+    )
+    try:
+        result = await provider.charge(request=request)
+    except ProviderRequestRejected as exc:
+        if exc.status_code == 409:  # idempotency conflict: a charge may exist. Unknown outcome.
+            raise PaymentProviderUnavailableError(payment.id) from None
+        log.warning("charge rejected payment=%s code=%s", payment.id, exc.code or exc.status_code)
+        result = ChargeResult(status="failed", failure="rejected")
+    except ProviderError as exc:
+        log.warning("charge outcome unknown payment=%s: %s", payment.id, type(exc).__name__)
+        raise PaymentProviderUnavailableError(payment.id) from None
+    return await _record_charge_result(db, payment.id, txn.id, result, provider, customer_id, actor)
+
+
+async def _record_charge_result(
+    db: AsyncSession,
+    payment_id: UUID,
+    txn_id: UUID,
+    result: ChargeResult,
+    provider: PaymentProvider,
+    customer_id: UUID,
+    actor: str,
+) -> Payment:
+    payment = await repository.lock_payment(db, payment_id)
+    assert payment is not None  # we created it
+    txn = _txn_by_id(payment, txn_id)
+
+    if result.provider_customer_id:
+        try:
+            await billing_service.ensure_provider_customer(
+                db, customer_id, provider.name, result.provider_customer_id
+            )
+        except ValueError:
+            await _alert(
+                db,
+                "customer_mapping_conflict",
+                str(customer_id),
+                "provider returned a different customer id than the stored mapping",
+                {"payment_id": str(payment.id)},
+            )
+    if txn.status in _SETTLED:  # a webhook or the sweep already settled this attempt
         return payment
 
+    extra: dict = {"provider": result.raw}
+    if result.payment_method is not None:
+        extra["payment_method"] = result.payment_method.model_dump()
+    _with_raw(txn, **extra)
+    if result.provider_ref:
+        txn.provider_ref = result.provider_ref
+
+    if result.status == "succeeded":
+        try:
+            snapshot = await provider.fetch_charge(charge_id=result.provider_ref or "")
+        except ProviderError:
+            # Charged but unconfirmed: keep it open; the sweep confirms (never lose a paid order).
+            txn.status = "pending"
+            await db.flush()
+            log.warning("charge succeeded but confirm read failed payment=%s", payment.id)
+            return payment
+        return await _settle_from_snapshot(db, payment, snapshot, actor)
+    if result.status == "requires_action":
+        txn.status = "requires_action"
+        payment.status = PaymentStatus.REQUIRES_ACTION
+        payment.next_action = result.next_action
+    elif result.status == "pending":
+        txn.status = "pending"
+    else:
+        await _fail_attempt(db, payment, txn, result.failure or "declined", actor)
+    await repository.save(db, payment, txn)
+    return payment
+
+
+async def continue_authorization(
+    db: AsyncSession,
+    customer_id: UUID,
+    payment_id: UUID,
+    authorization: Authorization,
+    actor: str,
+) -> Payment:
+    """Submit PIN / OTP / AVS for a payment in requires_action.
+
+    The payment row lock is held across the provider call: a double submit
+    (or the webhook) waits instead of racing."""
+    payment = await _owned_payment(db, customer_id, payment_id)
+    if payment.status != PaymentStatus.REQUIRES_ACTION:
+        raise PaymentNotAwaitingActionError(payment.id, payment.status.value)
+    expected = _ACTION_TO_AUTH.get((payment.next_action or {}).get("type", ""))
+    if expected != authorization.type:
+        raise AuthorizationMismatchError(payment.id, expected)
+    txn = await repository.get_txn_by_reference(db, _reference(payment))
+    if txn is None or txn.status != "requires_action" or not txn.provider_ref:
+        raise PaymentNotAwaitingActionError(payment.id, payment.status.value)
+    steps = int((txn.raw or {}).get("auth_steps", 0))
+    if steps >= MAX_AUTH_STEPS:
+        raise TooManyAttemptsError(payment.id, MAX_AUTH_STEPS)
+    _with_raw(txn, auth_steps=steps + 1)
+    await db.flush()
+
+    provider = _provider()
+    try:
+        result = await provider.continue_charge(
+            charge_id=txn.provider_ref,
+            reference=txn.reference or "",
+            step=authorization.type,
+            currency=payment.currency,
+            authorization=authorization,
+        )
+    except ProviderRequestRejected as exc:
+        raise AuthorizationRejectedError(payment.id, exc.code) from None
+    except ProviderError as exc:
+        log.warning("authorize outcome unknown payment=%s: %s", payment.id, type(exc).__name__)
+        raise PaymentProviderUnavailableError(payment.id) from None
+    return await _record_charge_result(db, payment.id, txn.id, result, provider, customer_id, actor)
+
+
+# -- the single confirm path -------------------------------------------------------------
+
+
+async def apply_charge_event(
+    db: AsyncSession,
+    *,
+    provider_ref: str | None = None,
+    reference: str | None = None,
+    actor: str,
+    single_attempt: bool = False,
+) -> Payment | None:
+    """Resolve a charge from the PSP's authoritative state.
+
+    Called by the webhook, the reconcile sweep, and (indirectly) the checkout
+    path. Idempotent: an already-confirmed payment is a no-op. Provider errors
+    propagate so the caller can decide (webhook: 500 so the PSP retries;
+    sweep: dead letter). Returns None for events we have no record of.
+    """
+    txn = None
+    if reference:
+        txn = await repository.get_txn_by_reference(db, reference)
+    if txn is None and provider_ref:
+        txn = await repository.get_txn_by_provider_ref(db, "charge", provider_ref)
+    if txn is None:
+        return None
+    payment = await repository.lock_payment(db, txn.payment_id)
+    assert payment is not None
+    if payment.status in (
+        PaymentStatus.CONFIRMED,
+        PaymentStatus.PARTIALLY_REFUNDED,
+        PaymentStatus.REFUNDED,
+    ):
+        return payment
+    provider = _provider()
+    charge_id = provider_ref or txn.provider_ref
+    if charge_id:
+        snapshot = await provider.fetch_charge(charge_id=charge_id, single_attempt=single_attempt)
+    else:
+        found = await provider.find_charge_by_reference(
+            reference=txn.reference or "", single_attempt=single_attempt
+        )
+        if found is None:
+            return payment  # the provider has no charge (yet): sweep ages it out
+        snapshot = found
+    return await _settle_from_snapshot(db, payment, snapshot, actor)
+
+
+async def _settle_from_snapshot(
+    db: AsyncSession, payment: Payment, snapshot: ChargeSnapshot, actor: str
+) -> Payment:
+    matching = [
+        t for t in payment.transactions if t.kind == "charge" and t.reference == snapshot.reference
+    ]
+    if not matching:
+        await _flag_mismatch(db, payment, snapshot, "reference does not belong to this payment")
+        return payment
+    txn = matching[0]
+    if txn.provider_ref is None:
+        txn.provider_ref = snapshot.provider_ref
+    if snapshot.status == "succeeded":
+        return await _confirm(db, payment, txn, snapshot, actor)
+    if snapshot.status in ("failed", "voided"):
+        if txn.status not in _SETTLED:
+            await _fail_attempt(db, payment, txn, "declined", actor)
+        return payment
+    if txn.status == "initiated":
+        txn.status = "pending"  # the provider knows it; still processing
+    await db.flush()
+    return payment
+
+
+async def _confirm(
+    db: AsyncSession,
+    payment: Payment,
+    txn: PaymentTransaction,
+    snapshot: ChargeSnapshot,
+    actor: str,
+) -> Payment:
+    """The ONLY place a card payment becomes paid. Preconditions are all re-checked
+    against the provider's own record, not against anything a webhook claimed."""
+    if snapshot.amount_minor != payment.amount_minor:
+        await _flag_mismatch(db, payment, snapshot, "amount differs from the order total")
+        return payment
+    if snapshot.currency != payment.currency:
+        await _flag_mismatch(db, payment, snapshot, "currency differs from the order")
+        return payment
+    if txn.status == "succeeded":
+        return payment
+
+    order = await _lock_order(db, payment.order_id)
+    assert order is not None
+    txn.status = "succeeded"
+    txn.fee_minor = snapshot.fee_minor
+    txn.provider_ref = snapshot.provider_ref
     payment.status = PaymentStatus.CONFIRMED
-    payment.provider = _provider.name
-    payment.provider_ref = charge.provider_ref
-    await repository.save(db, payment)
+    payment.provider = _provider().name
+    payment.provider_ref = snapshot.provider_ref
+    payment.next_action = None
+    payment.failure_code = None
+    await repository.save(db, payment, txn)
+
+    try:
+        await orders_service.mark_paid(db, order.id, actor, payment.amount_minor)
+    except IllegalOrderTransitionError:
+        # Paid for an order that is no longer payable (e.g. cancelled mid-checkout).
+        # The money is real: keep the payment CONFIRMED so a refund is possible, and
+        # make the operator aware. No invoice for an order that will not ship.
+        await _alert(
+            db,
+            "paid_order_not_payable",
+            str(payment.id),
+            f"charge succeeded but order is {order.status.value}; refund required",
+            {"order_id": str(order.id), "charge": snapshot.provider_ref},
+        )
+        return payment
+
+    await _post_confirm(db, payment, txn, order, actor)
+    return payment
+
+
+async def _post_confirm(
+    db: AsyncSession, payment: Payment, txn: PaymentTransaction, order: Order, actor: str
+) -> None:
+    """Documents and saved card. Failures here never undo a captured payment: they
+    raise an operator alert and the sweep backfills the invoice."""
+    try:
+        async with db.begin_nested():
+            await billing_service.issue_invoice(db, order.id, actor)
+    except (InvoiceMismatchError, ValueError) as exc:
+        await _alert(db, "invoice_failed", str(order.id), str(exc), {"payment_id": str(payment.id)})
+    intent = (txn.raw or {}).get("intent") or {}
+    method = (txn.raw or {}).get("payment_method") or {}
+    if intent.get("save_card") and method.get("id") and method.get("last4"):
+        try:
+            async with db.begin_nested():
+                await billing_service.save_card(
+                    db,
+                    order.customer_id,
+                    payment.provider,
+                    str(method["id"]),
+                    str(method["last4"]),
+                    int(method["expiry_month"]),
+                    int(method["expiry_year"]),
+                )
+        except (ValueError, KeyError, TypeError) as exc:
+            log.warning("saved card skipped payment=%s: %s", payment.id, type(exc).__name__)
+
+
+async def _fail_attempt(
+    db: AsyncSession, payment: Payment, txn: PaymentTransaction, code: str, actor: str
+) -> None:
+    """Terminal failure of one attempt. Only the current attempt moves the payment;
+    an older attempt failing late must not disturb a newer one in flight."""
+    txn.status = "failed"
+    _with_raw(txn, failure=code)
+    if txn.reference == _reference(payment) and payment.status in (
+        PaymentStatus.PENDING,
+        PaymentStatus.REQUIRES_ACTION,
+    ):
+        payment.status = PaymentStatus.FAILED
+        payment.failure_code = code[:40]
+        payment.next_action = None
+        await repository.save(db, payment, txn)
+        await orders_service.record_failure(db, payment.order_id, actor)
+    else:
+        await repository.save(db, txn)
+
+
+async def _flag_mismatch(
+    db: AsyncSession, payment: Payment, snapshot: ChargeSnapshot, why: str
+) -> None:
+    """Provider says succeeded but the facts disagree with our order. Never confirm."""
     await repository.record_transaction(
         db,
         payment,
         "charge",
-        order.total_minor,
-        "succeeded",
-        provider_ref=charge.provider_ref,
-        raw=charge.raw,
+        snapshot.amount_minor,
+        "mismatch",
+        provider_ref=snapshot.provider_ref,
+        raw={"reason": why, "snapshot": snapshot.raw},
     )
-    await orders_service.mark_paid(db, order.id, actor, order.total_minor)
-    return payment
+    await _alert(
+        db,
+        "charge_mismatch",
+        f"{payment.id}:{snapshot.provider_ref}",
+        why,
+        {
+            "payment_id": str(payment.id),
+            "expected_minor": payment.amount_minor,
+            "provider_minor": snapshot.amount_minor,
+            "expected_currency": payment.currency,
+            "provider_currency": snapshot.currency,
+            "charge": snapshot.provider_ref,
+        },
+    )
+
+
+# -- refunds -------------------------------------------------------------------------------
 
 
 async def refund(
@@ -91,59 +548,291 @@ async def refund(
     reason_raw: str,
     actor: str,
 ) -> Payment:
-    payment = await repository.get_payment(db, payment_id)
-    if payment is None:
-        raise PaymentNotFoundError(payment_id)
-    result = await db.execute(select(Order).where(Order.id == payment.order_id))
-    order = result.scalar_one()
-    if order.customer_id != customer_id:
-        raise PaymentNotFoundError(payment_id)  # cross-owner: 404, no oracle
+    payment = await _owned_payment(db, customer_id, payment_id)
     if payment.status not in (PaymentStatus.CONFIRMED, PaymentStatus.PARTIALLY_REFUNDED):
         raise RefundNotAllowedError(payment_id, payment.status.value)
 
     reason = RefundReason(reason_raw)
-    refunded = await repository.refunded_total(db, payment.id)
-    if amount_minor > payment.amount_minor - refunded:
-        raise OverRefundError(payment_id, amount_minor, refunded, payment.amount_minor)
+    # The cap counts refunds already in flight, so two concurrent partial refunds
+    # cannot together exceed what was captured.
+    reserved = await repository.refunded_total(db, payment.id, repository.REFUND_COMMITTED)
+    if amount_minor > payment.amount_minor - reserved:
+        raise OverRefundError(payment_id, amount_minor, reserved, payment.amount_minor)
 
-    result = await _provider.refund(
-        provider_ref=payment.provider_ref or "", amount_minor=amount_minor, reason=reason.value
+    txn = PaymentTransaction(
+        payment_id=payment.id,
+        kind="refund",
+        amount_minor=amount_minor,
+        status="initiated",
+        reason=reason.value,
+        raw={},
     )
-    if not result.ok:
-        await repository.record_transaction(
-            db, payment, "refund", amount_minor, "failed", reason=reason.value, raw=result.raw
+    db.add(txn)
+    await db.flush()
+    await db.commit()  # durable intent before the provider call
+
+    return await _send_refund(db, payment.id, txn.id, actor)
+
+
+async def _send_refund(db: AsyncSession, payment_id: UUID, txn_id: UUID, actor: str) -> Payment:
+    """POST the refund (idempotency key = txn id, so a replay returns the original)."""
+    payment = await repository.lock_payment(db, payment_id)
+    assert payment is not None
+    txn = _txn_by_id(payment, txn_id)
+    provider = _provider()
+    try:
+        result = await provider.refund(
+            charge_id=payment.provider_ref or "",
+            amount_minor=txn.amount_minor,
+            currency=payment.currency,
+            reason=txn.reason or "",
+            idempotency_ref=str(txn.id),
+        )
+    except ProviderError as exc:
+        log.warning(
+            "refund outcome unknown payment=%s txn=%s: %s", payment.id, txn.id, type(exc).__name__
+        )
+        raise PaymentProviderUnavailableError(payment.id) from None
+    payment = await repository.lock_payment(db, payment_id)
+    assert payment is not None
+    txn = _txn_by_id(payment, txn_id)
+    if txn.status in ("succeeded", "failed"):
+        return payment  # settled by a webhook while we were calling
+    _with_raw(txn, provider=result.raw)
+    if result.provider_ref:
+        txn.provider_ref = result.provider_ref
+    if result.status == "succeeded":
+        return await _settle_refund(db, payment, txn, actor)
+    if result.status == "failed":
+        await _fail_refund(db, payment, txn, result.failure or "rejected")
+        return payment
+    txn.status = "pending"
+    await repository.save(db, txn)
+    return payment
+
+
+async def apply_refund_event(
+    db: AsyncSession, *, provider_ref: str, actor: str, single_attempt: bool = False
+) -> Payment | None:
+    txn = await repository.get_txn_by_provider_ref(db, "refund", provider_ref)
+    if txn is None:
+        return None  # not ours yet (initiated, response not stored): the sweep replays it
+    payment = await repository.lock_payment(db, txn.payment_id)
+    assert payment is not None
+    txn = _txn_by_id(payment, txn.id)
+    if txn.status in ("succeeded", "failed"):
+        return payment
+    snapshot = await _provider().fetch_refund(
+        refund_id=provider_ref, currency=payment.currency, single_attempt=single_attempt
+    )
+    return await _apply_refund_snapshot(db, payment, txn, snapshot, actor)
+
+
+async def _apply_refund_snapshot(
+    db: AsyncSession,
+    payment: Payment,
+    txn: PaymentTransaction,
+    snapshot: RefundSnapshot,
+    actor: str,
+) -> Payment:
+    if snapshot.amount_minor != txn.amount_minor or (
+        payment.provider_ref and snapshot.charge_id != payment.provider_ref
+    ):
+        await _alert(
+            db,
+            "refund_mismatch",
+            f"{payment.id}:{snapshot.provider_ref}",
+            "provider refund disagrees with our record",
+            {
+                "payment_id": str(payment.id),
+                "expected_minor": txn.amount_minor,
+                "provider_minor": snapshot.amount_minor,
+            },
         )
         return payment
+    if snapshot.status == "succeeded":
+        return await _settle_refund(db, payment, txn, actor)
+    if snapshot.status == "failed":
+        await _fail_refund(db, payment, txn, "provider_failed")
+    return payment
 
-    await repository.record_transaction(
+
+async def _fail_refund(
+    db: AsyncSession, payment: Payment, txn: PaymentTransaction, code: str
+) -> None:
+    txn.status = "failed"  # frees its share of the cap
+    _with_raw(txn, failure=code)
+    await repository.save(db, txn)
+    await _alert(
         db,
-        payment,
-        "refund",
-        amount_minor,
-        "succeeded",
-        reason=reason.value,
-        provider_ref=result.provider_ref,
-        raw=result.raw,
+        "refund_failed",
+        str(txn.id),
+        f"refund of {txn.amount_minor} failed ({code}); customer not refunded",
+        {"payment_id": str(payment.id), "reason": txn.reason},
     )
-    new_refunded = refunded + amount_minor
+
+
+async def _settle_refund(
+    db: AsyncSession, payment: Payment, txn: PaymentTransaction, actor: str
+) -> Payment:
+    if txn.status == "succeeded":
+        return payment
+    txn.status = "succeeded"
+    await repository.save(db, txn)
+    refunded = await repository.refunded_total(db, payment.id, ("succeeded",))
     payment.status = (
         PaymentStatus.REFUNDED
-        if new_refunded >= payment.amount_minor
+        if refunded >= payment.amount_minor
         else PaymentStatus.PARTIALLY_REFUNDED
     )
     await repository.save(db, payment)
+    reason = RefundReason(txn.reason) if txn.reason else None
+
     if payment.status == PaymentStatus.REFUNDED:
-        await orders_service.mark_refunded(db, order.id, actor, amount_minor, reason.value)
+        try:
+            await orders_service.mark_refunded(
+                db, payment.order_id, actor, refunded, reason.value if reason else "refund"
+            )
+        except IllegalOrderTransitionError as exc:
+            await orders_service.record_adjustment(
+                db, payment.order_id, actor, {"refund_settled_without_status_change": str(exc)}
+            )
     if reason in (RefundReason.DEFECT, RefundReason.LOST):
         # Recoverable cost: open the provider claim alongside the refund.
         await orders_service.open_provider_claim(
             db,
-            order.id,
+            payment.order_id,
             reason.value,
             actor,
-            evidence={"payment": str(payment.id), "amount_minor": amount_minor},
+            evidence={"payment": str(payment.id), "amount_minor": txn.amount_minor},
+        )
+    try:
+        async with db.begin_nested():
+            await billing_service.issue_credit_note(db, payment, txn, actor)
+    except Exception as exc:  # noqa: BLE001 - the refund is settled; alert, never undo it
+        await _alert(
+            db,
+            "credit_note_failed",
+            str(txn.id),
+            f"{type(exc).__name__}: {exc}",
+            {"payment_id": str(payment.id)},
         )
     return payment
+
+
+# -- reconcile sweep -------------------------------------------------------------------------
+
+
+async def reconcile(
+    db: AsyncSession, now: datetime | None = None, limit: int = RECONCILE_BATCH
+) -> dict:
+    """Webhook-miss backstop (webhooks plus bounded polling, never one alone).
+
+    Same code paths as the webhook, so a sweep racing a late webhook yields one
+    confirm. Per-item failures are dead-lettered and the batch continues. Runs
+    identically in worker (taskiq cron) and route (POST /internal/...) mode.
+    """
+    now = now or datetime.now(UTC)
+    stats = {"charges_confirmed": 0, "charges_failed": 0, "charges_waiting": 0, "refunds_settled": 0,
+             "refunds_waiting": 0, "invoices_backfilled": 0, "errors": 0}  # fmt: skip
+    actor = "sync:payments"
+
+    stale = await repository.stale_charge_txns(db, ("initiated",), now - STALE_INITIATED, limit)
+    stale += await repository.stale_charge_txns(
+        db, ("pending", "requires_action"), now - STALE_OPEN, limit
+    )
+    for txn in stale:
+        try:
+            async with db.begin_nested():
+                outcome = await _reconcile_charge(db, txn.id, now, actor)
+            stats[f"charges_{outcome}"] += 1
+        except Exception as exc:  # noqa: BLE001 - boundary: one bad item must not stop the sweep
+            stats["errors"] += 1
+            await _alert(db, "reconcile_charge", str(txn.id), f"{type(exc).__name__}: {exc}", {})
+
+    for txn in await repository.open_refund_txns(db, now - STALE_REFUND, limit):
+        try:
+            async with db.begin_nested():
+                done = await _reconcile_refund(db, txn.id, actor)
+            stats["refunds_settled" if done else "refunds_waiting"] += 1
+        except Exception as exc:  # noqa: BLE001
+            stats["errors"] += 1
+            await _alert(db, "reconcile_refund", str(txn.id), f"{type(exc).__name__}: {exc}", {})
+
+    for payment in await repository.confirmed_payments_without_invoice(
+        db, limit, since=now - INVOICE_BACKFILL_WINDOW
+    ):
+        try:
+            async with db.begin_nested():
+                await billing_service.issue_invoice(db, payment.order_id, actor)
+            stats["invoices_backfilled"] += 1
+        except Exception as exc:  # noqa: BLE001
+            stats["errors"] += 1
+            await _alert(
+                db, "invoice_backfill", str(payment.order_id), f"{type(exc).__name__}: {exc}", {}
+            )
+    await db.flush()
+    return stats
+
+
+async def _reconcile_charge(db: AsyncSession, txn_id: UUID, now: datetime, actor: str) -> str:
+    base = (
+        await db.execute(select(PaymentTransaction).where(PaymentTransaction.id == txn_id))
+    ).scalar_one()
+    payment = await repository.lock_payment(db, base.payment_id)
+    assert payment is not None
+    txn = _txn_by_id(payment, txn_id)
+    if txn.status in _SETTLED or payment.status in (
+        PaymentStatus.CONFIRMED,
+        PaymentStatus.PARTIALLY_REFUNDED,
+        PaymentStatus.REFUNDED,
+    ):
+        return "confirmed" if payment.status == PaymentStatus.CONFIRMED else "waiting"
+    age = now - _utc(txn.created_at)
+    provider = _provider()
+    if txn.provider_ref:
+        snapshot: ChargeSnapshot | None = await provider.fetch_charge(charge_id=txn.provider_ref)
+    else:
+        snapshot = await provider.find_charge_by_reference(reference=txn.reference or "")
+    if snapshot is None:
+        if txn.status == "initiated" and age > ABANDON_INITIATED:
+            # The provider never saw this attempt (confirmed by reference lookup): it did not happen.
+            await _fail_attempt(db, payment, txn, "abandoned", actor)
+            return "failed"
+        return "waiting"
+    await _settle_from_snapshot(db, payment, snapshot, actor)
+    if payment.status == PaymentStatus.CONFIRMED:
+        return "confirmed"
+    if txn.status == "failed":
+        return "failed"
+    if txn.status == "requires_action" and age > EXPIRE_ACTION:
+        await _fail_attempt(db, payment, txn, "expired", actor)  # customer walked away
+        return "failed"
+    return "waiting"
+
+
+async def _reconcile_refund(db: AsyncSession, txn_id: UUID, actor: str) -> bool:
+    base = (
+        await db.execute(select(PaymentTransaction).where(PaymentTransaction.id == txn_id))
+    ).scalar_one()
+    payment = await repository.lock_payment(db, base.payment_id)
+    assert payment is not None
+    txn = _txn_by_id(payment, txn_id)
+    if txn.status in ("succeeded", "failed"):
+        return True
+    if txn.status == "initiated":
+        await _send_refund(db, payment.id, txn.id, actor)  # idempotent replay of the POST
+    else:
+        snapshot = await _provider().fetch_refund(
+            refund_id=txn.provider_ref or "", currency=payment.currency
+        )
+        await _apply_refund_snapshot(db, payment, txn, snapshot, actor)
+    refreshed = await repository.lock_payment(db, payment.id)
+    assert refreshed is not None
+    return _txn_by_id(refreshed, txn_id).status in ("succeeded", "failed")
+
+
+# -- reads --------------------------------------------------------------------------------------
 
 
 async def get_for_order(db: AsyncSession, customer_id: UUID, order_id: UUID) -> Payment:
@@ -179,3 +868,17 @@ async def assert_paid(db: AsyncSession, order_id: UUID) -> Payment:
     if payment is None or payment.status != PaymentStatus.CONFIRMED:
         raise OrderNotPayableError(order_id, payment.status.value if payment else "unpaid")
     return payment
+
+
+__all__ = [
+    "apply_charge_event",
+    "apply_refund_event",
+    "assert_paid",
+    "continue_authorization",
+    "get_for_order",
+    "initiate",
+    "reconcile",
+    "refund",
+    "set_provider",
+    "transactions",
+]

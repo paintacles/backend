@@ -16,6 +16,29 @@ import pytest_asyncio
 _TEST_URL = "sqlite+aiosqlite:////tmp/opencode/paint_pytest.db"
 
 
+def _engine():
+    """Test engine using SQLAlchemy's documented pysqlite SAVEPOINT recipe.
+
+    Without it pysqlite autocommits around SAVEPOINT/RELEASE, so a service-level
+    session.commit() (payments commits its durable intent before calling the PSP)
+    would really commit and leak rows between tests.
+    """
+    from sqlalchemy import event
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    engine = create_async_engine(_TEST_URL)
+
+    @event.listens_for(engine.sync_engine, "connect")
+    def _no_autobegin(dbapi_connection, _record):
+        dbapi_connection.isolation_level = None
+
+    @event.listens_for(engine.sync_engine, "begin")
+    def _explicit_begin(conn):
+        conn.exec_driver_sql("BEGIN")
+
+    return engine
+
+
 @pytest_asyncio.fixture(scope="session", autouse=True)
 async def _schema():
     from sqlalchemy.ext.asyncio import create_async_engine
@@ -48,12 +71,14 @@ async def _schema():
 
 @pytest_asyncio.fixture
 async def db():
-    from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+    from sqlalchemy.ext.asyncio import AsyncSession
 
-    engine = create_async_engine(_TEST_URL)
+    engine = _engine()
     async with engine.connect() as conn:
         txn = await conn.begin()
-        session = AsyncSession(bind=conn, join_transaction_mode="create_savepoint")
+        session = AsyncSession(
+            bind=conn, join_transaction_mode="create_savepoint", expire_on_commit=False
+        )  # expire_on_commit=False mirrors core.db.async_session_factory
         yield session
         await session.close()
         await txn.rollback()
@@ -103,3 +128,47 @@ def pytest_configure(config):
     import logging
 
     logging.disable(logging.CRITICAL)
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _fresh_payment_provider():
+    """Every test starts with a clean in-memory TestProvider and leaves none behind."""
+    from domains.payments import registry
+    from domains.payments.providers import TestProvider
+
+    registry.set_provider(TestProvider())
+    yield
+    registry.set_provider(None)
+
+
+@pytest_asyncio.fixture
+async def scripted(_fresh_payment_provider):
+    from domains.payments import registry
+    from tests.support import ScriptedProvider
+
+    provider = ScriptedProvider()
+    registry.set_provider(provider)
+    return provider
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _rate_limits_off():
+    """Rate limits are in-process and keyed by IP; tests that fire many requests would
+    trip them. Tests of the limits themselves re-enable via the `rate_limits_on` fixture."""
+    from core.rate_limit import limiter
+
+    previous = limiter.enabled
+    limiter.enabled = False
+    yield
+    limiter.enabled = previous
+
+
+@pytest_asyncio.fixture
+async def rate_limits_on():
+    from core.rate_limit import limiter
+
+    limiter.enabled = True
+    limiter.reset()
+    yield
+    limiter.reset()
+    limiter.enabled = False

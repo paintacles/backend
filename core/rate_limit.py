@@ -21,6 +21,7 @@ limiter = Limiter(key_func=get_remote_address)
 LIMITS = {
     "auth": "10/minute",
     "checkout": "20/minute",
+    "card": "5/minute",  # card entry/authorization: tight, card-testing defence
     "webhooks": "60/minute",
     "default": "200/minute",
 }

@@ -7,7 +7,9 @@ import pytest
 
 from domains.catalog import printify_sync
 
-RAW = Path(__file__).parent.parent / ".printify_raw" / "product.69cc23178b0a6595e1041a36.v1.raw.json"
+RAW = (
+    Path(__file__).parent.parent / ".printify_raw" / "product.69cc23178b0a6595e1041a36.v1.raw.json"
+)
 
 
 @pytest.fixture(scope="module")
@@ -171,7 +173,10 @@ async def test_availability_sweep_empty_is_credential_free(db):
     from workers.tasks.sync import run_printify_availability_sweep
 
     assert await run_printify_availability_sweep(db) == {
-        "swept": 0, "flags_changed": 0, "levels_written": 0, "failed": 0,
+        "swept": 0,
+        "flags_changed": 0,
+        "levels_written": 0,
+        "failed": 0,
     }
 
 

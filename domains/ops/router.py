@@ -71,3 +71,19 @@ async def pull_printify_availability(
     from workers.tasks.sync import run_printify_availability_sweep
 
     return await run_printify_availability_sweep(db)
+
+
+@router.post("/sync/reconcile-payments", response_model=dict)
+@limit("default")
+async def pull_reconcile_payments(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    x_task_secret: str | None = Header(None, alias="X-Task-Secret"),
+) -> dict:
+    """Serverless mirror of the */10 worker cron. Hit on a 10-min external
+    cron; executes the identical sweep inline (get_db commits on success)."""
+    _ = request
+    _require_pull_secret(x_task_secret)
+    from workers.tasks.sync import run_reconcile_payments
+
+    return await run_reconcile_payments(db)

@@ -47,6 +47,9 @@ class Payment(IdMixin, TimestampMixin, Base):
     # Pending authorization step from the PSP (e.g. {"type": "redirect_url", ...}).
     # Never contains card data; cleared when the payment leaves REQUIRES_ACTION.
     next_action: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    # Short machine code for the latest failed attempt (e.g. "declined",
+    # "card_expired"). Provider free text is never stored here.
+    failure_code: Mapped[str | None] = mapped_column(String(40), nullable=True)
     # Charge attempt counter. Each attempt gets its own provider reference
     # ("{payment.id}-{attempt}") so a retry after a decline is a new charge.
     attempt: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
@@ -59,7 +62,13 @@ class Payment(IdMixin, TimestampMixin, Base):
 
 
 class PaymentTransaction(IdMixin, Base):
-    """Append-only money ledger: every charge/refund attempt lands here."""
+    """Money ledger: every charge/refund attempt lands here and is never deleted.
+
+    Rows are created `initiated` (durable intent, committed BEFORE the provider
+    is called) and then move only forward to a terminal status:
+    charge: initiated -> (pending | requires_action) -> succeeded | failed | mismatch
+    refund: initiated -> pending -> succeeded | failed
+    """
 
     __tablename__ = "payment_transactions"
     __table_args__ = (

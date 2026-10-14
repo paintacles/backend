@@ -28,6 +28,9 @@ async def main() -> None:
     # Printify availability sweep: flags + inventory levels every 15 min.
     # Serverless mirror: POST /internal/sync/printify-availability.
     await sync.printify_availability.schedule_by_cron(source, "*/15 * * * *")
+    # Payment/refund reconcile: webhook-miss backstop every 10 min.
+    # Serverless mirror: POST /internal/sync/reconcile-payments.
+    await sync.reconcile_payments.schedule_by_cron(source, "*/10 * * * *")
     # Outbox pump: relay due rows to Redis every minute (worker mode).
     await relay.relay_outbox.schedule_by_cron(source, "* * * * *")
     try:

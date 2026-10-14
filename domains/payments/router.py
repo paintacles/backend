@@ -13,35 +13,129 @@ from core.errors import AppError
 from core.pagination import PaginatedResponse, PaginationParams
 from core.rate_limit import limit
 from core.security import TokenPayload
-from domains.orders.errors import IllegalOrderTransitionError, OrderNotFoundError
+from domains.billing.errors import CardNotFoundError
+from domains.orders.errors import (
+    IllegalOrderTransitionError,
+    OrderNotFoundError,
+    UnsupportedCurrencyError,
+)
 from domains.payments import service
 from domains.payments.errors import (
+    AuthorizationMismatchError,
+    AuthorizationRejectedError,
     OrderNotPayableError,
     OverRefundError,
+    PaymentInProgressError,
+    PaymentNotAwaitingActionError,
     PaymentNotFoundError,
+    PaymentProviderUnavailableError,
     RefundNotAllowedError,
+    TooManyAttemptsError,
 )
-from domains.payments.schemas import PaymentResponse, RefundRequest, TransactionResponse
+from domains.payments.schemas import (
+    AuthorizeRequest,
+    PaymentResponse,
+    PayOrderRequest,
+    RefundRequest,
+    TransactionResponse,
+)
 
 router = APIRouter(prefix="/payments", tags=["payments"])
 
 
+def _unavailable(exc: PaymentProviderUnavailableError) -> AppError:
+    # Outcome unknown (the intent is durable and the sweep resolves it). Never "failed".
+    return AppError(
+        status.HTTP_503_SERVICE_UNAVAILABLE,
+        "payment_provider_unavailable",
+        "The payment provider did not respond. Do not retry yet; check the payment status shortly.",
+        meta={"payment_id": str(exc.payment_id)},
+    )
+
+
 @router.post("/orders/{order_id}/pay", response_model=PaymentResponse, status_code=201)
-@limit("checkout")
+@limit("card")
 async def pay_order(
     request: Request,
     order_id: UUID,
+    body: PayOrderRequest,
     payload: TokenPayload = Depends(require_customer),
     db: AsyncSession = Depends(get_db),
 ) -> PaymentResponse:
     _ = request
     customer_id = UUID(payload.sub)
     try:
-        return await service.initiate(db, customer_id, order_id, actor=f"customer:{customer_id}")
+        return await service.initiate(
+            db,
+            customer_id,
+            order_id,
+            actor=f"customer:{customer_id}",
+            card=body.card,
+            saved_card_id=body.saved_card_id,
+            save_card=body.save_card,
+        )
     except OrderNotPayableError as exc:
         raise AppError(status.HTTP_409_CONFLICT, "order_not_payable", str(exc)) from exc
     except (OrderNotFoundError, IllegalOrderTransitionError) as exc:
         raise AppError(status.HTTP_409_CONFLICT, "order_not_payable", str(exc)) from exc
+    except UnsupportedCurrencyError as exc:
+        raise AppError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "unsupported_currency",
+            str(exc),
+            field="currency",
+        ) from exc
+    except CardNotFoundError as exc:
+        raise AppError(
+            status.HTTP_404_NOT_FOUND,
+            "card_not_found",
+            "Saved card not found",
+            field="saved_card_id",
+        ) from exc
+    except PaymentInProgressError as exc:
+        raise AppError(status.HTTP_409_CONFLICT, "payment_in_progress", str(exc)) from exc
+    except TooManyAttemptsError as exc:
+        raise AppError(status.HTTP_409_CONFLICT, "too_many_attempts", str(exc)) from exc
+    except PaymentProviderUnavailableError as exc:
+        raise _unavailable(exc) from exc
+
+
+@router.post("/{payment_id}/authorize", response_model=PaymentResponse)
+@limit("card")
+async def authorize_payment(
+    request: Request,
+    payment_id: UUID,
+    body: AuthorizeRequest,
+    payload: TokenPayload = Depends(require_customer),
+    db: AsyncSession = Depends(get_db),
+) -> PaymentResponse:
+    _ = request
+    customer_id = UUID(payload.sub)
+    try:
+        return await service.continue_authorization(
+            db, customer_id, payment_id, body, actor=f"customer:{customer_id}"
+        )
+    except PaymentNotFoundError as exc:
+        raise AppError(status.HTTP_404_NOT_FOUND, "payment_not_found", str(exc)) from exc
+    except PaymentNotAwaitingActionError as exc:
+        raise AppError(status.HTTP_409_CONFLICT, "payment_not_awaiting_action", str(exc)) from exc
+    except AuthorizationMismatchError as exc:
+        raise AppError(
+            status.HTTP_409_CONFLICT,
+            "authorization_type_mismatch",
+            str(exc),
+            meta={"expected": exc.expected},
+        ) from exc
+    except AuthorizationRejectedError as exc:
+        raise AppError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "authorization_rejected",
+            "The authorization was rejected. Check it and try again.",
+        ) from exc
+    except TooManyAttemptsError as exc:
+        raise AppError(status.HTTP_409_CONFLICT, "too_many_attempts", str(exc)) from exc
+    except PaymentProviderUnavailableError as exc:
+        raise _unavailable(exc) from exc
 
 
 @router.get("/orders/{order_id}", response_model=PaymentResponse)
@@ -85,6 +179,8 @@ async def refund_payment(
         raise AppError(status.HTTP_409_CONFLICT, "refund_not_allowed", str(exc)) from exc
     except OverRefundError as exc:
         raise AppError(status.HTTP_409_CONFLICT, "over_refund", str(exc)) from exc
+    except PaymentProviderUnavailableError as exc:
+        raise _unavailable(exc) from exc
 
 
 @router.get("/{payment_id}/transactions", response_model=PaginatedResponse[TransactionResponse])

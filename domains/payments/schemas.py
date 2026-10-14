@@ -1,9 +1,17 @@
-"""Payment I/O contracts. Amounts originate server-side from the order."""
+"""Payment I/O contracts. Amounts originate server-side from the order.
+
+Card fields are SecretStr (see providers.CardDetails): they cannot leak through
+repr, logs, or JSON dumps. The client never supplies an amount, a currency, a
+reference or a redirect URL.
+"""
 
 from datetime import datetime
+from typing import Self
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from domains.payments.providers import Authorization, CardDetails
 
 
 class PaymentResponse(BaseModel):
@@ -14,10 +22,35 @@ class PaymentResponse(BaseModel):
     status: str
     provider: str
     provider_ref: str | None
+    attempt: int
+    failure_code: str | None
+    next_action: dict | None
     created_at: datetime
     updated_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class PayOrderRequest(BaseModel):
+    """Pay with a new card, or a saved one (never both, never neither)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    card: CardDetails | None = None
+    saved_card_id: UUID | None = None
+    save_card: bool = Field(False, description="Opt in to saving this card for one-click checkout")
+
+    @model_validator(mode="after")
+    def _one_instrument(self) -> Self:
+        if (self.card is None) == (self.saved_card_id is None):
+            raise ValueError("provide exactly one of card or saved_card_id")
+        if self.save_card and self.card is None:
+            raise ValueError("save_card applies to a new card only")
+        return self
+
+
+class AuthorizeRequest(Authorization):
+    """PIN, OTP or AVS address for a payment in requires_action."""
 
 
 class RefundRequest(BaseModel):
@@ -31,5 +64,7 @@ class TransactionResponse(BaseModel):
     amount_minor: int
     status: str
     reason: str | None
+    reference: str | None
+    created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)

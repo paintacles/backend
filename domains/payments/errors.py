@@ -27,3 +27,57 @@ class OverRefundError(Exception):
     def __init__(self, payment_id: UUID, amount: int, refunded: int, total: int) -> None:
         super().__init__(f"refund {amount} exceeds remaining {total - refunded}: {payment_id}")
         self.payment_id = payment_id
+
+
+class PaymentInProgressError(Exception):
+    """A charge attempt is already in flight for this order (or its outcome is unknown)."""
+
+    def __init__(self, payment_id: UUID) -> None:
+        super().__init__(f"payment attempt already in progress: {payment_id}")
+        self.payment_id = payment_id
+
+
+class TooManyAttemptsError(Exception):
+    def __init__(self, payment_id: UUID, limit: int) -> None:
+        super().__init__(f"payment attempt limit {limit} reached: {payment_id}")
+        self.payment_id = payment_id
+        self.limit = limit
+
+
+class PaymentNotAwaitingActionError(Exception):
+    def __init__(self, payment_id: UUID, status: str) -> None:
+        super().__init__(f"payment is not awaiting authorization (status {status}): {payment_id}")
+        self.payment_id = payment_id
+        self.status = status
+
+
+class AuthorizationMismatchError(Exception):
+    """The submitted authorization type is not what the provider asked for."""
+
+    def __init__(self, payment_id: UUID, expected: str | None) -> None:
+        super().__init__(
+            f"authorization type mismatch (expected {expected or 'none'}): {payment_id}"
+        )
+        self.payment_id = payment_id
+        self.expected = expected
+
+
+class PaymentProviderUnavailableError(Exception):
+    """Provider call failed with an unknown outcome. Intent is durable; the sweep resolves it."""
+
+    def __init__(self, payment_id: UUID) -> None:
+        super().__init__(
+            f"payment provider unavailable, outcome pending reconciliation: {payment_id}"
+        )
+        self.payment_id = payment_id
+
+
+class AuthorizationRejectedError(Exception):
+    """The provider refused the submitted PIN/OTP/AVS. The payment stays awaiting action."""
+
+    def __init__(self, payment_id: UUID, code: str) -> None:
+        super().__init__(
+            f"authorization rejected by provider ({code or 'unspecified'}): {payment_id}"
+        )
+        self.payment_id = payment_id
+        self.code = code
