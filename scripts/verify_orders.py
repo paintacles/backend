@@ -64,7 +64,9 @@ async def main() -> None:
         assert rp.status_code == 201, rp.text[:300]
         variants = {v["title"]: v["id"] for v in rp.json()["variants"]}
         pid = rp.json()["id"]
-        assert (await c.post(f"/api/v1/catalog/products/{pid}/publish", headers=admin)).status_code == 200
+        assert (
+            await c.post(f"/api/v1/catalog/products/{pid}/publish", headers=admin)
+        ).status_code == 200
 
         ra_ = await c.post(
             "/api/v1/customers/me/addresses",
