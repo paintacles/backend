@@ -569,3 +569,20 @@ reference, and a refund with its read-back. Scrubbed provider responses are save
 task 47 evidence. It is deliberately NOT part of CI. Setup: `cp .env.example .env`, fill the `FLUTTERWAVE_SANDBOX_*` values, then `./scripts/run_flutterwave_sandbox.sh`. `.env` is gitignored.
 Not covered: webhooks (needs a public URL: the signature scheme and id field still need one real delivery), PIN/OTP
 continuation and saved-card charging (task 67).
+
+### Addendum: webhook questions checked against the repo's v4 docs (task 47, part)
+
+- **Id field**: the prose and sample use top-level `id` (`wbk_...`); the OpenAPI base schema lists `webhook_id` as required.
+  The handler accepts either, so this is settled in practice. Event type is `type`, charge id `data.id`, reference `data.reference`.
+  `refund.completed` carries the refund as `data` (`id`, `charge_id`, `amount_refunded`, `status`); the docs' base `type` enum omits it,
+  but the refund webhook reference defines it, and the handler keys on `data.id`.
+- **Signature**: NOT settled by the docs. The prose and first sample say `base64(HMAC-SHA256(raw body, secret hash))` in
+  `flutterwave-signature`; the per-language samples compare the header to the plain secret. The handler implements the HMAC and fails closed
+  (a wrong guess rejects every delivery, and the sweep then carries payments, so it is safe but degraded). Needs one real delivery:
+  point the dashboard webhook at a webhook.site URL, pay once in the sandbox, and compare the `flutterwave-signature` header with
+  `base64(HMAC-SHA256(body, your secret hash))`. Do not paste the secret.
+- Delivery contract confirmed: any non-200 (including 3xx) is a failure, 60 second timeout, 3 retries 30 minutes apart.
+  The handler returns 200 for handled, duplicate and ignored events and non-200 only for a bad signature or a failed provider read.
+- Skills: `.claude/skills` is a symlink to `.agents/skills` so Claude Code loads the project skills. `flutterwave-settings/SKILL.md` gained the
+  frontmatter it needed to be loadable.
+
