@@ -132,6 +132,15 @@ async def test_headers_and_idempotency_key_on_post():
     assert req.headers["X-Scenario-Key"] == "scenario:no_auth&issuer:approved"
 
 
+async def test_scenario_header_is_never_sent_outside_sandbox():
+    fake = FakeFlutterwave()
+    fake.on("GET", "/charges/chg_1", ok({"id": "chg_1"}))
+    # Even a hand-built production settings object that carries a scenario key must not send it.
+    _, _, client = fake.build(scenario_key="scenario:no_auth&issuer:approved", env="production")
+    await client.request("GET", "/charges/chg_1")
+    assert "X-Scenario-Key" not in fake.requests[0].headers
+
+
 async def test_no_scenario_header_when_unset():
     fake = FakeFlutterwave()
     fake.on("GET", "/charges/chg_1", ok({"id": "chg_1"}))

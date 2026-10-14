@@ -566,7 +566,6 @@ of the refund desk. Migration `038363437b0f_payment_reviews`.
 `scripts/run_flutterwave_sandbox.sh` runs `scripts/verify_flutterwave_sandbox.py`, which drives the real `FlutterwaveProvider`
 against the Flutterwave v4 sandbox through each scenario key (approved, 3DS, PIN, AVS, declined), then a fetch, a lookup by
 reference, and a refund with its read-back. Scrubbed provider responses are saved to `.flutterwave_raw/` (gitignored): the
-task 47 evidence. It is deliberately NOT part of CI. Setup: `cp .env.example .env`, fill the `FLUTTERWAVE_SANDBOX_*` values and
-`FLUTTERWAVE_REDIRECT_URL` (any https URL), then `./scripts/run_flutterwave_sandbox.sh`. `.env` is gitignored.
+task 47 evidence. It is deliberately NOT part of CI. Setup: `cp .env.example .env`, fill the `FLUTTERWAVE_SANDBOX_*` values, then `./scripts/run_flutterwave_sandbox.sh`. `.env` is gitignored.
 Not covered: webhooks (needs a public URL: the signature scheme and id field still need one real delivery), PIN/OTP
 continuation and saved-card charging (task 67).

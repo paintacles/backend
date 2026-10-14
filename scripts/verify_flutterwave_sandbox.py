@@ -2,7 +2,7 @@
 
 Run with the sandbox settings in .env locally (gitignored) or in the environment (CI reads them
 from repository secrets, never from a committed file):
-  FLUTTERWAVE_ENV=sandbox FLUTTERWAVE_REDIRECT_URL=https://... FLUTTERWAVE_SANDBOX_CLIENT_ID=...
+  FLUTTERWAVE_ENV=sandbox FLUTTERWAVE_SANDBOX_CLIENT_ID=...   (FLUTTERWAVE_REDIRECT_URL is optional)
   FLUTTERWAVE_SANDBOX_CLIENT_SECRET=... FLUTTERWAVE_SANDBOX_ENCRYPTION_KEYS=...
   FLUTTERWAVE_SANDBOX_WEBHOOK_SECRET=...   (not used here: CI has no public URL to receive webhooks)
   .venv/bin/python scripts/verify_flutterwave_sandbox.py
@@ -51,7 +51,6 @@ if any(not os.environ.get(v) for v in _SECRET_VARS):
     print("SKIP not configured: set " + ", ".join(v for v in _SECRET_VARS if not os.environ.get(v)))
     raise SystemExit(3)
 os.environ.setdefault("FLUTTERWAVE_ENV", "sandbox")
-os.environ.setdefault("FLUTTERWAVE_REDIRECT_URL", "https://example.com/return")
 os.environ["PAYMENT_PROVIDER"] = "flutterwave"
 os.environ.setdefault("SECRET_KEY", "ci-only-secret-padded-to-32-bytes-ok")
 

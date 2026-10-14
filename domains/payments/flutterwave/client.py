@@ -161,7 +161,9 @@ class FlutterwaveClient:
             }
             if idempotency_key:
                 headers["X-Idempotency-Key"] = idempotency_key
-            if self._settings.scenario_key:  # None outside sandbox (see settings loader)
+            # Sandbox only. The loader already returns None outside sandbox; checking the
+            # environment here too means a hand-built settings object cannot leak it to production.
+            if self._settings.env == "sandbox" and self._settings.scenario_key:
                 headers["X-Scenario-Key"] = self._settings.scenario_key
             try:
                 response = await self._http.request(

@@ -56,7 +56,7 @@ Env vars (names only here, never values; real values live in environment secrets
 ```
 PAYMENT_PROVIDER=test|flutterwave        # default test; test is refused when ENV=production
 FLUTTERWAVE_ENV=sandbox|production
-FLUTTERWAVE_REDIRECT_URL=                # server-configured 3DS return URL, never client supplied
+FLUTTERWAVE_REDIRECT_URL=                # OPTIONAL 3DS return URL, sent only when set; never client supplied
 FLUTTERWAVE_SANDBOX_CLIENT_ID=
 FLUTTERWAVE_SANDBOX_CLIENT_SECRET=
 FLUTTERWAVE_SANDBOX_ENCRYPTION_KEYS=     # comma separated, first key is used to encrypt
@@ -150,7 +150,7 @@ State is ours: `pending -> requires_action -> confirmed | failed`.
 3. **Payment method.** `POST /payment-methods` with encrypted card + nonce (new card), or reuse a saved
    `payment_method_id` (no card data).
 4. **Charge.** `POST /charges` with `reference`, `amount`, `currency=USD`, `customer_id`,
-   `payment_method_id`, server-configured `redirect_url`. Idempotency key `charge:{reference}`.
+   `payment_method_id`, `redirect_url` only if configured. Idempotency key `charge:{reference}`.
 5. **Branch on `next_action`** (always read it, never guess; an unknown type raises):
 
 | `next_action.type` | Result |
@@ -297,7 +297,7 @@ scenario:no_auth&issuer:declined
 ```
 
 Only send this header when `FLUTTERWAVE_ENV=sandbox`. It is injected from
-`FLUTTERWAVE_SANDBOX_SCENARIO_KEY` by the HTTP client and ignored (forced to none) in production;
+`FLUTTERWAVE_SANDBOX_SCENARIO_KEY` by the HTTP client and ignored in production (the loader forces none, and the HTTP client also refuses to send it unless the environment is sandbox);
 a request can never choose its own scenario.
 Unit tests (HMAC, AES round trip, Decimal money) run in CI with no network. Sandbox tests need the
 sandbox secrets and run manually or in a gated job.

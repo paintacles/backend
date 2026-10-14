@@ -25,6 +25,30 @@ def test_sandbox_loads_and_repr_hides_secrets():
     assert "s3cret-value" not in repr(s) and "whsec" not in repr(s) and KEY not in repr(s)
 
 
+def test_redirect_url_is_optional_but_must_be_https_when_set():
+    no_redirect = {k: v for k, v in SANDBOX.items() if k != "FLUTTERWAVE_REDIRECT_URL"}
+    assert load_flutterwave_settings(no_redirect).redirect_url is None
+    assert (
+        load_flutterwave_settings({**no_redirect, "FLUTTERWAVE_REDIRECT_URL": " "}).redirect_url
+        is None
+    )
+    with pytest.raises(ConfigError, match="https"):
+        load_flutterwave_settings({**SANDBOX, "FLUTTERWAVE_REDIRECT_URL": "http://evil.example"})
+
+
+def test_scenario_key_is_only_honoured_in_sandbox():
+    key = "scenario:auth_3ds&issuer:approved"
+    assert (
+        load_flutterwave_settings({**SANDBOX, "FLUTTERWAVE_SANDBOX_SCENARIO_KEY": key}).scenario_key
+        == key
+    )
+    # A production app can never run in sandbox mode, so a stray scenario key fails closed.
+    with pytest.raises(ConfigError):
+        load_flutterwave_settings(
+            {**SANDBOX, "ENV": "production", "FLUTTERWAVE_SANDBOX_SCENARIO_KEY": key}
+        )
+
+
 def test_missing_values_are_named_not_leaked():
     env = {k: v for k, v in SANDBOX.items() if k != "FLUTTERWAVE_SANDBOX_CLIENT_SECRET"}
     with pytest.raises(ConfigError) as exc:

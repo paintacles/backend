@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run the live Flutterwave v4 SANDBOX check locally (never in CI).
 #
-#   cp .env.example .env      # then fill the FLUTTERWAVE_SANDBOX_* values and FLUTTERWAVE_REDIRECT_URL
+#   cp .env.example .env      # then fill the FLUTTERWAVE_SANDBOX_* values (the redirect URL is optional)
 #   ./scripts/run_flutterwave_sandbox.sh
 #
 # Needs network access to developersandbox-api.flutterwave.com and idp.flutterwave.com.

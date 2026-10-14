@@ -134,6 +134,14 @@ async def test_redirect_3ds_maps_to_requires_action():
     }
 
 
+async def test_charge_omits_redirect_url_when_not_configured():
+    fake = FakeFlutterwave()
+    wire(fake)
+    fake.on("POST", "/charges", ok(charge_data(status="succeeded"), 201))
+    await fake.provider(redirect_url=None).charge(request=request())
+    assert "redirect_url" not in fake.bodies[-1]
+
+
 async def test_non_https_redirect_rejected():
     fake = FakeFlutterwave()
     wire(fake)
