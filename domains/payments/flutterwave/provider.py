@@ -12,6 +12,7 @@ reduced to short machine codes.
 """
 
 import re
+import uuid
 from decimal import ROUND_HALF_EVEN, Decimal
 
 from core.config import FlutterwaveSettings
@@ -290,17 +291,44 @@ class FlutterwaveProvider:
         first, last = customer.first_name or "", customer.last_name or ""
         if _NAME_OK.match(first) and _NAME_OK.match(last):
             body["name"] = {"first": first, "last": last}
-        envelope = await self._client.request(
-            "POST",
-            "/customers",
-            json_body=body,
-            idempotency_key=f"cust:{customer.ref}",
-            context=f"customer={customer.ref}",
-        )
+        try:
+            envelope = await self._client.request(
+                "POST",
+                "/customers",
+                json_body=body,
+                idempotency_key=f"cust:{customer.ref}",
+                context=f"customer={customer.ref}",
+            )
+        except FlutterwaveRequestError as exc:
+            if exc.status_code != 409:
+                raise
+            # The email already exists at Flutterwave (our mapping row was lost or the
+            # idempotency key expired): adopt that customer instead of being stuck.
+            return await self._find_customer_by_email(customer)
         cid = (envelope.get("data") or {}).get("id")
         if not cid:
             raise ProviderError("flutterwave customer response missing id")
         return str(cid)
+
+    async def _find_customer_by_email(self, customer: ChargeCustomer) -> str:
+        envelope = await self._client.request(
+            "POST",
+            "/customers/search",
+            json_body={"email": customer.email},
+            idempotency_key=f"search:{uuid.uuid4()}",  # a read: never reuse a cached answer
+            context=f"customer={customer.ref}",
+        )
+        rows = envelope.get("data")
+        matches = [
+            r
+            for r in (rows if isinstance(rows, list) else [])
+            if isinstance(r, dict)
+            and str(r.get("email", "")).lower() == customer.email.lower()
+            and r.get("id")
+        ]
+        if len(matches) != 1:
+            raise ProviderError("flutterwave customer conflict could not be resolved")
+        return str(matches[0]["id"])
 
     async def _create_payment_method(
         self, request: ChargeRequest, customer_id: str, ctx: str

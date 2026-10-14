@@ -29,6 +29,7 @@ from domains.payments.errors import (
     PaymentNotAwaitingActionError,
     PaymentNotFoundError,
     PaymentProviderUnavailableError,
+    PaymentUnderReviewError,
     RefundNotAllowedError,
     TooManyAttemptsError,
 )
@@ -94,6 +95,12 @@ async def pay_order(
         ) from exc
     except PaymentInProgressError as exc:
         raise AppError(status.HTTP_409_CONFLICT, "payment_in_progress", str(exc)) from exc
+    except PaymentUnderReviewError as exc:
+        raise AppError(
+            status.HTTP_409_CONFLICT,
+            "payment_under_review",
+            "This payment needs a manual review before it can continue. Please contact support.",
+        ) from exc
     except TooManyAttemptsError as exc:
         raise AppError(status.HTTP_409_CONFLICT, "too_many_attempts", str(exc)) from exc
     except PaymentProviderUnavailableError as exc:

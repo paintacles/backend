@@ -101,7 +101,7 @@ Replays are safe: paying a `confirmed` or `requires_action` order again returns 
 | `401 Unauthorized` | Missing, expired or invalid token |
 | `403 Forbidden` | Not a customer token |
 | `404 Not Found` | `saved_card_id` is unknown, deleted, expired or not yours |
-| `409 Conflict` | Order not payable, attempt already in flight, or attempt limit reached |
+| `409 Conflict` | Order not payable, attempt already in flight, attempt limit reached, or payment under review |
 | `422 Unprocessable Entity` | Invalid body (`validation_error`) or order currency not USD (`unsupported_currency`) |
 | `429 Too Many Requests` | 10 requests per minute per customer on card routes. `Retry-After` is set |
 | `503 Service Unavailable` | The payment provider did not answer; outcome unknown |
@@ -113,6 +113,7 @@ Replays are safe: paying a `confirmed` or `requires_action` order again returns 
 | `order_not_payable` | 409 | null | | Order missing, not yours, or not awaiting payment |
 | `payment_in_progress` | 409 | null | | An attempt is already running. Wait, then read `GET /orders/{order_id}` |
 | `too_many_attempts` | 409 | null | | 5 failed attempts. Contact support or create a new order |
+| `payment_under_review` | 409 | null | | The provider's charge disagreed with the order (amount, currency or reference). Money may have moved, so retries are blocked until support resolves it. Show a contact-support message |
 | `card_not_found` | 404 | `saved_card_id` | | Saved card unusable |
 | `unsupported_currency` | 422 | `currency` | | Order currency is not USD |
 | `validation_error` | 422 | first failing field | `errors[]` with `field`, `type`, `message` | Body invalid. The response never echoes what you sent |
@@ -225,7 +226,7 @@ confirmed -> partially_refunded -> refunded
 - Validation errors (`422`) everywhere now use the error envelope (`code: validation_error`, `meta.errors[]`) and never echo request input. Previously FastAPI's `{"detail": [...]}`.
 
 **Added**
-- `POST /{payment_id}/authorize`; payment status `requires_action`; error codes `payment_in_progress`, `too_many_attempts`, `card_not_found`, `unsupported_currency`, `authorization_type_mismatch`, `authorization_rejected`, `payment_provider_unavailable`.
+- `POST /{payment_id}/authorize`; payment status `requires_action`; error codes `payment_in_progress`, `payment_under_review`, `too_many_attempts`, `card_not_found`, `unsupported_currency`, `authorization_type_mismatch`, `authorization_rejected`, `payment_provider_unavailable`.
 - `reference` and `created_at` on ledger rows; `Retry-After` on `429`.
 
 **Frontend Migration**

@@ -167,7 +167,8 @@ async def test_amount_currency_and_reference_mismatch_never_confirm(
         assert (await client.get(f"/api/v1/orders/{order['id']}", headers=h)).json()[
             "status"
         ] == "pending_payment"
-        assert (await _txn(db, status="mismatch", payment_id=UUID(pay_row["id"]))).raw["reason"]
+        evidence = (await _txn(db, status="mismatch", payment_id=UUID(pay_row["id"]))).raw
+        assert (evidence.get("mismatch") or evidence)["reason"]
     assert len(await _alerts(db, "charge_mismatch")) == 3
     assert await db.scalar(select(func.count()).select_from(Invoice)) == 0
 
@@ -454,3 +455,99 @@ async def test_test_provider_refunds_settle_synchronously(client, db, admin_head
     ] == "refunded"
     notes = (await db.execute(select(CreditNote))).scalars().all()
     assert sum(n.amount_minor for n in notes) == order["total_minor"]
+
+
+async def test_webhook_beating_the_charge_response_still_honours_save_card(
+    client, db, admin_headers, scripted
+):
+    """The confirm can land before the originating request records its response; the
+    card the customer opted to save must not be lost in that race."""
+    from domains.billing.models import SavedCard
+
+    original = scripted.charge
+
+    async def charge_then_webhook(*, request):
+        result = await original(request=request)
+        # Flutterwave's webhook is processed before our response handling resumes.
+        await payments_service.apply_charge_event(
+            db, provider_ref=result.provider_ref, reference=request.reference, actor=ACTOR
+        )
+        return result
+
+    scripted.charge = charge_then_webhook
+    h = await register(client)
+    order = await make_order(client, h, admin_headers)
+    r = await _pay(client, h, order["id"], pay_body(save_card=True))
+    assert r.status_code == 201 and r.json()["status"] == "confirmed"
+    assert await db.scalar(select(func.count()).select_from(Invoice)) == 1
+    card = (await db.execute(select(SavedCard))).scalar_one()
+    assert card.last4 == "4242" and card.status.value == "active"
+    assert (await client.get(f"/api/v1/orders/{order['id']}", headers=h)).json()["status"] == "paid"
+
+
+async def test_mismatch_freezes_the_payment_and_the_sweep_does_not_pile_up_rows(
+    client, db, admin_headers, scripted
+):
+    h = await register(client)
+    order, _pay_row, txn = await _pending_3ds(client, db, scripted, h, admin_headers)
+    scripted.settle(txn.provider_ref, amount_minor=1)
+    for _ in range(3):
+        await payments_service.apply_charge_event(db, provider_ref=txn.provider_ref, actor=ACTOR)
+        await payments_service.reconcile(db, now=datetime.now(UTC) + timedelta(hours=2))
+    rows = await db.scalar(
+        select(func.count())
+        .select_from(PaymentTransaction)
+        .where(PaymentTransaction.kind == "charge")
+    )
+    assert rows == 1  # the attempt itself was frozen as `mismatch`; nothing accumulates
+    assert (await _txn(db)).status == "mismatch"
+    # money may have moved: the customer cannot start another attempt
+    r = await _pay(client, h, order["id"])
+    assert r.status_code == 409 and r.json()["error"]["code"] == "payment_under_review"
+    assert len(scripted.charge_calls) == 1
+    assert (await client.get(f"/api/v1/orders/{order['id']}", headers=h)).json()[
+        "status"
+    ] == "pending_payment"
+
+
+async def test_second_successful_charge_for_a_paid_order_is_flagged_as_duplicate(
+    client, db, admin_headers, scripted
+):
+    h = await register(client)
+    order = await make_order(client, h, admin_headers)
+    scripted.next_charge = [ChargeResult(status="failed", failure="timeout_unknown")]
+    first = (await _pay(client, h, order["id"])).json()  # attempt 1 reported failed...
+    assert first["status"] == "failed"
+    first_txn = await _txn(db, payment_id=UUID(first["id"]))
+    second = (await _pay(client, h, order["id"])).json()  # attempt 2 succeeds
+    assert second["status"] == "confirmed"
+    # ...but the provider later reveals attempt 1 DID capture money
+    scripted.settle(first_txn.provider_ref, "succeeded")
+    result = await payments_service.apply_charge_event(
+        db, provider_ref=first_txn.provider_ref, actor=ACTOR
+    )
+    assert result.status.value == "confirmed"
+    assert (await _txn(db, status="duplicate", payment_id=UUID(first["id"]))).raw["duplicate_of"]
+    alerts = await _alerts(db, "duplicate_charge")
+    assert len(alerts) == 1 and "refund" in alerts[0].last_error
+    # replaying the same event does not alert again
+    await payments_service.apply_charge_event(db, provider_ref=first_txn.provider_ref, actor=ACTOR)
+    assert (await _alerts(db, "duplicate_charge"))[0].attempts == 1
+    assert await db.scalar(select(func.count()).select_from(Invoice)) == 1
+
+
+async def test_leftover_attempt_on_a_paid_order_is_closed_by_the_sweep(
+    client, db, admin_headers, scripted
+):
+    h = await register(client)
+    order = await make_order(client, h, admin_headers)
+    scripted.next_charge = [ChargeResult(status="pending")]
+    first = (await _pay(client, h, order["id"])).json()
+    assert first["status"] == "pending"
+    leftover = await _txn(db, payment_id=UUID(first["id"]))
+    scripted.settle(leftover.provider_ref, "succeeded")  # the pending attempt really succeeded
+    assert (await payments_service.reconcile(db, now=datetime.now(UTC) + timedelta(minutes=16)))[
+        "charges_confirmed"
+    ] == 1
+    # a stray second attempt row, as an old retry would leave behind
+    assert (await client.get(f"/api/v1/orders/{order['id']}", headers=h)).json()["status"] == "paid"

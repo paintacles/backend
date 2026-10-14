@@ -42,6 +42,7 @@ from domains.payments.errors import (
     PaymentNotAwaitingActionError,
     PaymentNotFoundError,
     PaymentProviderUnavailableError,
+    PaymentUnderReviewError,
     RefundNotAllowedError,
     TooManyAttemptsError,
 )
@@ -78,7 +79,12 @@ _ACTION_TO_AUTH = {
     "requires_otp": "otp",
     "requires_additional_fields": "avs",
 }
-_SETTLED = ("succeeded", "failed", "mismatch")
+_PAID_STATES = (
+    PaymentStatus.CONFIRMED,
+    PaymentStatus.PARTIALLY_REFUNDED,
+    PaymentStatus.REFUNDED,
+)
+_SETTLED = ("succeeded", "failed", "mismatch", "duplicate")
 
 
 # -- plumbing -----------------------------------------------------------------------
@@ -178,10 +184,18 @@ async def initiate(
     payment = await repository.get_payment_for_order(db, order.id, lock=True)
     if payment is not None:
         # Idempotent replays return the payment as is: no second charge, ever.
-        if payment.status in (PaymentStatus.CONFIRMED, PaymentStatus.REQUIRES_ACTION):
+        if payment.status == PaymentStatus.CONFIRMED:
+            return payment
+        if payment.status in (PaymentStatus.PENDING, PaymentStatus.REQUIRES_ACTION):
+            current = await repository.get_txn_by_reference(db, _reference(payment))
+            if current is not None and current.status == "mismatch":
+                raise PaymentUnderReviewError(payment.id)
+        if payment.status == PaymentStatus.REQUIRES_ACTION:
             return payment
         if payment.status == PaymentStatus.PENDING:
             current = await repository.get_txn_by_reference(db, _reference(payment))
+            if current is not None and current.status == "mismatch":
+                raise PaymentUnderReviewError(payment.id)
             if current is not None and current.status == "initiated":
                 raise PaymentInProgressError(payment.id)
             if current is not None and current.status == "pending":
@@ -197,6 +211,10 @@ async def initiate(
     customer = await customers_repo.get_customer(db, customer_id)
     if customer is None:  # unreachable (FK), but fail closed
         raise OrderNotPayableError(order.id, "missing")
+    # Read now: after the intent commit no DB connection is held across the provider call.
+    provider_customer_id = await billing_service.get_provider_customer_id(
+        db, customer_id, provider.name
+    )
 
     if payment is None:
         payment = Payment(
@@ -237,9 +255,7 @@ async def initiate(
             email=customer.email,
             first_name=customer.first_name,
             last_name=customer.last_name,
-            provider_customer_id=await billing_service.get_provider_customer_id(
-                db, customer_id, provider.name
-            ),
+            provider_customer_id=provider_customer_id,
         ),
         card=card,
         payment_method_id=payment_method_id,
@@ -284,6 +300,16 @@ async def _record_charge_result(
                 {"payment_id": str(payment.id)},
             )
     if txn.status in _SETTLED:  # a webhook or the sweep already settled this attempt
+        if txn.status == "succeeded" and result.payment_method is not None:
+            # The webhook confirmed before this response was recorded, so the card token
+            # was not in the ledger at confirm time: honour the opt-in now.
+            await _save_card_if_requested(
+                db,
+                customer_id,
+                payment.provider,
+                (txn.raw or {}).get("intent") or {},
+                result.payment_method.model_dump(),
+            )
         return payment
 
     extra: dict = {"provider": result.raw}
@@ -385,14 +411,11 @@ async def apply_charge_event(
         return None
     payment = await _lock_payment(db, txn.payment_id)
     assert payment is not None
-    if payment.status in (
-        PaymentStatus.CONFIRMED,
-        PaymentStatus.PARTIALLY_REFUNDED,
-        PaymentStatus.REFUNDED,
-    ):
-        return payment
     provider = _provider()
     charge_id = provider_ref or txn.provider_ref
+    if payment.status in _PAID_STATES:
+        await _check_duplicate(db, payment, _txn_by_id(payment, txn.id), charge_id, single_attempt)
+        return payment
     if charge_id:
         snapshot = await provider.fetch_charge(charge_id=charge_id, single_attempt=single_attempt)
     else:
@@ -412,7 +435,17 @@ async def _settle_from_snapshot(
         t for t in payment.transactions if t.kind == "charge" and t.reference == snapshot.reference
     ]
     if not matching:
-        await _flag_mismatch(db, payment, snapshot, "reference does not belong to this payment")
+        known = next(
+            (
+                t
+                for t in payment.transactions
+                if t.kind == "charge" and t.provider_ref == snapshot.provider_ref
+            ),
+            None,
+        )
+        await _flag_mismatch(
+            db, payment, snapshot, "reference does not belong to this payment", known
+        )
         return payment
     txn = matching[0]
     if txn.provider_ref is None:
@@ -438,13 +471,16 @@ async def _confirm(
 ) -> Payment:
     """The ONLY place a card payment becomes paid. Preconditions are all re-checked
     against the provider's own record, not against anything a webhook claimed."""
-    if snapshot.amount_minor != payment.amount_minor:
-        await _flag_mismatch(db, payment, snapshot, "amount differs from the order total")
-        return payment
-    if snapshot.currency != payment.currency:
-        await _flag_mismatch(db, payment, snapshot, "currency differs from the order")
+    if payment.status in _PAID_STATES:
+        await _check_duplicate(db, payment, txn, snapshot.provider_ref)
         return payment
     if txn.status == "succeeded":
+        return payment
+    if snapshot.amount_minor != payment.amount_minor:
+        await _flag_mismatch(db, payment, snapshot, "amount differs from the order total", txn)
+        return payment
+    if snapshot.currency != payment.currency:
+        await _flag_mismatch(db, payment, snapshot, "currency differs from the order", txn)
         return payment
 
     order = await _lock_order(db, payment.order_id)
@@ -488,22 +524,34 @@ async def _post_confirm(
             await billing_service.issue_invoice(db, order.id, actor)
     except (InvoiceMismatchError, ValueError) as exc:
         await _alert(db, "invoice_failed", str(order.id), str(exc), {"payment_id": str(payment.id)})
-    intent = (txn.raw or {}).get("intent") or {}
-    method = (txn.raw or {}).get("payment_method") or {}
-    if intent.get("save_card") and method.get("id") and method.get("last4"):
-        try:
-            async with db.begin_nested():
-                await billing_service.save_card(
-                    db,
-                    order.customer_id,
-                    payment.provider,
-                    str(method["id"]),
-                    str(method["last4"]),
-                    int(method["expiry_month"]),
-                    int(method["expiry_year"]),
-                )
-        except (ValueError, KeyError, TypeError) as exc:
-            log.warning("saved card skipped payment=%s: %s", payment.id, type(exc).__name__)
+    await _save_card_if_requested(
+        db,
+        order.customer_id,
+        payment.provider,
+        (txn.raw or {}).get("intent") or {},
+        (txn.raw or {}).get("payment_method") or {},
+    )
+
+
+async def _save_card_if_requested(
+    db: AsyncSession, customer_id: UUID, provider_name: str, intent: dict, method: dict
+) -> None:
+    """Opt-in card saving. Token and display fields only; never blocks a payment."""
+    if not (intent.get("save_card") and method.get("id") and method.get("last4")):
+        return
+    try:
+        async with db.begin_nested():
+            await billing_service.save_card(
+                db,
+                customer_id,
+                provider_name,
+                str(method["id"]),
+                str(method["last4"]),
+                int(method["expiry_month"]),
+                int(method["expiry_year"]),
+            )
+    except (ValueError, KeyError, TypeError) as exc:
+        log.warning("saved card skipped: %s", type(exc).__name__)
 
 
 async def _fail_attempt(
@@ -526,19 +574,76 @@ async def _fail_attempt(
         await repository.save(db, txn)
 
 
-async def _flag_mismatch(
-    db: AsyncSession, payment: Payment, snapshot: ChargeSnapshot, why: str
+async def _check_duplicate(
+    db: AsyncSession,
+    payment: Payment,
+    txn: PaymentTransaction,
+    charge_id: str | None,
+    single_attempt: bool = False,
 ) -> None:
-    """Provider says succeeded but the facts disagree with our order. Never confirm."""
-    await repository.record_transaction(
-        db,
-        payment,
-        "charge",
-        snapshot.amount_minor,
-        "mismatch",
-        provider_ref=snapshot.provider_ref,
-        raw={"reason": why, "snapshot": snapshot.raw},
-    )
+    """A different charge than the one that paid this order. If the provider says it
+    succeeded the customer was charged twice: record it and alert; never ignore it.
+    An attempt that did not succeed is simply closed as superseded."""
+    # `failed` is NOT skipped: an attempt we closed (declined, abandoned, expired) may
+    # still turn out to have captured money.
+    if txn.status in ("succeeded", "duplicate", "mismatch") or not charge_id:
+        return
+    if charge_id == payment.provider_ref:
+        return
+    snapshot = await _provider().fetch_charge(charge_id=charge_id, single_attempt=single_attempt)
+    if snapshot.status == "succeeded":
+        txn.status = "duplicate"
+        txn.provider_ref = snapshot.provider_ref
+        _with_raw(txn, duplicate_of=payment.provider_ref, snapshot=snapshot.raw)
+        await repository.save(db, txn)
+        await _alert(
+            db,
+            "duplicate_charge",
+            f"{payment.id}:{snapshot.provider_ref}",
+            "customer charged twice for one order; refund the duplicate at the provider",
+            {
+                "payment_id": str(payment.id),
+                "paid_charge": payment.provider_ref,
+                "duplicate_charge": snapshot.provider_ref,
+                "amount_minor": snapshot.amount_minor,
+            },
+        )
+    elif snapshot.status in ("failed", "voided"):
+        txn.status = "failed"
+        _with_raw(txn, failure="superseded")
+        await repository.save(db, txn)
+
+
+async def _flag_mismatch(
+    db: AsyncSession,
+    payment: Payment,
+    snapshot: ChargeSnapshot,
+    why: str,
+    txn: PaymentTransaction | None = None,
+) -> None:
+    """Provider says succeeded but the facts disagree with our order. Never confirm.
+
+    The matched attempt is frozen as `mismatch` (evidence on the row) so the sweep stops
+    re-reading it and `initiate` refuses retries while money may have moved. With no
+    matching attempt, one evidence row per provider charge is recorded."""
+    evidence = {"reason": why, "snapshot": snapshot.raw}
+    if txn is not None:
+        txn.status = "mismatch"
+        txn.provider_ref = txn.provider_ref or snapshot.provider_ref
+        _with_raw(txn, mismatch=evidence)
+        await repository.save(db, txn)
+    else:
+        known = await repository.get_txn_by_provider_ref(db, "charge", snapshot.provider_ref)
+        if known is None:
+            await repository.record_transaction(
+                db,
+                payment,
+                "charge",
+                snapshot.amount_minor,
+                "mismatch",
+                provider_ref=snapshot.provider_ref,
+                raw=evidence,
+            )
     await _alert(
         db,
         "charge_mismatch",
@@ -807,12 +912,16 @@ async def _reconcile_charge(db: AsyncSession, txn_id: UUID, now: datetime, actor
     if payment is None:
         return "skipped"  # busy (a webhook or another sweep owns it) or gone
     txn = _txn_by_id(payment, txn_id)
-    if txn.status in _SETTLED or payment.status in (
-        PaymentStatus.CONFIRMED,
-        PaymentStatus.PARTIALLY_REFUNDED,
-        PaymentStatus.REFUNDED,
-    ):
-        return "confirmed" if payment.status == PaymentStatus.CONFIRMED else "waiting"
+    if txn.status in _SETTLED:
+        return "waiting"
+    if payment.status in _PAID_STATES:
+        # A leftover attempt on an order that is already paid: confirm it is not a second charge.
+        await _check_duplicate(db, payment, txn, txn.provider_ref)
+        if txn.status not in _SETTLED:
+            txn.status = "failed"  # never charged (or no id): close it so it is not re-read forever
+            _with_raw(txn, failure="superseded")
+            await repository.save(db, txn)
+        return "confirmed"
     age = now - _utc(txn.created_at)
     provider = _provider()
     if txn.provider_ref:

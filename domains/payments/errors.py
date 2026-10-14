@@ -81,3 +81,12 @@ class AuthorizationRejectedError(Exception):
         )
         self.payment_id = payment_id
         self.code = code
+
+
+class PaymentUnderReviewError(Exception):
+    """A provider charge disagrees with our order (amount/currency/reference). Money may
+    have moved, so the payment is frozen until an operator resolves it: no retries."""
+
+    def __init__(self, payment_id: UUID) -> None:
+        super().__init__(f"payment is under review: {payment_id}")
+        self.payment_id = payment_id
