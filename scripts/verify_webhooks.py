@@ -9,7 +9,6 @@ import sys
 
 os.environ["DATABASE_URL"] = "sqlite+aiosqlite:////tmp/opencode/paint_webhooks_check.db"
 os.environ["SECRET_KEY"] = "dev-only-test-secret-padded-to-32b"
-os.environ["WEBHOOK_SHARED_SECRET"] = "hook-secret"
 try:
     os.remove("/tmp/opencode/paint_webhooks_check.db")
 except FileNotFoundError:
@@ -26,7 +25,7 @@ from domains.fulfillment.adapters.test_adapter import TestAdapter
 from main import app
 
 registry.get = lambda name: TestAdapter()
-HOOK = {"X-Webhook-Secret": "hook-secret"}
+HOOK = {}
 
 failures = []
 
@@ -104,7 +103,11 @@ async def main() -> None:
         ha = {"Authorization": f"Bearer {ra.json()['token']}"}
 
         r = await c.post("/api/v1/webhooks/test", json={"provider": "test"})
-        check("secret gate 401", r.status_code == 401, r.status_code)
+        check(
+            "no gate: unknown shape recorded",
+            r.status_code == 202 and r.json()["note"] == "unrecognized shape recorded",
+            r.status_code,
+        )
 
         oid, total, poid = await build_routed(c, ha, admin, "a")
 

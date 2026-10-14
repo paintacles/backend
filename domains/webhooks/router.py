@@ -1,6 +1,5 @@
-"""Webhook routes. Inbound provider posts verify via fetch-and-confirm in
-the service; an optional operator shared secret gates all three endpoints.
-Claim reads/transitions are admin-only.
+"""Webhook routes. Printify posts verify via HMAC; all providers go through
+fetch-and-confirm in the service. Claim reads/transitions are admin-only.
 """
 
 import json
@@ -27,12 +26,6 @@ router = APIRouter(prefix="/webhooks", tags=["webhooks"])
 
 
 async def _ingest(provider: str, request: Request, db: AsyncSession) -> dict:
-    try:
-        service.check_shared_secret(request.headers.get("X-Webhook-Secret"))
-    except BadSharedSecretError:
-        raise AppError(
-            status.HTTP_401_UNAUTHORIZED, "bad_webhook_secret", "Bad webhook secret"
-        ) from None
     raw_body = await request.body()
     if provider == "printify":
         try:
