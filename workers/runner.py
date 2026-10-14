@@ -9,9 +9,29 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from domains.ops import service as ops_service
 from workers.tasks.notify import run_send_email
-from workers.tasks.sync import run_reconcile_fulfillments
+from workers.tasks.sync import run_printify_availability_sweep, run_reconcile_fulfillments
 
-_LOCAL = {"notify.send_email", "sync.reconcile_fulfillments"}
+_LOCAL = {
+    "notify.send_email",
+    "sync.reconcile_fulfillments",
+    "sync.printify_availability",
+    "sync.printify_refresh",
+}
+
+
+async def _run_printify_refresh(db: AsyncSession, payload: dict) -> None:
+    """Execute a publish-triggered content refresh (outbox row)."""
+    from uuid import UUID
+
+    from domains.admin import service as admin_service
+
+    await admin_service.printify_refresh(
+        db,
+        UUID(str(payload["product_id"])),
+        reason="printify product:publish:succeeded",
+        confirmed=True,
+        actor="provider:printify",
+    )
 
 
 async def run_pulled(db: AsyncSession, worker_id: str, limit: int = 10) -> dict:
@@ -28,8 +48,12 @@ async def run_pulled(db: AsyncSession, worker_id: str, limit: int = 10) -> dict:
                 raise ValueError(f"unknown task: {row.task_name}")
             if row.task_name == "notify.send_email":
                 await run_send_email(**row.payload)
-            else:
+            elif row.task_name == "sync.reconcile_fulfillments":
                 await run_reconcile_fulfillments(db)
+            elif row.task_name == "sync.printify_availability":
+                await run_printify_availability_sweep(db)
+            else:
+                await _run_printify_refresh(db, row.payload)
             await ops_service.complete(db, row.id, ok=True)
             executed += 1
         except Exception as exc:  # noqa: BLE001 — boundary: pull failures dead-letter the row

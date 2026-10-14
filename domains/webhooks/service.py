@@ -21,7 +21,7 @@ from domains.orders import service as orders_service
 from domains.webhooks import repository
 from domains.webhooks.errors import BadSharedSecretError, ClaimNotFoundError, UnknownProviderError
 from domains.webhooks.models import ClaimStatus, ProviderClaim
-from shared.providers import ProviderError, ProviderNotFound
+from shared.providers import ProviderError, ProviderNotFound, ProviderWebhookEvent
 
 _PROVIDERS = ("printful", "printify", "test")
 
@@ -31,6 +31,21 @@ def check_shared_secret(provided: str | None) -> None:
     if not expected:
         return  # unset: gate open, logged at startup by the route layer note
     if not provided or not hmac.compare_digest(provided, expected):
+        raise BadSharedSecretError()
+
+
+def check_printify_signature(raw_body: bytes, signature: str | None) -> None:
+    """Verify `X-Pfy-Signature: sha256={hmac_hex(body, secret)}`.
+
+    Open gate when PRINTIFY_WEBHOOK_SECRET is unset (dev/test); enforce
+    with constant-time compare otherwise. Never log the secret.
+    """
+    from domains.fulfillment.adapters.printify import PrintifyAdapter
+
+    secret = os.getenv("PRINTIFY_WEBHOOK_SECRET", "")
+    if not secret:
+        return
+    if not PrintifyAdapter.verify_signature(raw_body, signature, secret):
         raise BadSharedSecretError()
 
 
@@ -77,11 +92,11 @@ def _fallback_id(body: dict) -> str:
     return f"unknown:{digest}"
 
 
-async def _dispatch(db: AsyncSession, provider: str, event: object, actor: str) -> None:
-    from shared.providers import ProviderWebhookEvent
-
-    assert isinstance(event, ProviderWebhookEvent)
+async def _dispatch(db: AsyncSession, provider: str, event: ProviderWebhookEvent, actor: str) -> None:
     etype = event.event_type
+    if etype.startswith("product:"):
+        await _dispatch_product_event(db, provider, event, actor)
+        return
     if event.provider_order_id is None:
         return
     if "refund" in etype:
@@ -102,8 +117,37 @@ async def _dispatch(db: AsyncSession, provider: str, event: object, actor: str) 
         event.provider_order_id,
         event.status_raw or "",
         tracking_number=event.tracking_number,
+        tracking_url=event.tracking_url,
+        carrier=event.carrier,
         raw=event.raw,
         actor=actor,
+    )
+
+
+async def _dispatch_product_event(
+    db: AsyncSession, provider: str, event: ProviderWebhookEvent, actor: str
+) -> None:
+    """Printify product events: `publish:succeeded` enqueues a content
+    refresh (cheap when unchanged — hash short-circuits); other topics
+    record-only (ingest already stored the event row)."""
+    from domains.catalog import printify_sync
+    from domains.ops import service as ops_service
+
+    _ = actor
+    if provider != "printify" or event.event_type != "product:publish:succeeded":
+        return
+    raw = event.raw if isinstance(event.raw, dict) else {}
+    pid = raw.get("_printify_product_id")
+    if not pid:
+        return
+    product = await printify_sync.find_local_product(db, str(pid))
+    if product is None:
+        return  # not imported — nothing to refresh
+    await ops_service.enqueue(
+        db,
+        "sync.printify_refresh",
+        {"product_id": str(product.id)},
+        dedupe_key=f"printify-refresh:{pid}",
     )
 
 

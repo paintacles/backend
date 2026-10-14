@@ -1,11 +1,12 @@
 # Webhooks — `/api/v1/webhooks`
 
-Inbound provider posts. Neither provider signs with a documented HMAC, so
-authenticity comes from fetch-and-confirm (re-read the order from the
-provider API; mismatches quarantine) plus an optional operator shared
-secret (`WEBHOOK_SHARED_SECRET` → `X-Webhook-Secret` header). All endpoints
-return 202 with `{applied, note}` — providers retry webhooks, so nothing
-500-loops.
+Inbound provider posts. Printful relies on fetch-and-confirm (re-read the
+order from the provider API; mismatches quarantine) plus an optional
+operator shared secret (`WEBHOOK_SHARED_SECRET` → `X-Webhook-Secret`
+header). Printify additionally verifies `X-Pfy-Signature`
+(HMAC-SHA256 of the raw body) against `PRINTIFY_WEBHOOK_SECRET` when set.
+All endpoints return 202 with `{applied, note}` — providers retry webhooks,
+so nothing 500-loops.
 
 | Method | Path | Auth | Body | Success |
 |---|---|---|---|---|
@@ -18,3 +19,8 @@ return 202 with `{applied, note}` — providers retry webhooks, so nothing
 
 Claims (`defect`/`lost`) open automatically on matching refunds and carry
 evidence refs for the provider ticket.
+
+Printify product events (`product:publish:*`) carry no order: `succeeded`
+enqueues a `sync.printify_refresh` outbox row for the linked local product
+(executed by the route pull / worker relay; no-op when the hash matches),
+all other product topics record-only.

@@ -23,6 +23,11 @@ async def pull_tasks(
     """External cron hits this in serverless mode. Secret-guarded; claims
     due outbox rows and executes them inline."""
     _ = request
+    _require_pull_secret(x_task_secret)
+    return await run_pulled(db, worker_id="route-pull", limit=10)
+
+
+def _require_pull_secret(provided: str | None) -> None:
     expected = os.getenv("TASK_PULL_SECRET", "")
     if not expected:
         raise AppError(
@@ -32,6 +37,37 @@ async def pull_tasks(
         )
     import hmac
 
-    if not x_task_secret or not hmac.compare_digest(x_task_secret, expected):
+    if not provided or not hmac.compare_digest(provided, expected):
         raise AppError(status.HTTP_401_UNAUTHORIZED, "bad_task_secret", "Bad task secret")
-    return await run_pulled(db, worker_id="route-pull", limit=10)
+
+
+@router.post("/sync/reconcile-fulfillments", response_model=dict)
+@limit("default")
+async def pull_reconcile(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    x_task_secret: str | None = Header(None, alias="X-Task-Secret"),
+) -> dict:
+    """Serverless mirror of the hourly worker cron. Hit on an hourly
+    external cron; executes the shared sweep inline."""
+    _ = request
+    _require_pull_secret(x_task_secret)
+    from workers.tasks.sync import run_reconcile_fulfillments
+
+    return await run_reconcile_fulfillments(db)
+
+
+@router.post("/sync/printify-availability", response_model=dict)
+@limit("default")
+async def pull_printify_availability(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    x_task_secret: str | None = Header(None, alias="X-Task-Secret"),
+) -> dict:
+    """Serverless mirror of the */15 worker cron. Hit on a 15-min external
+    cron; executes the shared sweep inline."""
+    _ = request
+    _require_pull_secret(x_task_secret)
+    from workers.tasks.sync import run_printify_availability_sweep
+
+    return await run_printify_availability_sweep(db)

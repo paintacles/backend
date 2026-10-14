@@ -45,10 +45,11 @@ async def build_routed(c, ha, admin, tag):
             "title": "WH Tee",
             "variants": [{"sku": f"WH-{tag}", "title": "M", "price_minor": 2500, "position": 0}],
         },
+        headers=admin,
     )
     assert rp.status_code == 201, rp.text[:200]
     pid, vid = rp.json()["id"], rp.json()["variants"][0]["id"]
-    assert (await c.post(f"/api/v1/catalog/products/{pid}/publish")).status_code == 200
+    assert (await c.post(f"/api/v1/catalog/products/{pid}/publish", headers=admin)).status_code == 200
     ra = await c.post(
         "/api/v1/customers/me/addresses",
         json={

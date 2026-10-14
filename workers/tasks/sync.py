@@ -19,6 +19,7 @@ from workers.taskiq_app import broker
 
 TERMINAL = {FulfillmentStatus.DELIVERED, FulfillmentStatus.CANCELLED}
 BATCH_SIZE = 100
+AVAILABILITY_BATCH = 25
 
 
 async def run_reconcile_fulfillments(db: AsyncSession, limit: int = BATCH_SIZE) -> dict:
@@ -76,3 +77,106 @@ async def run_wrapper() -> dict:
 
 
 reconcile_fulfillments = broker.task(task_name="sync.reconcile_fulfillments")(run_wrapper)
+
+
+async def run_printify_availability_sweep(
+    db: AsyncSession, limit: int = AVAILABILITY_BATCH
+) -> dict:
+    """Availability sweep: least-recently-checked Printify products first.
+
+    Bounded (one provider fetch per product, well under rate limits).
+    Per-product failures dead-letter and continue. Flushes only — the
+    caller owns the commit (get_db in routes, the wrapper in worker mode).
+    Same function in worker cron and serverless pull — behavior identical.
+    """
+    from domains.catalog import printify_sync
+    from domains.catalog import repository as catalog_repo
+
+    adapter = None
+    products, _ = await catalog_repo.list_products(db, 200, 0)
+    linked = [
+        p
+        for p in products
+        if ((p.metafields or {}).get("provider", {}) or {}).get("printify_product_id")
+    ]
+    linked.sort(key=lambda p: ((p.metafields or {}).get("sync", {}) or {}).get(
+        "availability_checked_at"
+    ) or "")
+    if not linked:
+        return {"swept": 0, "flags_changed": 0, "levels_written": 0, "failed": 0}
+    adapter = registry.get("printify")  # fail fast → caller dead-letters
+    swept = flags_changed = levels_written = failed = 0
+    for product in linked[:limit]:
+        swept += 1
+        try:
+            pid = product.metafields["provider"]["printify_product_id"]
+            raw = await adapter.get_shop_product(printify_product_id=str(pid))
+            report = await printify_sync.apply_availability_sync(db, product, raw)
+            flags_changed += report["flags_changed"]
+            levels_written += report["levels_written"]
+        except Exception as exc:  # noqa: BLE001 — boundary: per-product dead letter
+            failed += 1
+            await ops_service.record_failure(
+                db,
+                "sync.printify_availability",
+                str(product.id),
+                f"{type(exc).__name__}: {exc}",
+                {"product_id": str(product.id)},
+            )
+    await db.flush()
+    return {
+        "swept": swept,
+        "flags_changed": flags_changed,
+        "levels_written": levels_written,
+        "failed": failed,
+    }
+
+
+async def run_availability_wrapper() -> dict:
+    async with async_session_factory() as session:
+        try:
+            report = await run_printify_availability_sweep(session)
+            await session.commit()
+            return report
+        except Exception as exc:
+            await ops_service.record_failure(
+                session, "sync.printify_availability", "sweep", f"{type(exc).__name__}: {exc}", {}
+            )
+            await session.commit()
+            raise
+
+
+printify_availability = broker.task(task_name="sync.printify_availability")(
+    run_availability_wrapper
+)
+
+
+async def run_refresh_wrapper(product_id: str) -> dict:
+    from uuid import UUID
+
+    from domains.admin import service as admin_service
+
+    async with async_session_factory() as session:
+        try:
+            _, report = await admin_service.printify_refresh(
+                session,
+                UUID(product_id),
+                reason="printify product:publish:succeeded",
+                confirmed=True,
+                actor="provider:printify",
+            )
+            await session.commit()
+            return report
+        except Exception as exc:
+            await ops_service.record_failure(
+                session,
+                "sync.printify_refresh",
+                product_id,
+                f"{type(exc).__name__}: {exc}",
+                {"product_id": product_id},
+            )
+            await session.commit()
+            raise
+
+
+printify_refresh = broker.task(task_name="sync.printify_refresh")(run_refresh_wrapper)

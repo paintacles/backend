@@ -1,0 +1,594 @@
+"""Printify → catalog sync (diff-before-write).
+
+Two sync types, both cheap by construction:
+
+- Content sync (heavy, rare): full product JSON + size guide. Normalizes
+  provider-owned fields, hashes the canonical form, and writes ONLY what
+  changed (variants upserted/retired, images reconciled, metafields merged).
+  Identical payload → zero writes, report only.
+- Availability sync (light, frequent): same product fetch, but diffs ONLY
+  `is_enabled`/`is_available`/price and writes inventory levels + sync
+  flags. Never touches content, images, or local merchandising.
+
+Ownership rule: refresh overwrites `provider/*`, `options`, `size_guide`,
+`sync/*` and (on import only) `price_minor`. It NEVER touches `title`,
+`description`, `status`, `listed`, or `print_files` — those are ours.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import html as _html
+import json
+import re
+from datetime import UTC, datetime
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from domains.catalog import repository as catalog_repo
+from domains.catalog.models import Product, ProductImage, Variant
+
+METAFIELDS_VERSION = 1
+MAX_SYNC_IMAGES = 30
+POD_AVAILABLE_QTY = 999
+
+_SIZE_GUIDE_TABLE_RE = re.compile(
+    r'<table[^>]*id=["\']size-guide["\'].*?</table>', re.IGNORECASE | re.DOTALL
+)
+_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def strip_size_guide_table(description: str) -> str:
+    return _SIZE_GUIDE_TABLE_RE.sub("", description or "")
+
+
+def html_to_text(value: str) -> str:
+    text = _TAG_RE.sub(" ", value or "")
+    return re.sub(r"\s+", " ", _html.unescape(text)).strip()
+
+
+def description_clean(raw_html: str) -> str:
+    return html_to_text(strip_size_guide_table(raw_html))
+
+
+def slug_for(printify_product_id: str, title: str) -> str:
+    base = re.sub(r"[^a-z0-9]+", "-", (title or "product").lower()).strip("-")[:180]
+    return f"{base or 'product'}-{printify_product_id[:6]}"
+
+
+def _canonical(value: object) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
+
+
+def content_hash(value: object) -> str:
+    return hashlib.sha256(_canonical(value).encode()).hexdigest()
+
+
+def normalize_options(raw_options: list[dict]) -> tuple[list[dict], dict[int, tuple[str, str]]]:
+    """Returns (public options, value_id → (option_name, value_title))."""
+    public: list[dict] = []
+    by_value: dict[int, tuple[str, str]] = {}
+    for option in raw_options or []:
+        name = str(option.get("name", ""))
+        values = []
+        for value in option.get("values", []) or []:
+            if not isinstance(value, dict) or value.get("id") is None:
+                continue
+            vid = int(value["id"])
+            title = str(value.get("title", ""))
+            colors = value.get("colors") or []
+            hex_code = str(colors[0]) if colors else None
+            values.append({"id": vid, "title": title, "hex": hex_code})
+            by_value[vid] = (name, title)
+        public.append({"name": name, "type": str(option.get("type", "")), "values": values})
+    return public, by_value
+
+
+def normalize_product(raw: dict, size_guide: dict | None) -> dict:
+    """Pure: Printify product JSON → normalized plan (no DB touched)."""
+    options, by_value = normalize_options(raw.get("options", []) or [])
+    economy_eligible = bool(raw.get("is_economy_shipping_eligible", False))
+    variants = []
+    for v in raw.get("variants", []) or []:
+        if not isinstance(v, dict) or v.get("id") is None:
+            continue
+        resolved = {
+            by_value[oid][0]: by_value[oid][1]
+            for oid in (v.get("options", []) or [])
+            if oid in by_value
+        }
+        variants.append(
+            {
+                "provider_variant_id": str(v["id"]),
+                "sku": str(v.get("sku", "")),
+                "title": str(v.get("title", "")),
+                "price_minor": int(v.get("price", 0) or 0),
+                "cost_minor": int(v.get("cost", 0) or 0),
+                "grams": int(v.get("grams", 0) or 0),
+                "is_enabled": bool(v.get("is_enabled", False)),
+                "is_default": bool(v.get("is_default", False)),
+                "is_available": bool(v.get("is_available", False)),
+                "express_eligible": bool(v.get("is_printify_express_eligible", False)),
+                "economy_eligible": economy_eligible,
+                "options": resolved,
+            }
+        )
+    images = []
+    for img in raw.get("images", []) or []:
+        if not isinstance(img, dict) or not img.get("src"):
+            continue
+        images.append(
+            {
+                "mockup_id": str(img.get("mockup_id", "")),
+                "src": str(img["src"]),
+                "variant_ids": [int(i) for i in (img.get("variant_ids", []) or [])],
+                "position": str(img.get("position", "other")),
+                "is_default": bool(img.get("is_default", False)),
+            }
+        )
+    external = raw.get("external", {}) if isinstance(raw.get("external"), dict) else {}
+    return {
+        "printify_product_id": str(raw.get("id", "")),
+        "title": str(raw.get("title", "")),
+        "description_clean": description_clean(str(raw.get("description", "") or "")),
+        "blueprint_id": raw.get("blueprint_id"),
+        "print_provider_id": raw.get("print_provider_id"),
+        "shop_id": raw.get("shop_id"),
+        "handle": str(external.get("handle", "") or ""),
+        "tags": [str(t) for t in (raw.get("tags", []) or [])],
+        "safety_information": str(raw.get("safety_information", "") or ""),
+        "visible": bool(raw.get("visible", True)),
+        "is_deleted": bool(raw.get("is_deleted", False)),
+        "is_locked": bool(raw.get("is_locked", False)),
+        "express": {
+            "eligible": bool(raw.get("is_printify_express_eligible", False)),
+            "enabled": bool(raw.get("is_printify_express_enabled", False)),
+            "economy_eligible": bool(raw.get("is_economy_shipping_eligible", False)),
+            "economy_enabled": bool(raw.get("is_economy_shipping_enabled", False)),
+        },
+        "options": options,
+        "size_guide": size_guide,
+        "variants": variants,
+        "images": images,
+        "updated_at": str(raw.get("updated_at", "") or ""),
+    }
+
+
+def _hashable_norm(norm: dict) -> dict:
+    return {
+        "title": norm["title"],
+        "description_clean": norm["description_clean"],
+        "options": norm["options"],
+        "size_guide": norm["size_guide"],
+        "variants": norm["variants"],
+        "images": norm["images"],
+    }
+
+
+def _pick_sync_images(images: list[dict]) -> list[dict]:
+    def rank(img: dict) -> tuple[int, int]:
+        pos = {"front": 0, "back": 1}.get(img["position"], 2)
+        return (0 if img["is_default"] else 1, pos)
+
+    return sorted(images, key=rank)[:MAX_SYNC_IMAGES]
+
+
+def _metafields(norm: dict, previous: dict | None, now: str) -> dict:
+    prev = previous if isinstance(previous, dict) else {}
+    prev_sync = prev.get("sync", {}) if isinstance(prev.get("sync"), dict) else {}
+    merged = {
+        "version": METAFIELDS_VERSION,
+        "provider": {
+            "printify_product_id": norm["printify_product_id"],
+            "blueprint_id": norm["blueprint_id"],
+            "print_provider_id": norm["print_provider_id"],
+            "shop_id": norm["shop_id"],
+            "handle": norm["handle"],
+            "is_locked": norm["is_locked"],
+        },
+        "options": norm["options"],
+        "size_guide": norm["size_guide"],
+        "safety_information": norm["safety_information"],
+        "tags": norm["tags"],
+        "express": norm["express"],
+        "images_meta": prev.get("images_meta", {}),
+        "sync": {
+            **{k: v for k, v in prev_sync.items() if k in ("manage_price",)},
+            "last_synced_at": now,
+            "last_content_hash": content_hash(_hashable_norm(norm)),
+            "provider_updated_at": norm["updated_at"],
+        },
+    }
+    # Preserve any local-only keys merchants may keep (e.g. "merch").
+    for key, value in prev.items():
+        if key not in merged:
+            merged[key] = value
+    return merged
+
+
+async def find_local_product(db: AsyncSession, printify_product_id: str) -> Product | None:
+    """Local product linked to a Printify id, or None. Bounded scan —
+    catalogs are small; avoids backend-specific JSON operators."""
+    from domains.catalog import repository as catalog_repo
+
+    products, _ = await catalog_repo.list_products(db, 200, 0)
+    for product in products:
+        provider = (product.metafields or {}).get("provider", {}) or {}
+        if str(provider.get("printify_product_id", "")) == str(printify_product_id):
+            return product
+    return None
+
+
+def present_public(product: Product) -> dict:
+    """Storefront view: no provider ids, cost, sync internals, or safety raw."""
+    meta = product.metafields or {}
+    options = meta.get("options", []) if isinstance(meta.get("options"), list) else []
+    size_guide = meta.get("size_guide")
+    variants = [
+        {
+            "id": str(v.id),
+            "sku": v.sku,
+            "title": v.title,
+            "price_minor": v.price_minor,
+            "options": (v.attributes or {}).get("options", {}),
+            "position": v.position,
+        }
+        for v in product.variants
+        if (v.attributes or {}).get("provider_enabled", True)
+        and (v.attributes or {}).get("listed", True)
+    ]
+    return {
+        "id": str(product.id),
+        "slug": product.slug,
+        "title": product.title,
+        "description": product.description,
+        "status": product.status.value,
+        "options": options,
+        "size_guide": size_guide,
+        "variants": sorted(variants, key=lambda v: v["position"]),
+        "images": [
+            {"url": i.url, "alt": i.alt, "position": i.position} for i in product.images
+        ],
+    }
+
+
+async def _mirror_image(url: str) -> str:
+    """Copy a Printify mockup URL to R2; fall back to source on any failure."""
+    import httpx2
+
+    from shared.storage import r2
+
+    async with httpx2.AsyncClient() as client:
+        response = await client.get(url, timeout=httpx2.Timeout(15.0, connect=5.0))
+        response.raise_for_status()
+        data = response.read()
+    content_type = response.headers.get("content-type", "image/jpeg").split(";")[0].strip()
+    ext = r2.ALLOWED_CONTENT_TYPES.get(content_type, "jpg")
+    r2.validate_upload(data, content_type if content_type in r2.ALLOWED_CONTENT_TYPES else "image/jpeg")
+    key = f"printify/{hashlib.sha256(data).hexdigest()}.{ext}"
+    await r2.aput_bytes(key, data, content_type)
+    return r2.public_url(key)
+
+
+async def import_printify_product(
+    db: AsyncSession,
+    raw: dict,
+    size_guide: dict | None,
+    *,
+    mirror_images: bool = False,
+) -> tuple[Product, dict]:
+    """Create a product from Printify JSON. Raises SlugConflictError/SkuConflictError."""
+    from domains.catalog.errors import SkuConflictError, SlugConflictError
+
+    norm = normalize_product(raw, size_guide)
+    slug = slug_for(norm["printify_product_id"], norm["title"])
+    if await catalog_repo.slug_exists(db, slug):
+        slug = f"{slug}-{norm['printify_product_id'][6:12]}"
+    if await catalog_repo.slug_exists(db, slug):
+        raise SlugConflictError(slug)
+    enabled = [v for v in norm["variants"] if v["is_enabled"]]
+    taken = await catalog_repo.skus_exist(db, [v["sku"] for v in enabled if v["sku"]])
+    if taken:
+        raise SkuConflictError(min(taken))
+    now = datetime.now(UTC).isoformat()
+    ordered = sorted(enabled, key=lambda v: (not v["is_default"], v["provider_variant_id"]))
+    picked = _pick_sync_images(norm["images"])
+    meta = _metafields(norm, None, now)
+    meta["images_meta"] = {
+        "total": len(norm["images"]),
+        "imported": len(picked),
+        "imported_ids": [i["mockup_id"] for i in picked],
+        "mirrored": 0,
+    }
+    meta["sync"].update(
+        {
+            "provider_enabled_count": len(enabled),
+            "provider_available_count": sum(1 for v in enabled if v["is_available"]),
+            "skipped_disabled": len(norm["variants"]) - len(enabled),
+        }
+    )
+    product = Product(
+        slug=slug,
+        title=norm["title"],
+        description=norm["description_clean"],
+        metafields=meta,
+    )
+    db.add(product)
+    await db.flush()
+    for position, v in enumerate(ordered):
+        db.add(
+            Variant(
+                product_id=product.id,
+                sku=v["sku"],
+                title=v["title"],
+                price_minor=v["price_minor"],
+                attributes={
+                    "provider": "printify",
+                    "provider_variant_id": v["provider_variant_id"],
+                    "options": v["options"],
+                    "grams": v["grams"],
+                    "cost_minor": v["cost_minor"],
+                    "provider_price_minor": v["price_minor"],
+                    "express_eligible": v["express_eligible"],
+                    "economy_eligible": v["economy_eligible"],
+                    "is_default": v["is_default"],
+                    "provider_enabled": True,
+                    "provider_available": v["is_available"],
+                    "listed": True,
+                },
+                position=position,
+            )
+        )
+    picked = _pick_sync_images(norm["images"])
+    mirrored = 0
+    for position, img in enumerate(picked):
+        url = img["src"]
+        if mirror_images:
+            try:
+                url = await _mirror_image(img["src"])
+                mirrored += 1
+            except Exception:  # noqa: BLE001 — mirror is best-effort; source URL stays
+                url = img["src"]
+        db.add(ProductImage(product_id=product.id, url=url, alt=img["mockup_id"], position=position))
+    meta = dict(product.metafields or {})
+    images_meta = dict(meta.get("images_meta", {}) or {})
+    images_meta.update(
+        {
+            "total": len(norm["images"]),
+            "imported": len(picked),
+            "imported_ids": [i["mockup_id"] for i in picked],
+            "mirrored": mirrored,
+        }
+    )
+    meta["images_meta"] = images_meta
+    product.metafields = meta
+    await catalog_repo.save(db, product)
+    await db.refresh(product, attribute_names=["variants", "images"])
+    await _ensure_maps(db, product)
+    report = {
+        "unchanged": False,
+        "variants_imported": len(ordered),
+        "skipped_disabled": len(norm["variants"]) - len(enabled),
+        "images_imported": len(picked),
+        "images_mirrored": mirrored,
+    }
+    return product, report
+
+
+async def _ensure_maps(db: AsyncSession, product: Product) -> int:
+    """Create empty ProviderVariantMap rows for mapped variants (artwork
+    flow owns `print_files`; never overwrite existing rows)."""
+    from domains.fulfillment import repository as fulfillment_repo
+
+    created = 0
+    for variant in product.variants:
+        attrs = variant.attributes or {}
+        if attrs.get("provider") != "printify" or not attrs.get("provider_variant_id"):
+            continue
+        existing = await fulfillment_repo.get_map(db, variant.id, "printify")
+        if existing is None:
+            await fulfillment_repo.upsert_map(
+                db, variant.id, "printify", attrs["provider_variant_id"], {"urls": []}
+            )
+            created += 1
+    return created
+
+
+def _variant_by_provider_id(product: Product) -> dict[str, Variant]:
+    out = {}
+    for variant in product.variants:
+        pid = (variant.attributes or {}).get("provider_variant_id")
+        if pid:
+            out[str(pid)] = variant
+    return out
+
+
+async def apply_content_sync(
+    db: AsyncSession,
+    product: Product,
+    raw: dict,
+    size_guide: dict | None,
+    *,
+    mirror_images: bool = False,
+) -> dict:
+    """Content sync: write ONLY changed rows. Returns a report dict."""
+    norm = normalize_product(raw, size_guide)
+    prev_sync = (product.metafields or {}).get("sync", {}) or {}
+    if prev_sync.get("last_content_hash") == content_hash(_hashable_norm(norm)):
+        now = datetime.now(UTC).isoformat()
+        meta = dict(product.metafields or {})
+        meta["sync"] = {**prev_sync, "last_synced_at": now}
+        product.metafields = meta
+        await catalog_repo.save(db, product)
+        return {"unchanged": True, "variants_updated": 0, "variants_added": 0,
+                "variants_retired": 0, "images_reconciled": 0}
+    manage_price = bool(prev_sync.get("manage_price", False))
+    by_pid = _variant_by_provider_id(product)
+    positions = [v.position for v in product.variants]
+    next_position = (max(positions) + 1) if positions else 0
+    updated = added = retired = 0
+    seen: set[str] = set()
+    for v in norm["variants"]:
+        pid = v["provider_variant_id"]
+        if not v["is_enabled"]:
+            existing = by_pid.get(pid)
+            if existing is not None and (existing.attributes or {}).get("provider_enabled", True):
+                attrs = dict(existing.attributes or {})
+                attrs["provider_enabled"] = False
+                existing.attributes = attrs
+                retired += 1
+            continue
+        seen.add(pid)
+        existing = by_pid.get(pid)
+        if existing is None:
+            db.add(
+                Variant(
+                    product_id=product.id,
+                    sku=v["sku"],
+                    title=v["title"],
+                    price_minor=v["price_minor"],
+                    attributes={
+                        "provider": "printify",
+                        "provider_variant_id": pid,
+                        "options": v["options"],
+                        "grams": v["grams"],
+                        "cost_minor": v["cost_minor"],
+                        "provider_price_minor": v["price_minor"],
+                        "express_eligible": v["express_eligible"],
+                        "economy_eligible": v["economy_eligible"],
+                        "is_default": v["is_default"],
+                        "provider_enabled": True,
+                        "provider_available": v["is_available"],
+                        "listed": True,
+                    },
+                    position=next_position,
+                )
+            )
+            next_position += 1
+            added += 1
+            continue
+        attrs = dict(existing.attributes or {})
+        patch = {
+            "provider_available": v["is_available"],
+            "provider_enabled": True,
+            "options": v["options"],
+            "grams": v["grams"],
+            "cost_minor": v["cost_minor"],
+            "provider_price_minor": v["price_minor"],
+            "express_eligible": v["express_eligible"],
+            "economy_eligible": v["economy_eligible"],
+        }
+        if manage_price:
+            patch["price_minor"] = None  # marker: handled below, not stored
+        changed = any(attrs.get(k) != val for k, val in patch.items() if val is not None)
+        title_changed = existing.title != v["title"]
+        price_changed = manage_price and existing.price_minor != v["price_minor"]
+        if changed or title_changed or price_changed:
+            attrs.update({k: val for k, val in patch.items() if val is not None})
+            existing.attributes = attrs
+            if title_changed:
+                existing.title = v["title"]
+            if price_changed:
+                existing.price_minor = v["price_minor"]
+            updated += 1
+    for pid, variant in by_pid.items():
+        if pid not in seen and (variant.attributes or {}).get("provider_enabled", True):
+            attrs = dict(variant.attributes or {})
+            attrs["provider_enabled"] = False
+            variant.attributes = attrs
+            retired += 1
+    images_reconciled = await _reconcile_images(db, product, norm, mirror_images=mirror_images)
+    now = datetime.now(UTC).isoformat()
+    meta = _metafields(norm, product.metafields, now)
+    enabled = [v for v in norm["variants"] if v["is_enabled"]]
+    sync = dict(meta.get("sync", {}) or {})
+    sync.update(
+        {
+            "provider_enabled_count": len(enabled),
+            "provider_available_count": sum(1 for v in enabled if v["is_available"]),
+            "skipped_disabled": len(norm["variants"]) - len(enabled),
+            "manage_price": manage_price,
+        }
+    )
+    meta["sync"] = sync
+    product.metafields = meta
+    await catalog_repo.save(db, product)
+    await db.refresh(product, attribute_names=["variants", "images"])
+    await _ensure_maps(db, product)
+    return {"unchanged": False, "variants_updated": updated, "variants_added": added,
+            "variants_retired": retired, "images_reconciled": images_reconciled}
+
+
+async def _reconcile_images(
+    db: AsyncSession, product: Product, norm: dict, *, mirror_images: bool = False
+) -> int:
+    """Reconcile sync-managed (product-level) image rows. Local rows
+    (variant-linked or not in the imported set) are never touched."""
+    picked = _pick_sync_images(norm["images"])
+    wanted = [img["mockup_id"] for img in picked]
+    prev_ids = set(((product.metafields or {}).get("images_meta", {}) or {}).get("imported_ids", []))
+    managed = [i for i in product.images if i.variant_id is None and (i.alt or "") in prev_ids]
+    by_mock = {i.alt: i for i in managed}
+    touched = 0
+    for position, img in enumerate(picked):
+        row = by_mock.get(img["mockup_id"])
+        if row is None:
+            url = img["src"]
+            if mirror_images:
+                try:
+                    url = await _mirror_image(img["src"])
+                except Exception:  # noqa: BLE001 — best-effort
+                    url = img["src"]
+            db.add(ProductImage(product_id=product.id, url=url, alt=img["mockup_id"],
+                                position=position))
+            touched += 1
+        elif row.position != position:
+            row.position = position
+            touched += 1
+    for row in managed:
+        if (row.alt or "") not in set(wanted):
+            await db.delete(row)
+            touched += 1
+    if touched:
+        await db.flush()
+    return touched
+
+
+async def apply_availability_sync(db: AsyncSession, product: Product, raw: dict) -> dict:
+    """Availability sync: variant flags + inventory levels ONLY. No content,
+    image, price, or merchandising writes. Returns a report dict."""
+    from domains.inventory import service as inventory_service
+    from domains.inventory.schemas import LevelSnapshot
+
+    await inventory_service.ensure_locations(db)
+    norm = normalize_product(raw, None)
+    live = {v["provider_variant_id"]: v for v in norm["variants"]}
+    by_pid = _variant_by_provider_id(product)
+    flags_changed = 0
+    snapshot: list[LevelSnapshot] = []
+    for pid, variant in by_pid.items():
+        v = live.get(pid)
+        enabled = bool(v and v["is_enabled"])
+        available = bool(v and v["is_available"])
+        attrs = dict(variant.attributes or {})
+        if attrs.get("provider_enabled", True) != enabled or attrs.get("provider_available") != available:
+            attrs["provider_enabled"] = enabled
+            attrs["provider_available"] = available
+            variant.attributes = attrs
+            flags_changed += 1
+        if enabled:
+            snapshot.append(LevelSnapshot(sku=variant.sku, quantity=POD_AVAILABLE_QTY if available else 0))
+    if flags_changed:
+        await catalog_repo.save(db, product)
+    levels_written = await inventory_service.sync_levels(db, "printify", snapshot) if snapshot else 0
+    now = datetime.now(UTC).isoformat()
+    meta = dict(product.metafields or {})
+    sync = dict(meta.get("sync", {}) or {})
+    sync.update({"availability_checked_at": now,
+                 "availability_flags_changed": flags_changed,
+                 "availability_levels_written": levels_written})
+    meta["sync"] = sync
+    product.metafields = meta
+    await catalog_repo.save(db, product)
+    return {"flags_changed": flags_changed, "levels_written": levels_written,
+            "levels": len(snapshot)}

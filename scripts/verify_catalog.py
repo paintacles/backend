@@ -1,8 +1,8 @@
 """Dev-only catalog vertical check. Uses a scratch SQLite file — never prod.
 
-Covers: create with variants, slug/sku conflicts, status machine, delete
-guards, images (+mismatch), collections (+idempotent members), pagination.
-Run with venv python.
+Covers: admin-gated writes, role-aware reads, slug/sku conflicts, status
+machine, delete guards, images (+mismatch), collections (+idempotent
+members), pagination. Run with venv python.
 """
 
 import asyncio
@@ -10,6 +10,7 @@ import os
 import sys
 
 os.environ["DATABASE_URL"] = "sqlite+aiosqlite:////tmp/opencode/paint_catalog_check.db"
+os.environ["SECRET_KEY"] = "dev-only-test-secret-padded-to-32b"
 try:
     os.remove("/tmp/opencode/paint_catalog_check.db")
 except FileNotFoundError:
@@ -21,6 +22,7 @@ from sqlalchemy import text
 
 from core.base import Base
 from core.db import engine
+from core.security import Role, issue_token
 from main import app
 
 failures = []
@@ -33,6 +35,7 @@ def check(name: str, cond: bool, extra: object = None) -> None:
 
 
 async def main() -> None:
+    admin = {"Authorization": f"Bearer {issue_token('admin-1', Role.ADMIN)}"}
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 
@@ -50,12 +53,14 @@ async def main() -> None:
             ],
         }
         r = await c.post("/api/v1/catalog/products", json=body)
+        check("create without admin 401", r.status_code == 401, r.status_code)
+        r = await c.post("/api/v1/catalog/products", json=body, headers=admin)
         check("create 201 with variants", r.status_code == 201, r.status_code)
         pid = r.json()["id"]
         assert len(r.json()["variants"]) == 2
         assert r.json()["status"] == "draft"
 
-        r = await c.post("/api/v1/catalog/products", json=body)
+        r = await c.post("/api/v1/catalog/products", json=body, headers=admin)
         check(
             "duplicate slug 409",
             r.status_code == 409 and r.json()["error"]["code"] == "slug_conflict",
@@ -63,7 +68,7 @@ async def main() -> None:
         )
 
         body2 = dict(body, slug="other-poster")
-        r = await c.post("/api/v1/catalog/products", json=body2)
+        r = await c.post("/api/v1/catalog/products", json=body2, headers=admin)
         check(
             "duplicate sku 409",
             r.status_code == 409 and r.json()["error"]["code"] == "variant_conflict",
@@ -71,21 +76,27 @@ async def main() -> None:
         )
 
         r = await c.get("/api/v1/catalog/products/slug/midnight-poster")
-        check("get by slug", r.status_code == 200 and r.json()["id"] == pid)
+        check(
+            "public read hides metafields",
+            r.status_code == 200 and r.json()["id"] == pid and "metafields" not in r.json(),
+            r.status_code,
+        )
+        r = await c.get("/api/v1/catalog/products/slug/midnight-poster", headers=admin)
+        check("admin read sees metafields", "metafields" in r.json(), r.status_code)
 
-        r = await c.post(f"/api/v1/catalog/products/{pid}/publish")
+        r = await c.post(f"/api/v1/catalog/products/{pid}/publish", headers=admin)
         check("publish draft->active", r.status_code == 200 and r.json()["status"] == "active")
 
-        r = await c.post(f"/api/v1/catalog/products/{pid}/publish")
+        r = await c.post(f"/api/v1/catalog/products/{pid}/publish", headers=admin)
         check(
             "re-publish 409",
             r.status_code == 409 and r.json()["error"]["code"] == "illegal_transition",
         )
 
-        r = await c.delete(f"/api/v1/catalog/products/{pid}")
+        r = await c.delete(f"/api/v1/catalog/products/{pid}", headers=admin)
         check("delete active 409", r.status_code == 409)
 
-        r = await c.post(f"/api/v1/catalog/products/{pid}/archive")
+        r = await c.post(f"/api/v1/catalog/products/{pid}/archive", headers=admin)
         check("archive active->archived", r.status_code == 200)
 
         vid = (await c.get("/api/v1/catalog/products/slug/midnight-poster")).json()["variants"][0][
@@ -94,6 +105,7 @@ async def main() -> None:
         r = await c.post(
             f"/api/v1/catalog/products/{pid}/images",
             json={"url": "https://cdn.test/mp-a2.png", "alt": "front", "variant_id": vid},
+            headers=admin,
         )
         check("add image 201", r.status_code == 201, r.status_code)
 
@@ -103,6 +115,7 @@ async def main() -> None:
                 "url": "https://cdn.test/x.png",
                 "variant_id": "00000000-0000-0000-0000-000000000000",
             },
+            headers=admin,
         )
         check(
             "foreign variant image 422",
@@ -110,7 +123,8 @@ async def main() -> None:
         )
 
         r = await c.post(
-            "/api/v1/catalog/collections", json={"slug": "posters", "title": "Posters"}
+            "/api/v1/catalog/collections", json={"slug": "posters", "title": "Posters"},
+            headers=admin,
         )
         check("create collection 201", r.status_code == 201, r.status_code)
 
@@ -126,9 +140,10 @@ async def main() -> None:
         r = await c.post(
             "/api/v1/catalog/products",
             json={"slug": "temp-sticker", "title": "Temp", "variants": []},
+            headers=admin,
         )
         tid = r.json()["id"]
-        r = await c.delete(f"/api/v1/catalog/products/{tid}")
+        r = await c.delete(f"/api/v1/catalog/products/{tid}", headers=admin)
         check("delete draft 204", r.status_code == 204, r.status_code)
 
     async with engine.connect() as conn:

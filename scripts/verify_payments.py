@@ -18,6 +18,7 @@ import httpx2
 
 from core.base import Base
 from core.db import engine
+from core.security import Role, issue_token
 from main import app
 
 failures = []
@@ -29,7 +30,7 @@ def check(name: str, cond: bool, extra: object = None) -> None:
         failures.append(name)
 
 
-async def build_order(c, headers, key, total_items=1):
+async def build_order(c, headers, admin, key, total_items=1):
     rp = await c.post(
         "/api/v1/catalog/products",
         json={
@@ -37,10 +38,13 @@ async def build_order(c, headers, key, total_items=1):
             "title": "Pay Tee",
             "variants": [{"sku": f"PT-{key}", "title": "M", "price_minor": 2500, "position": 0}],
         },
+        headers=admin,
     )
     assert rp.status_code == 201, rp.text[:200]
     pid, vid = rp.json()["id"], rp.json()["variants"][0]["id"]
-    assert (await c.post(f"/api/v1/catalog/products/{pid}/publish")).status_code == 200
+    assert (
+        await c.post(f"/api/v1/catalog/products/{pid}/publish", headers=admin)
+    ).status_code == 200
     ra = await c.post(
         "/api/v1/customers/me/addresses",
         json={
@@ -81,13 +85,14 @@ async def main() -> None:
             json={"email": "payer@example.com", "password": "correct-horse-12"},
         )
         ha = {"Authorization": f"Bearer {ra.json()['token']}"}
+        admin = {"Authorization": f"Bearer {issue_token('admin-1', Role.ADMIN)}"}
         rb = await c.post(
             "/api/v1/customers/register",
             json={"email": "stranger@example.com", "password": "correct-horse-12"},
         )
         hb = {"Authorization": f"Bearer {rb.json()['token']}"}
 
-        order = await build_order(c, ha, "k1")
+        order = await build_order(c, ha, admin, "k1")
         oid = order["id"]
 
         r = await c.post(f"/api/v1/payments/orders/{oid}/pay", headers=ha)

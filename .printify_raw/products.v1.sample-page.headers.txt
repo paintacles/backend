@@ -1,0 +1,17 @@
+HTTP/2 200 
+date: Fri, 15 May 2026 10:08:25 GMT
+content-type: application/json
+cache-control: max-age=900, public
+server: cloudflare
+x-ab-test-token: bf75a86f-50c4-4a19-b26c-e94d74b45a88
+x-content-type-options: nosniff
+x-dns-prefetch-control: off
+x-pfy-correlation-id: c8065ed3-3667-4470-b4d5-21ba08d41651
+x-ratelimit-limit: 600
+x-ratelimit-remaining: 598
+set-cookie: __cf_bm=DaBh4acpqEs1scnQ3qYndBXw_LTcxvLO4iKTb2GFOyc-1778839702.3665986-1.0.1.1-gyPuiaLxsAbCJgPu24CgXlnL7ANXtmud5tGzWou_MUhAiqkEgSyDaGwJxvj_WVjWhoWvdQb8rZg2PoI73eP7xnoFUoWHijrSmZZ.Phm6rYqJknT.2QEnOU6QUoxW0D5N; HttpOnly; SameSite=None; Secure; Path=/; Domain=printify.com; Expires=Fri, 15 May 2026 10:38:25 GMT
+vary: accept-encoding
+cf-cache-status: DYNAMIC
+cf-ray: 9fc1574bcd1894ff-LHR
+alt-svc: h3=":443"; ma=86400
+

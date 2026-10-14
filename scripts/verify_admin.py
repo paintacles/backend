@@ -42,10 +42,11 @@ async def build_paid(c, ha, admin, tag, country="GH", route=True):
             "title": "AD Tee",
             "variants": [{"sku": f"AD-{tag}", "title": "M", "price_minor": 2500, "position": 0}],
         },
+        headers=admin,
     )
     assert rp.status_code == 201, rp.text[:200]
     pid, vid = rp.json()["id"], rp.json()["variants"][0]["id"]
-    assert (await c.post(f"/api/v1/catalog/products/{pid}/publish")).status_code == 200
+    assert (await c.post(f"/api/v1/catalog/products/{pid}/publish", headers=admin)).status_code == 200
     ra = await c.post(
         "/api/v1/customers/me/addresses",
         json={
@@ -127,9 +128,10 @@ async def main() -> None:
                 "title": "C",
                 "variants": [{"sku": "ADC", "title": "M", "price_minor": 1000, "position": 0}],
             },
+            headers=admin,
         )
         pid, vid = rp.json()["id"], rp.json()["variants"][0]["id"]
-        await c.post(f"/api/v1/catalog/products/{pid}/publish")
+        await c.post(f"/api/v1/catalog/products/{pid}/publish", headers=admin)
         ra2 = await c.post(
             "/api/v1/customers/me/addresses",
             json={

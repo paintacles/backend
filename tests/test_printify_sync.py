@@ -1,0 +1,270 @@
+"""Printify sync: normalize/diff/apply against the real raw capture."""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from domains.catalog import printify_sync
+
+RAW = Path(__file__).parent.parent / ".printify_raw" / "product.69cc23178b0a6595e1041a36.v1.raw.json"
+
+
+@pytest.fixture(scope="module")
+def raw():
+    return json.loads(RAW.read_text())
+
+
+def test_hex_colors_present(raw):
+    norm = printify_sync.normalize_product(raw, None)
+    color_opt = next(o for o in norm["options"] if o["type"] == "color")
+    assert color_opt["values"][0]["hex"] == "#ffffff"
+    assert all(v["hex"] for v in color_opt["values"])
+    size_opt = next(o for o in norm["options"] if o["type"] == "size")
+    assert all(v["hex"] is None for v in size_opt["values"])
+
+
+def test_variant_option_resolution(raw):
+    norm = printify_sync.normalize_product(raw, None)
+    first = norm["variants"][0]
+    assert first["options"] == {"Comfort Colors® Colors": "Orchid", "Clothing sizes": "3XL"}
+    assert first["price_minor"] == 3630 and first["cost_minor"] == 2130
+
+
+def test_description_clean_separates_size_guide(raw):
+    assert 'id="size-guide"' in raw["description"]
+    clean = printify_sync.description_clean(raw["description"])
+    assert "size-guide" not in clean and "<" not in clean and len(clean) > 0
+
+
+def test_slug_pattern(raw):
+    norm = printify_sync.normalize_product(raw, None)
+    slug = printify_sync.slug_for(norm["printify_product_id"], norm["title"])
+    import re
+
+    assert re.match(r"^[a-z0-9]+(?:-[a-z0-9]+)*$", slug)
+
+
+def test_provider_ids_kept_out_of_public_view(raw):
+    norm = printify_sync.normalize_product(raw, None)
+    assert norm["blueprint_id"] == 706 and norm["print_provider_id"] == 99
+
+
+async def test_import_then_refresh_unchanged(db, raw):
+    product, report = await printify_sync.import_printify_product(db, raw, None)
+    assert report["variants_imported"] == 100  # only is_enabled
+    assert report["skipped_disabled"] == len(raw["variants"]) - 100
+    assert len(product.images) == min(30, len(raw["images"]))
+    assert product.metafields["version"] == 1
+    assert product.metafields["provider"]["blueprint_id"] == 706
+    assert "size-guide" not in (product.description or "")
+
+    report2 = await printify_sync.apply_content_sync(db, product, raw, None)
+    assert report2["unchanged"] is True
+    assert report2["variants_updated"] == 0 and report2["variants_added"] == 0
+
+
+async def test_refresh_writes_only_changes(db, raw):
+    product, _ = await printify_sync.import_printify_product(db, raw, None)
+    changed = json.loads(json.dumps(raw))
+    enabled_idx = [i for i, v in enumerate(changed["variants"]) if v["is_enabled"]]
+    changed["variants"][enabled_idx[0]]["price"] = 9999  # manage_price off → no price write
+    v1 = changed["variants"][enabled_idx[1]]
+    v1["is_available"] = not v1["is_available"]
+    report = await printify_sync.apply_content_sync(db, product, changed, None)
+    assert report["unchanged"] is False
+    # variant[0]: provider price recorded, retail price untouched (manage_price off).
+    # variant[1]: availability flag. Retail price never follows the provider.
+    assert report["variants_updated"] == 2
+    assert report["variants_added"] == 0
+    from domains.catalog import service as catalog_service
+
+    fresh = await catalog_service.get_by_id(db, product.id)
+    by_pid = {(v.attributes or {})["provider_variant_id"]: v for v in fresh.variants}
+    v0 = by_pid[str(changed["variants"][enabled_idx[0]]["id"])]
+    assert v0.price_minor != 9999 and v0.attributes["provider_price_minor"] == 9999
+
+
+async def test_retire_disabled_variant(db, raw):
+    product, _ = await printify_sync.import_printify_product(db, raw, None)
+    changed = json.loads(json.dumps(raw))
+    target = next(v for v in changed["variants"] if v["is_enabled"])
+    target["is_enabled"] = False
+    report = await printify_sync.apply_content_sync(db, product, changed, None)
+    assert report["variants_retired"] == 1
+
+
+async def test_availability_writes_levels_only(db, raw):
+    from domains.catalog import service as catalog_service
+
+    product, _ = await printify_sync.import_printify_product(db, raw, None)
+    before_title, before_price = product.title, product.variants[0].price_minor
+    report = await printify_sync.apply_availability_sync(db, product, raw)
+    assert report["levels"] == 100
+    assert report["levels_written"] == 100
+    fresh = await catalog_service.get_by_id(db, product.id)
+    assert fresh.title == before_title and fresh.variants[0].price_minor == before_price
+
+
+async def test_public_view_hides_provider(db, raw):
+    from domains.catalog.models import ProductStatus
+
+    product, _ = await printify_sync.import_printify_product(db, raw, None)
+    product.status = ProductStatus.ACTIVE
+    view = printify_sync.present_public(product)
+    blob = json.dumps(view)
+    assert "blueprint" not in blob and "cost_minor" not in blob and "shop_id" not in blob
+    assert "sync" not in blob and "safety" not in blob.lower()
+    assert view["options"][0]["values"][0]["hex"] == "#ffffff"
+    assert len(view["variants"]) == 100
+    assert len(view["images"]) == len(product.images)
+
+
+async def test_storefront_route_filters_and_gates(client, db, raw):
+    product, _ = await printify_sync.import_printify_product(db, raw, None)
+    r = await client.get(f"/api/v1/catalog/products/slug/{product.slug}/storefront")
+    assert r.status_code == 404  # draft → hidden
+    from domains.catalog.models import ProductStatus
+
+    product.status = ProductStatus.ACTIVE
+    db.add(product)
+    r = await client.get(f"/api/v1/catalog/products/slug/{product.slug}/storefront")
+    assert r.status_code == 200
+    blob = r.text
+    assert "blueprint" not in blob and "printify_product_id" not in blob
+
+
+class _FakePrintifyAdapter:
+    def __init__(self, raw):
+        self._raw = raw
+
+    async def get_shop_product(self, *, printify_product_id):
+        assert printify_product_id == self._raw["id"]
+        return self._raw
+
+
+async def test_availability_sweep_updates_flags_and_levels(db, monkeypatch, raw):
+    from domains.fulfillment.adapters import registry
+    from workers.tasks.sync import run_printify_availability_sweep
+
+    product, _ = await printify_sync.import_printify_product(db, raw, None)
+    changed = json.loads(json.dumps(raw))
+    enabled = [v for v in changed["variants"] if v["is_enabled"]]
+    enabled[0]["is_enabled"] = False
+    enabled[1]["is_available"] = not enabled[1]["is_available"]
+    monkeypatch.setattr(registry, "get", lambda name: _FakePrintifyAdapter(changed))
+
+    report = await run_printify_availability_sweep(db)
+    assert report == {"swept": 1, "flags_changed": 2, "levels_written": 99, "failed": 0}
+
+    from domains.catalog import service as catalog_service
+    from domains.inventory import service as inventory_service
+
+    fresh = await catalog_service.get_by_id(db, product.id)
+    by_pid = {(v.attributes or {})["provider_variant_id"]: v for v in fresh.variants}
+    assert by_pid[str(enabled[0]["id"])].attributes["provider_enabled"] is False
+    total, _ = await inventory_service.availability(db, by_pid[str(enabled[1]["id"])].sku)
+    assert total == (0 if not enabled[1]["is_available"] else 999)
+
+
+async def test_availability_sweep_empty_is_credential_free(db):
+    from workers.tasks.sync import run_printify_availability_sweep
+
+    assert await run_printify_availability_sweep(db) == {
+        "swept": 0, "flags_changed": 0, "levels_written": 0, "failed": 0,
+    }
+
+
+async def test_pull_sweep_routes(client, db, monkeypatch, raw):
+    import os
+
+    monkeypatch.setenv("TASK_PULL_SECRET", "s3cr3t")
+    bad = {"X-Task-Secret": "nope"}
+    good = {"X-Task-Secret": "s3cr3t"}
+    assert (await client.post("/internal/tasks/pull", headers=bad)).status_code == 401
+    r = await client.post("/internal/sync/reconcile-fulfillments", headers=bad)
+    assert r.status_code == 401
+    r = await client.post("/internal/sync/printify-availability", headers=bad)
+    assert r.status_code == 401
+
+    r = await client.post("/internal/sync/reconcile-fulfillments", headers=good)
+    assert r.status_code == 200 and r.json()["swept"] == 0
+    r = await client.post("/internal/sync/printify-availability", headers=good)
+    assert r.status_code == 200 and r.json()["swept"] == 0
+
+    product, _ = await printify_sync.import_printify_product(db, raw, None)
+    from domains.fulfillment.adapters import registry
+
+    monkeypatch.setattr(registry, "get", lambda name: _FakePrintifyAdapter(raw))
+    r = await client.post("/internal/sync/printify-availability", headers=good)
+    assert r.status_code == 200 and r.json()["swept"] == 1
+    assert r.json()["failed"] == 0
+    _ = os, product
+
+
+def _publish_body(topic, pid="69cc23178b0a6595e1041a36"):
+    return {
+        "id": f"evt-{topic}",
+        "type": topic,
+        "created_at": "2022-05-17 15:00:00+00:00",
+        "resource": {"id": pid, "type": "product", "data": {"shop_id": 26681050}},
+    }
+
+
+async def test_publish_succeeded_enqueues_refresh(db, monkeypatch, raw):
+    from sqlalchemy import func, select
+
+    from domains.fulfillment.adapters import registry
+    from domains.fulfillment.adapters.printify import PrintifyAdapter
+    from domains.ops.models import TaskOutbox
+    from domains.webhooks import service as webhooks_service
+
+    product, _ = await printify_sync.import_printify_product(db, raw, None)
+    monkeypatch.setattr(registry, "get", lambda name: PrintifyAdapter("dummy", "1"))
+
+    applied, note = await webhooks_service.ingest(
+        db, "printify", _publish_body("product:publish:succeeded"), actor="test"
+    )
+    assert (applied, note) == (True, "applied")
+    rows = (await db.execute(select(TaskOutbox))).scalars().all()
+    assert len(rows) == 1 and rows[0].task_name == "sync.printify_refresh"
+    assert rows[0].payload == {"product_id": str(product.id)}
+
+    applied, _ = await webhooks_service.ingest(
+        db, "printify", _publish_body("product:publish:started"), actor="test"
+    )
+    assert applied is True
+    n = await db.scalar(select(func.count()).select_from(TaskOutbox))
+    assert n == 1  # started records only, enqueues nothing
+
+
+async def test_runner_executes_queued_refresh(db, monkeypatch, raw):
+    from domains.fulfillment.adapters import registry
+    from workers.runner import _run_printify_refresh
+
+    product, _ = await printify_sync.import_printify_product(db, raw, None)
+    changed = json.loads(json.dumps(raw))
+    changed["variants"][0]["title"] = "New Title Here"
+    monkeypatch.setattr(registry, "get", lambda name: _FakePrintifyAdapter(changed))
+    await _run_printify_refresh(db, {"product_id": str(product.id)})
+
+    from domains.catalog import service as catalog_service
+
+    fresh = await catalog_service.get_by_id(db, product.id)
+    titles = {(v.attributes or {})["provider_variant_id"]: v.title for v in fresh.variants}
+    assert "New Title Here" in titles.values()
+
+
+async def test_price_drift_review_queue(db, raw):
+    from domains.admin import service as admin_service
+    from domains.catalog import repository as catalog_repo
+
+    product, _ = await printify_sync.import_printify_product(db, raw, None)
+    variant = product.variants[0]
+    variant.price_minor += 100
+    await catalog_repo.save(db, product)
+
+    items = await admin_service.review_queue(db)
+    drift = [i for i in items if i.kind == "price_drift"]
+    assert len(drift) == 1 and drift[0].product_id == product.id
+    assert "variant(s) priced off provider" in drift[0].detail

@@ -28,6 +28,9 @@ async def request(
         raise ProviderAuthError(f"{response.status_code}: {response.text[:300]}")
     if response.status_code == 404:
         raise ProviderNotFound(f"not found: {method} {url}")
+    if response.status_code == 400 and "Order ID is not valid" in response.text:
+        # Printify returns 400 (not 404) for malformed order ids.
+        raise ProviderNotFound(f"not found: {method} {url}")
     if response.status_code >= 400:
         from shared.providers import ProviderError
 

@@ -21,6 +21,7 @@ import httpx2
 
 from core.base import Base
 from core.db import async_session_factory, engine
+from core.security import Role, issue_token
 from main import app
 
 failures = []
@@ -63,6 +64,7 @@ async def main() -> None:
             json={"email": "rn@example.com", "password": "correct-horse-12"},
         )
         ha = {"Authorization": f"Bearer {ra.json()['token']}"}
+        admin = {"Authorization": f"Bearer {issue_token('admin-1', Role.ADMIN)}"}
         rp = await c.post(
             "/api/v1/catalog/products",
             json={
@@ -70,9 +72,10 @@ async def main() -> None:
                 "title": "RN",
                 "variants": [{"sku": "RN1", "title": "M", "price_minor": 1000, "position": 0}],
             },
+            headers=admin,
         )
         pid, vid = rp.json()["id"], rp.json()["variants"][0]["id"]
-        await c.post(f"/api/v1/catalog/products/{pid}/publish")
+        await c.post(f"/api/v1/catalog/products/{pid}/publish", headers=admin)
         ra2 = await c.post(
             "/api/v1/customers/me/addresses",
             json={

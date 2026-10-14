@@ -1,11 +1,12 @@
 """POD provider port. Core services depend on these types only — never on
 provider SDKs, payload shapes, or status strings.
 
-Sources (pinned 2026-10-13):
+Sources (verified 2026-10-14 against live docs + live API):
 - Printful: https://developers.printful.com/docs/ (envelope {code, result},
   Bearer token, X-PF-Store-Id for account tokens, external_id idempotency)
 - Printify: https://developers.printify.com/ (Bearer + User-Agent header,
-  shop-scoped /v1/shops/{shop_id}/orders.json, 600 req/min global)
+  shop-scoped /v1/shops/{shop_id}/orders.json, 600 req/min v1,
+  60 req/min catalog v2 — headers authoritative)
 
 Unknown provider statuses NEVER map to a fulfillment transition — they
 return None and the raw payload is retained for operators.
@@ -75,6 +76,8 @@ class ProviderWebhookEvent(BaseModel):
     provider_order_id: str | None = None
     status_raw: str | None = None
     tracking_number: str | None = None
+    tracking_url: str | None = None
+    carrier: str | None = None
     raw: dict = Field(default_factory=dict)
 
 

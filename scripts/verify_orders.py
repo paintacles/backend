@@ -18,6 +18,7 @@ import httpx2
 
 from core.base import Base
 from core.db import engine
+from core.security import Role, issue_token
 from main import app
 
 failures = []
@@ -41,6 +42,7 @@ async def main() -> None:
             json={"email": "buyer@example.com", "password": "correct-horse-12"},
         )
         ha = {"Authorization": f"Bearer {ra.json()['token']}"}
+        admin = {"Authorization": f"Bearer {issue_token('admin-1', Role.ADMIN)}"}
         rb = await c.post(
             "/api/v1/customers/register",
             json={"email": "other@example.com", "password": "correct-horse-12"},
@@ -57,11 +59,12 @@ async def main() -> None:
                     {"sku": "OT-L", "title": "L", "price_minor": 2700, "position": 1},
                 ],
             },
+            headers=admin,
         )
         assert rp.status_code == 201, rp.text[:300]
         variants = {v["title"]: v["id"] for v in rp.json()["variants"]}
         pid = rp.json()["id"]
-        assert (await c.post(f"/api/v1/catalog/products/{pid}/publish")).status_code == 200
+        assert (await c.post(f"/api/v1/catalog/products/{pid}/publish", headers=admin)).status_code == 200
 
         ra_ = await c.post(
             "/api/v1/customers/me/addresses",
@@ -134,6 +137,7 @@ async def main() -> None:
                 "title": "Old Cap",
                 "variants": [{"sku": "OC-1", "title": "OS", "price_minor": 999}],
             },
+            headers=admin,
         )
         v2 = rp2.json()["variants"][0]["id"]
         rc2 = await c.post("/api/v1/orders/carts", headers=ha)

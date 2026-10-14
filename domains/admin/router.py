@@ -18,7 +18,11 @@ from domains.admin.schemas import (
     CancelAfterRouteRequest,
     ForceFulfillRequest,
     OverrideTotalRequest,
+    PrintifyImportRequest,
+    ReasonedRequest,
     ReviewQueueResponse,
+    SyncReport,
+    SyncRequest,
 )
 from domains.fulfillment.errors import (
     CancelNotAllowedError,
@@ -116,3 +120,96 @@ async def cancel_after_route(
         raise AppError(status.HTTP_409_CONFLICT, "provider_cancel_failed", str(exc)) from exc
     except UnconfirmedError as exc:
         raise AppError(status.HTTP_422_UNPROCESSABLE_CONTENT, "unconfirmed", str(exc)) from exc
+
+
+def _sync_report(product_id: UUID, slug: str, report: dict) -> SyncReport:
+    return SyncReport(product_id=str(product_id), slug=slug, report=report)
+
+
+@router.post("/sync/printify/import", response_model=SyncReport)
+@limit("default")
+async def printify_import(
+    request: Request,
+    body: PrintifyImportRequest,
+    payload: TokenPayload = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> SyncReport:
+    """Import a Printify shop product (content + availability, one pass)."""
+    _ = request
+    from domains.catalog.errors import ProductNotFoundError, SkuConflictError, SlugConflictError
+
+    try:
+        product, report = await service.printify_import(
+            db,
+            body.printify_product_id,
+            body.reason,
+            body.confirmed,
+            actor=f"admin:{payload.sub}",
+            mirror_images=body.mirror_images,
+        )
+    except (SlugConflictError, SkuConflictError) as exc:
+        raise AppError(status.HTTP_409_CONFLICT, "sync_conflict", str(exc)) from exc
+    except ProductNotFoundError as exc:
+        raise AppError(status.HTTP_404_NOT_FOUND, "printify_product_not_found", str(exc)) from exc
+    except UnconfirmedError as exc:
+        raise AppError(status.HTTP_422_UNPROCESSABLE_CONTENT, "unconfirmed", str(exc)) from exc
+    except RuntimeError as exc:
+        raise AppError(status.HTTP_503_SERVICE_UNAVAILABLE, "provider_unconfigured", str(exc)) from exc
+    return _sync_report(product.id, product.slug, report)
+
+
+@router.post("/sync/printify/products/{product_id}/refresh", response_model=SyncReport)
+@limit("default")
+async def printify_refresh(
+    request: Request,
+    product_id: UUID,
+    body: SyncRequest,
+    payload: TokenPayload = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> SyncReport:
+    """Content sync: changed rows only, merchandising untouched."""
+    _ = request
+    from domains.catalog.errors import ProductNotFoundError
+
+    try:
+        product, report = await service.printify_refresh(
+            db,
+            product_id,
+            body.reason,
+            body.confirmed,
+            actor=f"admin:{payload.sub}",
+            mirror_images=body.mirror_images,
+        )
+    except ProductNotFoundError as exc:
+        raise AppError(status.HTTP_404_NOT_FOUND, "product_not_found", str(exc)) from exc
+    except ValueError as exc:
+        raise AppError(status.HTTP_422_UNPROCESSABLE_CONTENT, "sync_not_linked", str(exc)) from exc
+    except RuntimeError as exc:
+        raise AppError(status.HTTP_503_SERVICE_UNAVAILABLE, "provider_unconfigured", str(exc)) from exc
+    return _sync_report(product.id, product.slug, report)
+
+
+@router.post("/sync/printify/products/{product_id}/availability", response_model=SyncReport)
+@limit("default")
+async def printify_availability(
+    request: Request,
+    product_id: UUID,
+    body: ReasonedRequest,
+    payload: TokenPayload = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> SyncReport:
+    """Availability sync: flags + inventory levels only, no content writes."""
+    _ = request
+    from domains.catalog.errors import ProductNotFoundError
+
+    try:
+        product, report = await service.printify_availability(
+            db, product_id, body.reason, body.confirmed, actor=f"admin:{payload.sub}"
+        )
+    except ProductNotFoundError as exc:
+        raise AppError(status.HTTP_404_NOT_FOUND, "product_not_found", str(exc)) from exc
+    except ValueError as exc:
+        raise AppError(status.HTTP_422_UNPROCESSABLE_CONTENT, "sync_not_linked", str(exc)) from exc
+    except RuntimeError as exc:
+        raise AppError(status.HTTP_503_SERVICE_UNAVAILABLE, "provider_unconfigured", str(exc)) from exc
+    return _sync_report(product.id, product.slug, report)

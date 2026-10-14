@@ -37,7 +37,7 @@ def check(name: str, cond: bool, extra: object = None) -> None:
         failures.append(name)
 
 
-async def build_paid_order(c, headers, tag):
+async def build_paid_order(c, headers, admin, tag):
     rp = await c.post(
         "/api/v1/catalog/products",
         json={
@@ -45,10 +45,13 @@ async def build_paid_order(c, headers, tag):
             "title": "FF Tee",
             "variants": [{"sku": f"FF-{tag}", "title": "M", "price_minor": 2500, "position": 0}],
         },
+        headers=admin,
     )
     assert rp.status_code == 201, rp.text[:200]
     pid, vid = rp.json()["id"], rp.json()["variants"][0]["id"]
-    assert (await c.post(f"/api/v1/catalog/products/{pid}/publish")).status_code == 200
+    assert (
+        await c.post(f"/api/v1/catalog/products/{pid}/publish", headers=admin)
+    ).status_code == 200
     ra = await c.post(
         "/api/v1/customers/me/addresses",
         json={
@@ -99,7 +102,7 @@ async def main() -> None:
             headers=admin,
         )
 
-        oid, vid = await build_paid_order(c, ha, "a")
+        oid, vid = await build_paid_order(c, ha, admin, "a")
 
         r = await c.post(f"/api/v1/fulfillment/orders/{oid}/route")
         check("route without token 401", r.status_code == 401, r.status_code)
@@ -128,7 +131,7 @@ async def main() -> None:
         r = await c.get(f"/api/v1/fulfillment/orders/{oid}", headers=ha)
         check("owner reads fulfillment", r.status_code == 200)
 
-        oid2, vid2 = await build_paid_order(c, ha, "b")
+        oid2, vid2 = await build_paid_order(c, ha, admin, "b")
         r = await c.post(f"/api/v1/fulfillment/orders/{oid2}/route", headers=admin)
         check(
             "route without variant map 409",
