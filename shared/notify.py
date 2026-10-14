@@ -1,17 +1,14 @@
-"""Notification port + SendPulse adapter (httpx2).
+"""Notification port + Brevo adapter (httpx2).
 
-Vendor shape (https://sendpulse.com/integrations/api):
-auth POST /oauth/access_token {grant_type: client_credentials, client_id,
-client_secret} -> {access_token, token_type: Bearer, expires_in: 3600};
-send POST /smtp/emails {email: {html(base64), text, subject,
-from{name,email}, to[{name,email}]}} -> {result, id}.
-Bearer token is cached until expiry (60s safety margin); a single retry on
-401 forces a refresh. SMS rides the same account later without a new vendor.
+Vendor shape (https://developers.brevo.com/reference/send-transac-email):
+auth via `api-key` header (key from SMTP & API settings page);
+send POST /v3/smtp/email {sender{name,email}, to[{email,name}], subject,
+htmlContent(raw HTML), textContent, tags} -> 201 {messageId}.
+No token dance: the key is static until revoked. 429 = rate limit;
+400 body carries {code, message}.
 """
 
-import base64
 import os
-import time
 
 import httpx2
 
@@ -48,112 +45,62 @@ class TestNotifier(NotificationPort):
         return f"test_{len(self.sent)}"
 
 
-class SendPulseNotifier(NotificationPort):
-    def __init__(
-        self, client_id: str, client_secret: str, sender_email: str, sender_name: str
-    ) -> None:
-        self._client_id = client_id
-        self._client_secret = client_secret
+class BrevoNotifier(NotificationPort):
+    def __init__(self, api_key: str, sender_email: str, sender_name: str) -> None:
+        self._api_key = api_key
         self._sender_email = sender_email
         self._sender_name = sender_name
-        self._client = httpx2.AsyncClient(base_url="https://api.sendpulse.com", timeout=TIMEOUT)
-        self._access_token = ""
-        self._token_expires_at = 0.0
+        self._client = httpx2.AsyncClient(base_url="https://api.brevo.com", timeout=TIMEOUT)
 
     async def aclose(self) -> None:
         await self._client.aclose()
 
-    async def _get_token(self, *, force_refresh: bool = False) -> str:
-        if not force_refresh and self._access_token and time.time() < self._token_expires_at - 60:
-            return self._access_token
+    async def send_email(self, message: EmailMessage) -> str:
         try:
             response = await self._client.post(
-                "/oauth/access_token",
+                "/v3/smtp/email",
+                headers={"api-key": self._api_key, "accept": "application/json"},
                 json={
-                    "grant_type": "client_credentials",
-                    "client_id": self._client_id,
-                    "client_secret": self._client_secret,
+                    "sender": {"name": self._sender_name, "email": self._sender_email},
+                    "to": [{"email": message.to_email, "name": message.to_name}],
+                    "subject": message.subject,
+                    "htmlContent": message.html,
+                    "textContent": message.text,
+                    "tags": ["paintacles"],
                 },
             )
         except httpx2.HTTPError as exc:
-            raise NotifyError(f"sendpulse auth transport error: {exc}") from exc
-        if response.status_code != 200:
-            raise NotifyError(
-                f"sendpulse auth failed: {response.status_code} {response.text[:300]}"
-            )
-        try:
-            body = response.json()
-        except ValueError as exc:
-            raise NotifyError("sendpulse auth returned non-JSON") from exc
-        token = str(body.get("access_token", ""))
-        try:
-            ttl = int(body.get("expires_in", 3600))
-        except TypeError, ValueError:
-            ttl = 3600
-        if not token:
-            raise NotifyError("sendpulse auth returned no token")
-        self._access_token = token
-        self._token_expires_at = time.time() + max(ttl, 60)
-        return token
-
-    async def send_email(self, message: EmailMessage) -> str:
-        payload = {
-            "email": {
-                "html": base64.b64encode(message.html.encode()).decode(),
-                "text": message.text,
-                "subject": message.subject,
-                "from": {"name": self._sender_name, "email": self._sender_email},
-                "to": [{"name": message.to_name, "email": message.to_email}],
-            }
-        }
-        token = await self._get_token()
-        try:
-            response = await self._client.post(
-                "/smtp/emails",
-                headers={"Authorization": f"Bearer {token}"},
-                json=payload,
-            )
-        except httpx2.HTTPError as exc:
-            raise NotifyError(f"sendpulse transport error: {exc}") from exc
+            raise NotifyError(f"brevo transport error: {exc}") from exc
         if response.status_code == 401:
-            # Token may have expired between cache check and send; refresh once.
-            token = await self._get_token(force_refresh=True)
-            try:
-                response = await self._client.post(
-                    "/smtp/emails",
-                    headers={"Authorization": f"Bearer {token}"},
-                    json=payload,
-                )
-            except httpx2.HTTPError as exc:
-                raise NotifyError(f"sendpulse transport error: {exc}") from exc
+            raise NotifyError("brevo auth failed: invalid api key")
+        if response.status_code == 402:
+            raise NotifyError("brevo quota exhausted: not enough email credits")
         if response.status_code == 429:
-            raise NotifyError("sendpulse rate limited")
+            raise NotifyError("brevo rate limited")
         if response.status_code >= 400:
-            raise NotifyError(
-                f"sendpulse send failed: {response.status_code} {response.text[:300]}"
-            )
+            raise NotifyError(f"brevo send failed: {response.status_code} {response.text[:300]}")
         try:
             body = response.json()
         except ValueError as exc:
-            raise NotifyError("sendpulse returned non-JSON") from exc
-        if not body.get("result"):
-            raise NotifyError(f"sendpulse rejected: {str(body)[:300]}")
-        return str(body.get("id", ""))
+            raise NotifyError("brevo returned non-JSON") from exc
+        message_id = str(body.get("messageId", ""))
+        if not message_id:
+            raise NotifyError(f"brevo returned no message id: {str(body)[:300]}")
+        return message_id
 
 
 def notifier_from_env() -> NotificationPort:
-    if os.getenv("NOTIFY_PROVIDER", "test") == "sendpulse":
-        # Official OAuth2 names (Settings → API → Client credentials).
-        # Legacy SENDPULSE_API_ID/SECRET still honored as fallback.
-        client_id = os.getenv("SENDPULSE_CLIENT_ID", "") or os.getenv("SENDPULSE_API_ID", "")
-        secret = os.getenv("SENDPULSE_CLIENT_SECRET", "") or os.getenv("SENDPULSE_API_SECRET", "")
-        sender = os.getenv("SENDPULSE_SENDER_EMAIL", "")
-        if not (client_id and secret and sender):
-            raise NotifyError("SENDPULSE_CLIENT_ID/CLIENT_SECRET/SENDER_EMAIL must all be set")
-        return SendPulseNotifier(
-            client_id,
-            secret,
+    provider = os.getenv("NOTIFY_PROVIDER", "test")
+    if provider == "sendpulse":
+        raise NotifyError("sendpulse was replaced by brevo: set NOTIFY_PROVIDER=brevo")
+    if provider == "brevo":
+        api_key = os.getenv("BREVO_API_KEY", "")
+        sender = os.getenv("BREVO_SENDER_EMAIL", "")
+        if not (api_key and sender):
+            raise NotifyError("BREVO_API_KEY/SENDER_EMAIL must all be set")
+        return BrevoNotifier(
+            api_key,
             sender,
-            os.getenv("SENDPULSE_SENDER_NAME", "Paintacles Team"),
+            os.getenv("BREVO_SENDER_NAME", "Paintacles Team"),
         )
     return TestNotifier()
