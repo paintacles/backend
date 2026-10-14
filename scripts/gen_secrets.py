@@ -5,6 +5,7 @@ never prints existing values, and exits non-zero on pipe breakage.
 Usage:
     .venv/bin/python scripts/gen_secrets.py
 """
+
 import secrets
 
 if __name__ == "__main__":

@@ -262,9 +262,7 @@ def present_public(product: Product) -> dict:
         "options": options,
         "size_guide": size_guide,
         "variants": sorted(variants, key=lambda v: v["position"]),
-        "images": [
-            {"url": i.url, "alt": i.alt, "position": i.position} for i in product.images
-        ],
+        "images": [{"url": i.url, "alt": i.alt, "position": i.position} for i in product.images],
     }
 
 
@@ -280,7 +278,9 @@ async def _mirror_image(url: str) -> str:
         data = response.read()
     content_type = response.headers.get("content-type", "image/jpeg").split(";")[0].strip()
     ext = r2.ALLOWED_CONTENT_TYPES.get(content_type, "jpg")
-    r2.validate_upload(data, content_type if content_type in r2.ALLOWED_CONTENT_TYPES else "image/jpeg")
+    r2.validate_upload(
+        data, content_type if content_type in r2.ALLOWED_CONTENT_TYPES else "image/jpeg"
+    )
     key = f"printify/{hashlib.sha256(data).hexdigest()}.{ext}"
     await r2.aput_bytes(key, data, content_type)
     return r2.public_url(key)
@@ -367,7 +367,9 @@ async def import_printify_product(
                 mirrored_ids.append(img["mockup_id"])
             except Exception:  # noqa: BLE001 — mirror is best-effort; source URL stays
                 url = img["src"]
-        db.add(ProductImage(product_id=product.id, url=url, alt=img["mockup_id"], position=position))
+        db.add(
+            ProductImage(product_id=product.id, url=url, alt=img["mockup_id"], position=position)
+        )
     meta = dict(product.metafields or {}) if isinstance(product.metafields, dict) else {}
     images_meta = dict(meta.get("images_meta", {}) or {})
     images_meta.update(
@@ -440,8 +442,13 @@ async def apply_content_sync(
         meta["sync"] = {**prev_sync, "last_synced_at": now}
         product.metafields = meta
         await catalog_repo.save(db, product)
-        return {"unchanged": True, "variants_updated": 0, "variants_added": 0,
-                "variants_retired": 0, "images_reconciled": 0}
+        return {
+            "unchanged": True,
+            "variants_updated": 0,
+            "variants_added": 0,
+            "variants_retired": 0,
+            "images_reconciled": 0,
+        }
     manage_price = bool(prev_sync.get("manage_price", False))
     by_pid = _variant_by_provider_id(product)
     positions = [v.position for v in product.variants]
@@ -535,8 +542,13 @@ async def apply_content_sync(
     await catalog_repo.save(db, product)
     await db.refresh(product, attribute_names=["variants", "images"])
     await _ensure_maps(db, product)
-    return {"unchanged": False, "variants_updated": updated, "variants_added": added,
-            "variants_retired": retired, "images_reconciled": images_reconciled}
+    return {
+        "unchanged": False,
+        "variants_updated": updated,
+        "variants_added": added,
+        "variants_retired": retired,
+        "images_reconciled": images_reconciled,
+    }
 
 
 async def _reconcile_images(
@@ -567,8 +579,11 @@ async def _reconcile_images(
                     mirrored_ids.add(img["mockup_id"])
                 except Exception:  # noqa: BLE001 — best-effort
                     url = img["src"]
-            db.add(ProductImage(product_id=product.id, url=url, alt=img["mockup_id"],
-                                position=position))
+            db.add(
+                ProductImage(
+                    product_id=product.id, url=url, alt=img["mockup_id"], position=position
+                )
+            )
             touched += 1
             continue
         if mirror_images and img["mockup_id"] not in mirrored_ids:
@@ -616,24 +631,38 @@ async def apply_availability_sync(db: AsyncSession, product: Product, raw: dict)
         enabled = bool(v and v["is_enabled"])
         available = bool(v and v["is_available"])
         attrs = dict(variant.attributes or {})
-        if attrs.get("provider_enabled", True) != enabled or attrs.get("provider_available") != available:
+        if (
+            attrs.get("provider_enabled", True) != enabled
+            or attrs.get("provider_available") != available
+        ):
             attrs["provider_enabled"] = enabled
             attrs["provider_available"] = available
             variant.attributes = attrs
             flags_changed += 1
         if enabled:
-            snapshot.append(LevelSnapshot(sku=variant.sku, quantity=POD_AVAILABLE_QTY if available else 0))
+            snapshot.append(
+                LevelSnapshot(sku=variant.sku, quantity=POD_AVAILABLE_QTY if available else 0)
+            )
     if flags_changed:
         await catalog_repo.save(db, product)
-    levels_written = await inventory_service.sync_levels(db, "printify", snapshot) if snapshot else 0
+    levels_written = (
+        await inventory_service.sync_levels(db, "printify", snapshot) if snapshot else 0
+    )
     now = datetime.now(UTC).isoformat()
     meta = dict(product.metafields or {})
     sync = dict(meta.get("sync", {}) or {})
-    sync.update({"availability_checked_at": now,
-                 "availability_flags_changed": flags_changed,
-                 "availability_levels_written": levels_written})
+    sync.update(
+        {
+            "availability_checked_at": now,
+            "availability_flags_changed": flags_changed,
+            "availability_levels_written": levels_written,
+        }
+    )
     meta["sync"] = sync
     product.metafields = meta
     await catalog_repo.save(db, product)
-    return {"flags_changed": flags_changed, "levels_written": levels_written,
-            "levels": len(snapshot)}
+    return {
+        "flags_changed": flags_changed,
+        "levels_written": levels_written,
+        "levels": len(snapshot),
+    }
