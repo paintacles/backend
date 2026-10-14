@@ -8,7 +8,17 @@ import enum
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, Enum, ForeignKey, Index, Integer, String, UniqueConstraint, func
+from sqlalchemy import (
+    CheckConstraint,
+    DateTime,
+    Enum,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    UniqueConstraint,
+    func,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -95,3 +105,40 @@ class PaymentTransaction(IdMixin, Base):
     )
 
     payment: Mapped[Payment] = relationship(back_populates="transactions")
+
+
+class RefundRequestStatus(str, enum.Enum):
+    REQUESTED = "requested"
+    APPROVED = "approved"
+    REJECTED = "rejected"
+    CANCELLED = "cancelled"
+
+
+class RefundRequest(IdMixin, TimestampMixin, Base):
+    """A customer's (or an admin's) request to return money. Asking moves nothing:
+    only an admin decision creates a refund transaction and calls the provider.
+    Every decision records who, why and when."""
+
+    __tablename__ = "refund_requests"
+    __table_args__ = (CheckConstraint("amount_minor > 0", name="amount_positive"),)
+
+    payment_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("payments.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    amount_minor: Mapped[int] = mapped_column(Integer, nullable=False)
+    reason: Mapped[str] = mapped_column(String(32), nullable=False)
+    note: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    status: Mapped[RefundRequestStatus] = mapped_column(
+        Enum(RefundRequestStatus, name="refund_request_status"),
+        nullable=False,
+        default=RefundRequestStatus.REQUESTED,
+        index=True,
+    )
+    requested_by: Mapped[str] = mapped_column(String(255), nullable=False)
+    decided_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    decision_reason: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # The refund ledger row created when (and only when) the request was approved.
+    payment_transaction_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("payment_transactions.id", ondelete="RESTRICT"), nullable=True, unique=True
+    )

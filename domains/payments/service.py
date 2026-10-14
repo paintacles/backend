@@ -44,9 +44,20 @@ from domains.payments.errors import (
     PaymentProviderUnavailableError,
     PaymentUnderReviewError,
     RefundNotAllowedError,
+    RefundNotConfirmedError,
+    RefundRequestNotFoundError,
+    RefundRequestNotOpenError,
     TooManyAttemptsError,
+    TooManyRefundRequestsError,
 )
-from domains.payments.models import Payment, PaymentStatus, PaymentTransaction, RefundReason
+from domains.payments.models import (
+    Payment,
+    PaymentStatus,
+    PaymentTransaction,
+    RefundReason,
+    RefundRequest,
+    RefundRequestStatus,
+)
 from domains.payments.providers import (
     Authorization,
     CardDetails,
@@ -663,38 +674,230 @@ async def _flag_mismatch(
 # -- refunds -------------------------------------------------------------------------------
 
 
-async def refund(
+MAX_OPEN_REFUND_REQUESTS = 5
+
+
+def _need_confirmation(confirmed: bool) -> None:
+    if confirmed is not True:
+        raise RefundNotConfirmedError()
+
+
+async def request_refund(
     db: AsyncSession,
     customer_id: UUID,
     payment_id: UUID,
     amount_minor: int,
     reason_raw: str,
+    note: str | None,
     actor: str,
-) -> Payment:
+) -> RefundRequest:
+    """A customer ASKS for a refund. No money moves and the provider is not called;
+    an admin decision (approve_refund_request) is the only thing that does."""
     payment = await _owned_payment(db, customer_id, payment_id)
-    if payment.status not in (PaymentStatus.CONFIRMED, PaymentStatus.PARTIALLY_REFUNDED):
-        raise RefundNotAllowedError(payment_id, payment.status.value)
+    return await _create_refund_request(db, payment, amount_minor, reason_raw, note, actor)
 
+
+async def _create_refund_request(
+    db: AsyncSession,
+    payment: Payment,
+    amount_minor: int,
+    reason_raw: str,
+    note: str | None,
+    actor: str,
+    customer_ask: bool = True,
+) -> RefundRequest:
+    """customer_ask=False is the admin's direct refund: undecided customer requests do not
+    reserve money (only approvals do), so they neither limit nor block an admin."""
+    if payment.status not in (PaymentStatus.CONFIRMED, PaymentStatus.PARTIALLY_REFUNDED):
+        raise RefundNotAllowedError(payment.id, payment.status.value)
     reason = RefundReason(reason_raw)
-    # The cap counts refunds already in flight, so two concurrent partial refunds
-    # cannot together exceed what was captured.
     reserved = await repository.refunded_total(db, payment.id, repository.REFUND_COMMITTED)
-    if amount_minor > payment.amount_minor - reserved:
-        raise OverRefundError(payment_id, amount_minor, reserved, payment.amount_minor)
+    open_amount, open_count = (
+        await repository.open_request_totals(db, payment.id) if customer_ask else (0, 0)
+    )
+    if open_count >= MAX_OPEN_REFUND_REQUESTS:
+        raise TooManyRefundRequestsError(payment.id, MAX_OPEN_REFUND_REQUESTS)
+    # Pending requests count against the ask so duplicates and overlaps are refused
+    # up front; the authoritative cap is re-checked at approval.
+    if amount_minor > payment.amount_minor - reserved - open_amount:
+        raise OverRefundError(
+            payment.id, amount_minor, reserved + open_amount, payment.amount_minor
+        )
+    request = RefundRequest(
+        payment_id=payment.id,
+        amount_minor=amount_minor,
+        reason=reason.value,
+        note=(note or None),
+        requested_by=actor,
+    )
+    await repository.save(db, request)
+    await orders_service.record_adjustment(
+        db,
+        payment.order_id,
+        actor,
+        {
+            "refund_requested": str(request.id),
+            "amount_minor": amount_minor,
+            "reason": reason.value,
+        },
+    )
+    return request
+
+
+async def list_my_refund_requests(
+    db: AsyncSession, customer_id: UUID, payment_id: UUID, page: int, page_size: int
+) -> tuple[list[RefundRequest], int]:
+    payment = await repository.get_payment(db, payment_id)
+    if payment is None:
+        raise PaymentNotFoundError(payment_id)
+    order = (await db.execute(select(Order).where(Order.id == payment.order_id))).scalar_one()
+    if order.customer_id != customer_id:
+        raise PaymentNotFoundError(payment_id)
+    return await repository.list_refund_requests(db, payment_id, page_size, (page - 1) * page_size)
+
+
+async def list_refund_requests_admin(
+    db: AsyncSession, status: RefundRequestStatus | None, page: int, page_size: int
+) -> tuple[list[tuple[RefundRequest, UUID, str]], int]:
+    return await repository.list_refund_requests_admin(
+        db, status, page_size, (page - 1) * page_size
+    )
+
+
+async def _open_request_locked(
+    db: AsyncSession, request_id: UUID, customer_id: UUID | None = None
+) -> tuple[Payment, RefundRequest]:
+    """Lock order -> payment -> request and require the request to still be open."""
+    found = await repository.get_refund_request(db, request_id)
+    if found is None:
+        raise RefundRequestNotFoundError(request_id)
+    if customer_id is not None:
+        payment = await _owned_payment(db, customer_id, found.payment_id)
+    else:
+        locked = await _lock_payment(db, found.payment_id)
+        assert locked is not None
+        payment = locked
+    request = await repository.get_refund_request(db, request_id, lock=True)
+    assert request is not None
+    if request.status != RefundRequestStatus.REQUESTED:
+        raise RefundRequestNotOpenError(request.id, request.status.value)
+    return payment, request
+
+
+async def cancel_refund_request(
+    db: AsyncSession, customer_id: UUID, payment_id: UUID, request_id: UUID, actor: str
+) -> RefundRequest:
+    """The requester withdraws an undecided request."""
+    try:
+        payment, request = await _open_request_locked(db, request_id, customer_id)
+    except PaymentNotFoundError:
+        raise RefundRequestNotFoundError(request_id) from None
+    if request.payment_id != payment_id:
+        raise RefundRequestNotFoundError(request_id)  # wrong path: same as missing
+    request.status = RefundRequestStatus.CANCELLED
+    request.decided_by = actor
+    request.decided_at = datetime.now(UTC)
+    await repository.save(db, request)
+    await orders_service.record_adjustment(
+        db, payment.order_id, actor, {"refund_request_cancelled": str(request.id)}
+    )
+    return request
+
+
+async def reject_refund_request(
+    db: AsyncSession, request_id: UUID, reason: str, confirmed: bool, actor: str
+) -> tuple[RefundRequest, Payment]:
+    _need_confirmation(confirmed)
+    payment, request = await _open_request_locked(db, request_id)
+    request.status = RefundRequestStatus.REJECTED
+    request.decided_by = actor
+    request.decision_reason = reason
+    request.decided_at = datetime.now(UTC)
+    await repository.save(db, request)
+    await orders_service.record_adjustment(
+        db,
+        payment.order_id,
+        actor,
+        {"refund_rejected": str(request.id), "decision_reason": reason},
+    )
+    return request, payment
+
+
+async def approve_refund_request(
+    db: AsyncSession, request_id: UUID, reason: str, confirmed: bool, actor: str
+) -> tuple[RefundRequest, Payment]:
+    """The ONLY way a customer-initiated refund reaches the provider."""
+    _need_confirmation(confirmed)
+    payment, request = await _open_request_locked(db, request_id)
+    return await _execute_approved(db, payment, request, reason, actor)
+
+
+async def admin_refund(
+    db: AsyncSession,
+    payment_id: UUID,
+    amount_minor: int,
+    refund_reason: str,
+    note: str | None,
+    reason: str,
+    confirmed: bool,
+    actor: str,
+) -> tuple[RefundRequest, Payment]:
+    """An admin refunds directly: same cap, reason, confirmation and audit as an
+    approved request, recorded as a request approved by its own author."""
+    _need_confirmation(confirmed)
+    payment = await _lock_payment(db, payment_id)
+    if payment is None:
+        raise PaymentNotFoundError(payment_id)
+    request = await _create_refund_request(
+        db, payment, amount_minor, refund_reason, note, actor, customer_ask=False
+    )
+    return await _execute_approved(db, payment, request, reason, actor)
+
+
+async def _execute_approved(
+    db: AsyncSession,
+    payment: Payment,
+    request: RefundRequest,
+    reason: str,
+    actor: str,
+) -> tuple[RefundRequest, Payment]:
+    if payment.status not in (PaymentStatus.CONFIRMED, PaymentStatus.PARTIALLY_REFUNDED):
+        raise RefundNotAllowedError(payment.id, payment.status.value)
+    # Authoritative cap: only refunds already in flight or done count (other open
+    # requests do not reserve money until they are approved).
+    reserved = await repository.refunded_total(db, payment.id, repository.REFUND_COMMITTED)
+    if request.amount_minor > payment.amount_minor - reserved:
+        raise OverRefundError(payment.id, request.amount_minor, reserved, payment.amount_minor)
 
     txn = PaymentTransaction(
         payment_id=payment.id,
         kind="refund",
-        amount_minor=amount_minor,
+        amount_minor=request.amount_minor,
         status="initiated",
-        reason=reason.value,
-        raw={},
+        reason=request.reason,
+        raw={"refund_request": str(request.id)},
     )
     db.add(txn)
     await db.flush()
-    await db.commit()  # durable intent before the provider call
-
-    return await _send_refund(db, payment.id, txn.id, actor)
+    request.status = RefundRequestStatus.APPROVED
+    request.decided_by = actor
+    request.decision_reason = reason
+    request.decided_at = datetime.now(UTC)
+    request.payment_transaction_id = txn.id
+    await repository.save(db, request)
+    await orders_service.record_adjustment(
+        db,
+        payment.order_id,
+        actor,
+        {
+            "refund_approved": str(request.id),
+            "amount_minor": request.amount_minor,
+            "decision_reason": reason,
+        },
+    )
+    await db.commit()  # the approval and the durable refund intent, before the provider call
+    refreshed = await _send_refund(db, payment.id, txn.id, actor)
+    return request, refreshed
 
 
 async def _send_refund(db: AsyncSession, payment_id: UUID, txn_id: UUID, actor: str) -> Payment:
@@ -1014,12 +1217,14 @@ async def assert_paid(db: AsyncSession, order_id: UUID) -> Payment:
 __all__ = [
     "apply_charge_event",
     "apply_refund_event",
+    "approve_refund_request",
     "assert_paid",
     "continue_authorization",
     "get_for_order",
     "initiate",
     "reconcile",
-    "refund",
+    "reject_refund_request",
+    "request_refund",
     "set_provider",
     "transactions",
 ]

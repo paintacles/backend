@@ -123,7 +123,8 @@ async def main() -> None:
         )
 
         r = await c.post(
-            "/api/v1/catalog/collections", json={"slug": "posters", "title": "Posters"},
+            "/api/v1/catalog/collections",
+            json={"slug": "posters", "title": "Posters"},
             headers=admin,
         )
         check("create collection 201", r.status_code == 201, r.status_code)

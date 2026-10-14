@@ -502,3 +502,13 @@ Deviations from the plan, and why:
 Proof: 168 pytest tests on SQLite and on Postgres (`PAINT_TEST_DB_URL`), the 12 `scripts/verify_*.py`
 checks, and `scripts/verify_payments_concurrency.py` (10-way confirm race, double pay, concurrent
 refunds) against Postgres. CI now runs the suite on Postgres and the concurrency script.
+
+### Addendum: refund approval (principle 9)
+
+Plan task 30 let a customer trigger a provider refund with one call. That breaks the
+"refunds need explicit intent, confirmation and an audit trail" constraint, so it was
+replaced: customers create a `RefundRequest` (no money moves); an admin approves or rejects
+with a reason and `confirmed: true`; only approval creates the refund transaction and calls
+the provider. Admins can also refund directly under the same safeguards. Open requests appear
+in the admin review queue. Migration `47acf1d876c2_refund_requests`. Everything after approval
+(reserved cap, asynchronous settlement, credit note, claims, sweep replay) is unchanged.

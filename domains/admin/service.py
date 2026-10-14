@@ -19,6 +19,8 @@ from domains.fulfillment import service as fulfillment_service
 from domains.fulfillment.models import Fulfillment, FulfillmentStatus
 from domains.orders import service as orders_service
 from domains.orders.models import Order, OrderStatus
+from domains.payments import repository as payments_repo
+from domains.payments.models import RefundRequestStatus
 from domains.webhooks import repository as webhooks_repo
 
 STALE_UNPAID_HOURS = 24
@@ -68,6 +70,19 @@ async def review_queue(db: AsyncSession) -> list[ReviewItem]:
                     created_at=order.created_at,
                 )
             )
+
+    pending_refunds, _ = await payments_repo.list_refund_requests_admin(
+        db, RefundRequestStatus.REQUESTED, 100, 0
+    )
+    for req, order_id, _payment_status in pending_refunds:
+        items.append(
+            ReviewItem(
+                kind="refund_requested",
+                order_id=order_id,
+                detail=f"refund of {req.amount_minor} ({req.reason}) awaiting a decision",
+                created_at=req.created_at,
+            )
+        )
 
     claims, _ = await webhooks_repo.list_claims(db, 100, 0)
     for claim in claims:

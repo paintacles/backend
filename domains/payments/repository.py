@@ -8,7 +8,12 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from domains.payments.models import Payment, PaymentTransaction
+from domains.payments.models import (
+    Payment,
+    PaymentTransaction,
+    RefundRequest,
+    RefundRequestStatus,
+)
 
 
 async def save(db: AsyncSession, *instances: object) -> None:
@@ -180,3 +185,60 @@ async def record_transaction(
     db.add(txn)
     await db.flush()
     return txn
+
+
+# -- refund requests ---------------------------------------------------------------
+
+
+async def get_refund_request(
+    db: AsyncSession, request_id: UUID, lock: bool = False
+) -> RefundRequest | None:
+    stmt = select(RefundRequest).where(RefundRequest.id == request_id)
+    if lock:
+        stmt = stmt.with_for_update().execution_options(populate_existing=True)
+    return (await db.execute(stmt)).scalar_one_or_none()
+
+
+async def open_request_totals(db: AsyncSession, payment_id: UUID) -> tuple[int, int]:
+    """(sum of amounts, count) of requests still awaiting a decision."""
+    row = (
+        await db.execute(
+            select(func.coalesce(func.sum(RefundRequest.amount_minor), 0), func.count()).where(
+                RefundRequest.payment_id == payment_id,
+                RefundRequest.status == RefundRequestStatus.REQUESTED,
+            )
+        )
+    ).one()
+    return int(row[0]), int(row[1])
+
+
+async def list_refund_requests(
+    db: AsyncSession, payment_id: UUID, limit: int, offset: int
+) -> tuple[list[RefundRequest], int]:
+    where = (RefundRequest.payment_id == payment_id,)
+    total = await db.scalar(select(func.count()).select_from(RefundRequest).where(*where)) or 0
+    rows = await db.execute(
+        select(RefundRequest)
+        .where(*where)
+        .order_by(RefundRequest.created_at.desc(), RefundRequest.id)
+        .limit(limit)
+        .offset(offset)
+    )
+    return list(rows.scalars()), total
+
+
+async def list_refund_requests_admin(
+    db: AsyncSession, status: RefundRequestStatus | None, limit: int, offset: int
+) -> tuple[list[tuple[RefundRequest, UUID, str]], int]:
+    """(request, order_id, payment status) rows, oldest first so the queue is worked in order."""
+    where = (RefundRequest.status == status,) if status is not None else ()
+    total = await db.scalar(select(func.count()).select_from(RefundRequest).where(*where)) or 0
+    rows = await db.execute(
+        select(RefundRequest, Payment.order_id, Payment.status)
+        .join(Payment, Payment.id == RefundRequest.payment_id)
+        .where(*where)
+        .order_by(RefundRequest.created_at, RefundRequest.id)
+        .limit(limit)
+        .offset(offset)
+    )
+    return [(r, oid, st.value) for r, oid, st in rows.all()], total

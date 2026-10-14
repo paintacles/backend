@@ -31,13 +31,17 @@ from domains.payments.errors import (
     PaymentProviderUnavailableError,
     PaymentUnderReviewError,
     RefundNotAllowedError,
+    RefundRequestNotFoundError,
+    RefundRequestNotOpenError,
     TooManyAttemptsError,
+    TooManyRefundRequestsError,
 )
 from domains.payments.schemas import (
     AuthorizeRequest,
     PaymentResponse,
     PayOrderRequest,
-    RefundRequest,
+    RefundRequestCreate,
+    RefundRequestResponse,
     TransactionResponse,
 )
 
@@ -160,24 +164,30 @@ async def get_payment(
         raise AppError(status.HTTP_404_NOT_FOUND, "payment_not_found", str(exc)) from exc
 
 
-@router.post("/{payment_id}/refund", response_model=PaymentResponse)
+@router.post(
+    "/{payment_id}/refund-requests",
+    response_model=RefundRequestResponse,
+    status_code=status.HTTP_201_CREATED,
+)
 @limit("default")
-async def refund_payment(
+async def request_refund(
     request: Request,
     payment_id: UUID,
-    body: RefundRequest,
+    body: RefundRequestCreate,
     payload: TokenPayload = Depends(require_customer),
     db: AsyncSession = Depends(get_db),
-) -> PaymentResponse:
+) -> RefundRequestResponse:
+    """Ask for a refund. Moves no money: an admin decides."""
     _ = request
     customer_id = UUID(payload.sub)
     try:
-        return await service.refund(
+        return await service.request_refund(
             db,
             customer_id,
             payment_id,
             body.amount_minor,
             body.reason,
+            body.note,
             actor=f"customer:{customer_id}",
         )
     except PaymentNotFoundError as exc:
@@ -186,8 +196,54 @@ async def refund_payment(
         raise AppError(status.HTTP_409_CONFLICT, "refund_not_allowed", str(exc)) from exc
     except OverRefundError as exc:
         raise AppError(status.HTTP_409_CONFLICT, "over_refund", str(exc)) from exc
-    except PaymentProviderUnavailableError as exc:
-        raise _unavailable(exc) from exc
+    except TooManyRefundRequestsError as exc:
+        raise AppError(status.HTTP_409_CONFLICT, "too_many_refund_requests", str(exc)) from exc
+
+
+@router.get(
+    "/{payment_id}/refund-requests", response_model=PaginatedResponse[RefundRequestResponse]
+)
+@limit("default")
+async def list_refund_requests(
+    request: Request,
+    payment_id: UUID,
+    params: PaginationParams = Depends(pagination),
+    payload: TokenPayload = Depends(require_customer),
+    db: AsyncSession = Depends(get_db),
+) -> PaginatedResponse[RefundRequestResponse]:
+    _ = request
+    try:
+        items, total = await service.list_my_refund_requests(
+            db, UUID(payload.sub), payment_id, params.page, params.page_size
+        )
+    except PaymentNotFoundError as exc:
+        raise AppError(status.HTTP_404_NOT_FOUND, "payment_not_found", str(exc)) from exc
+    return PaginatedResponse.build(items, total, params)
+
+
+@router.post(
+    "/{payment_id}/refund-requests/{request_id}/cancel", response_model=RefundRequestResponse
+)
+@limit("default")
+async def cancel_refund_request(
+    request: Request,
+    payment_id: UUID,
+    request_id: UUID,
+    payload: TokenPayload = Depends(require_customer),
+    db: AsyncSession = Depends(get_db),
+) -> RefundRequestResponse:
+    _ = request
+    customer_id = UUID(payload.sub)
+    try:
+        return await service.cancel_refund_request(
+            db, customer_id, payment_id, request_id, actor=f"customer:{customer_id}"
+        )
+    except (PaymentNotFoundError, RefundRequestNotFoundError) as exc:
+        raise AppError(
+            status.HTTP_404_NOT_FOUND, "refund_request_not_found", "Refund request not found"
+        ) from exc
+    except RefundRequestNotOpenError as exc:
+        raise AppError(status.HTTP_409_CONFLICT, "refund_request_not_open", str(exc)) from exc
 
 
 @router.get("/{payment_id}/transactions", response_model=PaginatedResponse[TransactionResponse])

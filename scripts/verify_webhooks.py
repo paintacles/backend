@@ -173,12 +173,17 @@ async def main() -> None:
 
         # Defect refund opens a claim; admin drives it to approved.
         pay = (await c.get(f"/api/v1/payments/orders/{oid}", headers=ha)).json()
-        r = await c.post(
-            f"/api/v1/payments/{pay['id']}/refund",
+        asked = await c.post(
+            f"/api/v1/payments/{pay['id']}/refund-requests",
             json={"amount_minor": total, "reason": "defect"},
             headers=ha,
         )
-        check("defect refund 200", r.status_code == 200, r.status_code)
+        r = await c.post(
+            f"/api/v1/payments/admin/refund-requests/{asked.json()['id']}/approve",
+            json={"reason": "Defect confirmed by photos", "confirmed": True},
+            headers=admin,
+        )
+        check("defect refund approved 200", r.status_code == 200, r.status_code)
         r = await c.get("/api/v1/webhooks/claims", headers=admin)
         claims = r.json()["items"]
         check(

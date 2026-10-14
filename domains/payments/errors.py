@@ -90,3 +90,30 @@ class PaymentUnderReviewError(Exception):
     def __init__(self, payment_id: UUID) -> None:
         super().__init__(f"payment is under review: {payment_id}")
         self.payment_id = payment_id
+
+
+class RefundRequestNotFoundError(Exception):
+    def __init__(self, request_id: UUID) -> None:
+        super().__init__(f"refund request not found: {request_id}")
+        self.request_id = request_id
+
+
+class RefundRequestNotOpenError(Exception):
+    """Already decided or cancelled. Decisions are final; nothing is decided twice."""
+
+    def __init__(self, request_id: UUID, status: str) -> None:
+        super().__init__(f"refund request is {status}, not open: {request_id}")
+        self.request_id = request_id
+        self.status = status
+
+
+class TooManyRefundRequestsError(Exception):
+    def __init__(self, payment_id: UUID, limit: int) -> None:
+        super().__init__(f"too many open refund requests (limit {limit}): {payment_id}")
+        self.payment_id = payment_id
+        self.limit = limit
+
+
+class RefundNotConfirmedError(Exception):
+    def __init__(self) -> None:
+        super().__init__("confirmed must be true: refunds need explicit second intent")

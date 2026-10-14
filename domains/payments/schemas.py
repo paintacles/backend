@@ -53,9 +53,58 @@ class AuthorizeRequest(Authorization):
     """PIN, OTP or AVS address for a payment in requires_action."""
 
 
-class RefundRequest(BaseModel):
+_REASON = r"^(defect|lost|preference|cancel_pre_production)$"
+
+
+class RefundRequestCreate(BaseModel):
+    """Asking for a refund. Nothing moves until an admin approves."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
     amount_minor: int = Field(..., gt=0)
-    reason: str = Field(..., pattern=r"^(defect|lost|preference|cancel_pre_production)$")
+    reason: str = Field(..., pattern=_REASON)
+    note: str | None = Field(None, max_length=500, description="Plain text shown to the reviewer")
+
+
+class RefundRequestResponse(BaseModel):
+    """Customer view: where the request stands, never internal identities."""
+
+    id: UUID
+    payment_id: UUID
+    amount_minor: int
+    reason: str
+    note: str | None
+    status: str
+    decided_at: datetime | None
+    created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class AdminRefundRequestResponse(RefundRequestResponse):
+    order_id: UUID
+    payment_status: str
+    requested_by: str
+    decided_by: str | None
+    decision_reason: str | None
+    payment_transaction_id: UUID | None
+
+
+class RefundDecisionRequest(BaseModel):
+    """Admin decision. Reason AND explicit confirmation are mandatory (principle 9)."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    reason: str = Field(..., min_length=10, max_length=1000)
+    confirmed: bool = Field(..., description="Explicit second intent; must be true")
+
+
+class AdminRefundCreate(RefundDecisionRequest):
+    """An admin refunding directly (no customer request): same safeguards, one step."""
+
+    amount_minor: int = Field(..., gt=0)
+    refund_reason: str = Field(..., pattern=_REASON)
+    note: str | None = Field(None, max_length=500)
 
 
 class TransactionResponse(BaseModel):

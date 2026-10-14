@@ -191,6 +191,7 @@ Goal: faster repeat checkout. Flutterwave tokenization: store the `payment_metho
 
 ## Refunds
 
+- **Never automatic.** A customer only creates a `RefundRequest`; an admin approval (reason + `confirmed: true`) is the only thing that calls `POST /refunds`. Direct admin refunds use the same safeguards. See `docs/billing/spec.md`.
 - `POST /refunds {charge_id, amount, reason}`; amount in decimal major units; idempotency key
   `refund:{transaction_id}`.
 - Flutterwave reasons are `duplicate | fraudulent | requested_by_customer | expired_uncaptured_charge`.
