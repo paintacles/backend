@@ -220,6 +220,11 @@ async def find_local_product(db: AsyncSession, printify_product_id: str) -> Prod
 
 
 def present_public(product: Product) -> dict:
+    """Storefront view: no provider ids, cost, sync internals, or safety raw.
+
+    Requires `variants`/`images` preloaded (all repository getters do this);
+    never call with a bare `select()` row in async context.
+    """
     """Storefront view: no provider ids, cost, sync internals, or safety raw."""
     meta = product.metafields or {}
     options = meta.get("options", []) if isinstance(meta.get("options"), list) else []

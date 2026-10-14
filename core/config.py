@@ -11,5 +11,20 @@ def getenv(name: str, default: str = "") -> str:
 
 
 DATABASE_URL = getenv("DATABASE_URL", "postgresql+asyncpg://localhost/paintacles")
+if DATABASE_URL.startswith("postgresql://"):
+    # Providers (e.g. Neon) hand out the plain scheme; our async engine
+    # needs the asyncpg driver qualifier.
+    DATABASE_URL = "postgresql+asyncpg://" + DATABASE_URL[len("postgresql://"):]
+
+DB_CONNECT_ARGS: dict = {}
+if "sslmode=" in DATABASE_URL or "channel_binding=" in DATABASE_URL:
+    # asyncpg takes `ssl`, not libpq keywords (`sslmode`, `channel_binding`)
+    # — translate them here so provider URLs connect in every environment.
+    from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+    scheme, netloc, path, query, fragment = urlsplit(DATABASE_URL)
+    params = [(k, v) for k, v in parse_qsl(query) if k not in ("sslmode", "channel_binding")]
+    DATABASE_URL = urlunsplit((scheme, netloc, path, urlencode(params), fragment))
+    DB_CONNECT_ARGS = {"ssl": True}
 API_V1_PREFIX = getenv("API_V1_PREFIX", "/api/v1")
 ENV = getenv("ENV", "local")
