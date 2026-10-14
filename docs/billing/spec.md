@@ -54,6 +54,9 @@ provider and the processor fee once known. Refund transactions carry the reason.
 **Provider customer**
 The provider's identifier for one of our customers, stored so repeat checkouts reuse it.
 
+**Refund request**
+A customer's (or admin's) ask to return an amount for a reason. It records who asked, who decided, why and when. Only an approval creates a refund transaction.
+
 **Saved card**
 A provider token for a card the customer chose to keep, plus last four digits and expiry for
 display. It never contains the card number or security code. It belongs to one customer.
@@ -70,6 +73,7 @@ invoice.
 - A payment belongs to exactly one order; an invoice belongs to exactly one order.
 - A credit note belongs to exactly one invoice and exactly one completed refund.
 - A saved card belongs to exactly one customer and can only be used by that customer.
+- A refund request belongs to one payment; an approved one has exactly one refund transaction.
 
 ## Behaviors
 
@@ -84,7 +88,9 @@ refused. After a failed attempt a new attempt may start, up to five per order.
 The payment waits in `requires_action` and reports what is needed. The customer completes it
 and the result arrives through the confirm path.
 
-**Refund reservation.** A refund reserves its amount the moment it is requested, so two
+**Refunds need a human decision.** A customer can only ask. Asking records a request and moves nothing; the provider is contacted only when an admin approves, with a written reason and an explicit confirmation, and the approval is stamped with who, why and when. Decisions are final (a request is approved, rejected or withdrawn once). An admin can also refund directly (for example a duplicate charge), under the same safeguards, recorded as a request approved by its author. Open requests reserve nothing; the cap is checked again at approval.
+
+**Refund reservation.** A refund reserves its amount the moment it is approved, so two
 simultaneous refunds cannot together exceed what was captured. Nothing about the payment,
 order or documents changes until the provider reports the refund finished. A refund that fails
 frees its amount and alerts an operator.
@@ -145,6 +151,16 @@ refund: initiated -> pending -> succeeded | failed
 
 States only move forward. `mismatch` rows are evidence and never become `succeeded`.
 
+### Refund request
+
+```
+requested --(admin approves)--> approved   (creates the refund; provider called)
+requested --(admin rejects)---> rejected
+requested --(customer withdraws)--> cancelled
+```
+
+All three exits are final. Only `approved` ever has a refund transaction.
+
 ### Saved card
 
 `active` -> `deleted`. Deleted is permanent for that token.
@@ -170,7 +186,7 @@ customer tries another card. The invoice is only ever issued once.
 attempt stays recorded. Within minutes the sweep asks the provider; if the charge exists the order
 is paid, if the provider never saw it the attempt is closed and the customer can try again.
 
-**A refund.** A refund is requested with a reason. It is pending until the provider completes it,
+**A refund.** The customer asks, with a reason and an optional note. An admin reviews the request in the review queue and approves or rejects it. After approval the refund is pending until the provider completes it,
 possibly days later. Then the payment and order change, a credit note is issued and the customer is
 emailed. Defects and losses also open a cost-recovery claim with the print provider.
 
@@ -193,6 +209,11 @@ emailed. Defects and losses also open a cost-recovery claim with the print provi
 - Decision: Always re-read the charge from the provider.
 - Why: A forged or stale webhook must not be able to mark an order paid.
 - Tradeoff: One extra provider call per payment.
+
+**Refunds are requested by customers and approved by admins.**
+- Decision: No customer action sends money back; an admin approval with reason and confirmation is the only trigger.
+- Why: Refunds are irreversible money movement (principles 9 and the unsafe-actions constraint): they need explicit intent, confirmation and an auditable trace.
+- Tradeoff: Refunds are not instant for the customer; support must work the queue.
 
 **Refunds are asynchronous end to end.**
 - Decision: Order, payment and credit note change only on provider-confirmed success.

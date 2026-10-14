@@ -315,11 +315,26 @@ async def _paid(client, db, headers, admin_headers, qty=2):
     return order, pay
 
 
+def _admin() -> dict:
+    from core.security import Role, issue_token
+
+    return {"Authorization": f"Bearer {issue_token('pytest-admin', Role.ADMIN)}"}
+
+
 async def _refund(client, headers, pay_id, amount, reason="preference"):
-    return await client.post(
-        f"/api/v1/payments/{pay_id}/refund",
+    """The full human flow: the customer asks, an admin approves. Returns the first
+    failing response (so rule tests still see the 4xx), else the approval response."""
+    asked = await client.post(
+        f"/api/v1/payments/{pay_id}/refund-requests",
         json={"amount_minor": amount, "reason": reason},
         headers=headers,
+    )
+    if asked.status_code != 201:
+        return asked
+    return await client.post(
+        f"/api/v1/payments/admin/refund-requests/{asked.json()['id']}/approve",
+        json={"reason": "Approved after review", "confirmed": True},
+        headers=_admin(),
     )
 
 
@@ -331,7 +346,7 @@ async def test_async_refund_reserves_cap_and_settles_on_event(client, db, admin_
 
     r = await _refund(client, h, pay["id"], first, "defect")
     assert (
-        r.status_code == 200 and r.json()["status"] == "confirmed"
+        r.status_code == 200 and r.json()["payment_status"] == "confirmed"
     )  # pending: nothing settled yet
     t1 = await _txn(db, "refund")
     assert t1.status == "pending" and t1.provider_ref
@@ -431,7 +446,7 @@ async def test_refund_rules_still_hold(client, db, admin_headers, scripted):
     assert (await _refund(client, other, pay["id"], 100)).status_code == 404
     assert (await _refund(client, h, pay["id"], 10**9)).status_code == 409
     bad = await client.post(
-        f"/api/v1/payments/{pay['id']}/refund",
+        f"/api/v1/payments/{pay['id']}/refund-requests",
         json={"amount_minor": 1, "reason": "whim"},
         headers=h,
     )
@@ -447,9 +462,9 @@ async def test_test_provider_refunds_settle_synchronously(client, db, admin_head
     h = await register(client)
     order, pay = await _paid(client, db, h, admin_headers)
     r = await _refund(client, h, pay["id"], 1000)
-    assert r.json()["status"] == "partially_refunded"
+    assert r.json()["payment_status"] == "partially_refunded"
     r = await _refund(client, h, pay["id"], order["total_minor"] - 1000)
-    assert r.json()["status"] == "refunded"
+    assert r.json()["payment_status"] == "refunded"
     assert (await client.get(f"/api/v1/orders/{order['id']}", headers=h)).json()[
         "status"
     ] == "refunded"

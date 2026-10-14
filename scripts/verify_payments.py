@@ -127,33 +127,60 @@ async def main() -> None:
             r.status_code == 201 and r.json()["id"] == pay_id,
         )
 
+        APPROVE = {"reason": "Reviewed and agreed by finance", "confirmed": True}
+
+        async def refund(amount: int, reason: str, as_admin: bool = True):
+            """Customer asks; admin approves (nothing moves before the approval)."""
+            asked = await c.post(
+                f"/api/v1/payments/{pay_id}/refund-requests",
+                json={"amount_minor": amount, "reason": reason},
+                headers=ha,
+            )
+            if asked.status_code != 201 or not as_admin:
+                return asked
+            return await c.post(
+                f"/api/v1/payments/admin/refund-requests/{asked.json()['id']}/approve",
+                json=APPROVE,
+                headers=admin,
+            )
+
         r = await c.post(
-            f"/api/v1/payments/{pay_id}/refund",
+            f"/api/v1/payments/{pay_id}/refund-requests",
             json={"amount_minor": 1000, "reason": "preference"},
             headers=ha,
         )
         check(
-            "partial refund",
-            r.status_code == 200 and r.json()["status"] == "partially_refunded",
+            "refund request 201 requested",
+            r.status_code == 201 and r.json()["status"] == "requested",
+        )
+        r2 = await c.get(f"/api/v1/payments/orders/{oid}", headers=ha)
+        check("asking moved no money", r2.json()["status"] == "confirmed")
+        r = await c.post(
+            f"/api/v1/payments/admin/refund-requests/{r.json()['id']}/approve",
+            json=APPROVE,
+            headers=ha,
+        )
+        check("customer cannot approve (403)", r.status_code == 403, r.status_code)
+
+        r = await c.get("/api/v1/payments/admin/refund-requests", headers=admin)
+        req_id = r.json()["items"][0]["id"]
+        r = await c.post(
+            f"/api/v1/payments/admin/refund-requests/{req_id}/approve", json=APPROVE, headers=admin
+        )
+        check(
+            "partial refund (admin approved)",
+            r.status_code == 200 and r.json()["payment_status"] == "partially_refunded",
             r.text[:200],
         )
 
-        r = await c.post(
-            f"/api/v1/payments/{pay_id}/refund",
-            json={"amount_minor": 999999, "reason": "defect"},
-            headers=ha,
-        )
+        r = await refund(999999, "defect")
         check("over-refund 409", r.status_code == 409, r.status_code)
 
         remaining = order["total_minor"] - 1000
-        r = await c.post(
-            f"/api/v1/payments/{pay_id}/refund",
-            json={"amount_minor": remaining, "reason": "defect"},
-            headers=ha,
-        )
+        r = await refund(remaining, "defect")
         check(
             "full remainder refunds order",
-            r.status_code == 200 and r.json()["status"] == "refunded",
+            r.status_code == 200 and r.json()["payment_status"] == "refunded",
         )
         r = await c.get(f"/api/v1/orders/{oid}", headers=ha)
         check("order refunded", r.json()["status"] == "refunded")

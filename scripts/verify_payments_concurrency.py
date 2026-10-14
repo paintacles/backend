@@ -145,7 +145,7 @@ async def main() -> None:
             await count(Invoice, Invoice.order_id == uuid.UUID(order2["id"])) == 1,
         )
 
-        # 3) concurrent over-refund -> reserved total never exceeds the capture
+        # 3) approvals racing: same request twice, and request vs direct admin refund
         provider3 = ScriptedProvider()
         registry.set_provider(provider3)
         h3 = await register(c)
@@ -154,15 +154,55 @@ async def main() -> None:
             await c.post(f"/api/v1/payments/orders/{order3['id']}/pay", json=pay_body(), headers=h3)
         ).json()
         part = order3["total_minor"] * 7 // 10
-        body = {"amount_minor": part, "reason": "preference"}
+        decision = {"reason": "Reviewed and agreed by finance", "confirmed": True}
+        asked = (
+            await c.post(
+                f"/api/v1/payments/{pay3['id']}/refund-requests",
+                json={"amount_minor": part, "reason": "preference"},
+                headers=h3,
+            )
+        ).json()
+        approve = f"/api/v1/payments/admin/refund-requests/{asked['id']}/approve"
         ra, rb = await asyncio.gather(
-            c.post(f"/api/v1/payments/{pay3['id']}/refund", json=body, headers=h3),
-            c.post(f"/api/v1/payments/{pay3['id']}/refund", json=body, headers=h3),
+            c.post(approve, json=decision, headers=admin),
+            c.post(approve, json=decision, headers=admin),
         )
         check(
-            "concurrent 70%+70% refunds: one accepted, one over_refund",
+            "same request approved twice: one wins, one 409",
             sorted([ra.status_code, rb.status_code]) == [200, 409],
             [ra.status_code, rb.status_code],
+        )
+        check(
+            "provider refunded exactly once",
+            len(provider3.refund_calls) == 1,
+            len(provider3.refund_calls),
+        )
+
+        order4 = await make_order(c, h3, admin, qty=2)
+        pay4 = (
+            await c.post(f"/api/v1/payments/orders/{order4['id']}/pay", json=pay_body(), headers=h3)
+        ).json()
+        part4 = order4["total_minor"] * 7 // 10
+        asked4 = (
+            await c.post(
+                f"/api/v1/payments/{pay4['id']}/refund-requests",
+                json={"amount_minor": part4, "reason": "preference"},
+                headers=h3,
+            )
+        ).json()
+        direct = {"amount_minor": part4, "refund_reason": "lost", **decision}
+        rc, rd = await asyncio.gather(
+            c.post(
+                f"/api/v1/payments/admin/refund-requests/{asked4['id']}/approve",
+                json=decision,
+                headers=admin,
+            ),
+            c.post(f"/api/v1/payments/admin/{pay4['id']}/refunds", json=direct, headers=admin),
+        )
+        check(
+            "request vs direct 70% refunds: one accepted, one over_refund",
+            sorted([rc.status_code, rd.status_code]) in ([200, 409], [201, 409]),
+            [rc.status_code, rd.status_code],
         )
         reserved = 0
         async with async_session_factory() as s:
@@ -170,7 +210,7 @@ async def main() -> None:
                 (
                     await s.execute(
                         select(PaymentTransaction).where(
-                            PaymentTransaction.payment_id == uuid.UUID(pay3["id"]),
+                            PaymentTransaction.payment_id == uuid.UUID(pay4["id"]),
                             PaymentTransaction.kind == "refund",
                         )
                     )
@@ -181,7 +221,7 @@ async def main() -> None:
             reserved = sum(
                 t.amount_minor for t in rows if t.status in ("initiated", "pending", "succeeded")
             )
-        check("reserved refunds <= captured", reserved <= order3["total_minor"], reserved)
+        check("reserved refunds <= captured", reserved <= order4["total_minor"], reserved)
 
     registry.set_provider(None)
     await engine.dispose()

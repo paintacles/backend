@@ -160,22 +160,67 @@ Reads the payment for an order; use it to poll after a redirect or an unknown ou
 
 **Response**: a payment object. **Errors**: `404 payment_not_found` (no payment yet, or not yours).
 
-### POST /{payment_id}/refund
+### POST /{payment_id}/refund-requests
 
-Requests a refund; card refunds are asynchronous, so the payment does not change until the provider confirms.
+Asks for a refund. This moves no money and never contacts the payment provider: an admin reviews the request and decides.
 
 **Request**
 
+Body: `application/json`. Unknown fields are rejected.
+
 | Field | Type | Required | Constraints | Notes |
 |-------|------|----------|-------------|-------|
-| `amount_minor` | integer | Yes | `> 0` | Minor units |
-| `reason` | enum string | Yes | `defect`, `lost`, `preference`, `cancel_pre_production` | `defect`/`lost` also open a provider cost-recovery claim |
+| `amount_minor` | integer | Yes | `> 0` | Minor units. Must fit what is still refundable, counting refunds in flight and your other open requests |
+| `reason` | enum string | Yes | `defect`, `lost`, `preference`, `cancel_pre_production` | `defect`/`lost` also open a provider cost-recovery claim when approved |
+| `note` | string | No | max 500 chars | Plain text for the reviewer (what is wrong). Never rendered as HTML |
 
-**Response**: the payment object. After a successful request the payment is usually still `confirmed`; the refund is `pending` in `GET /{payment_id}/transactions`. When the provider completes it (card refunds take 3 to 15 days) the payment becomes `partially_refunded` or `refunded`, the order becomes `refunded` once fully refunded, and a credit note is issued.
+**Response** `201`
 
-The cap counts refunds still in flight: while a refund is pending, its amount cannot be requested again.
+```json
+{"id": "uuid", "payment_id": "uuid", "amount_minor": 1000, "reason": "defect",
+ "note": "Print is blurry", "status": "requested", "decided_at": null,
+ "created_at": "2026-10-14T10:30:00Z"}
+```
 
-**Status Codes**: `200`, `401`, `403`, `404 payment_not_found`, `409` (`refund_not_allowed` payment not refundable; `over_refund` amount exceeds what remains), `422` (invalid body), `503 payment_provider_unavailable` (the refund request is durable and is retried automatically; do not resubmit).
+`status`: `requested` (waiting), `approved` (sent to the provider), `rejected`, `cancelled` (you withdrew it). Approved means the refund was sent; the money and the payment/order status change only when the provider completes it (card refunds take 3 to 15 days). Track completion with `GET /orders/{order_id}` (payment status) and `GET /{payment_id}/transactions`.
+
+A customer can have at most 5 open requests per payment.
+
+**Status Codes**: `201`, `401`, `403`, `404 payment_not_found`, `409` (`refund_not_allowed`: payment not captured or already fully refunded; `over_refund`: amount exceeds what remains; `too_many_refund_requests`), `422 validation_error`.
+
+### GET /{payment_id}/refund-requests
+
+Your requests for this payment, newest first. Query `page`, `page_size`. Items have the shape above. The reviewer's reason and identity are internal and not returned. **Errors**: `404 payment_not_found`.
+
+### POST /{payment_id}/refund-requests/{request_id}/cancel
+
+Withdraws an undecided request. **Response** `200` the request with `status: cancelled`. **Errors**: `404 refund_request_not_found` (unknown, not yours, or wrong payment), `409 refund_request_not_open` (already approved, rejected or cancelled).
+
+## Admin Routes
+
+Base `/api/v1/payments/admin`. Admin token required (`403 forbidden_role` for customers). Every decision needs `reason` (10 to 1000 chars) AND `confirmed: true`, and writes an order event naming the admin. Decisions are final: a request is decided once.
+
+### GET /admin/refund-requests
+
+The work queue. Query `status` (`requested` by default; `approved`, `rejected`, `cancelled`), `page`, `page_size`. Oldest first. Item (`AdminRefundRequest`): the customer fields plus `order_id`, `payment_status`, `requested_by`, `decided_by`, `decision_reason`, `payment_transaction_id`. Open requests also appear in `GET /api/v1/admin/review-queue` with `kind: refund_requested`.
+
+### POST /admin/refund-requests/{request_id}/approve
+
+Approves a request and sends the refund to the provider.
+
+Body: `{"reason": "...", "confirmed": true}`. The amount cannot be changed. The cap is re-checked at approval against refunds already in flight, so an approval can fail with `409 over_refund` even if the ask was valid (reject it or approve a smaller new request).
+
+**Response** `200`: `AdminRefundRequest` with `status: approved`. `payment_status` is usually still `confirmed`: the refund is `pending` at the provider. **Errors**: `422 unconfirmed` / `validation_error`, `404 refund_request_not_found`, `409 refund_request_not_open` / `refund_not_allowed` / `over_refund`, `503 payment_provider_unavailable` (the approval is recorded and the refund is retried automatically; do not approve again).
+
+### POST /admin/refund-requests/{request_id}/reject
+
+Declines a request. Same body, same errors (minus the refund ones). **Response** `200` with `status: rejected`. The provider is never contacted.
+
+### POST /admin/{payment_id}/refunds
+
+Refunds directly without a customer request (for example a duplicate charge). Same safeguards: it is recorded as a request approved by its own author.
+
+Body: `{"amount_minor": 1000, "refund_reason": "lost", "note": null, "reason": "...", "confirmed": true}`. **Response** `201` `AdminRefundRequest` (`status: approved`). **Errors**: as approve, plus `404 payment_not_found`.
 
 ### GET /{payment_id}/transactions
 
@@ -222,10 +267,11 @@ confirmed -> partially_refunded -> refunded
 
 **Changed**
 - `POST /orders/{order_id}/pay`: now requires a JSON body (`card` or `saved_card_id`). Previously no body. Response gained `attempt`, `failure_code`, `next_action`.
-- `POST /{payment_id}/refund`: card refunds are asynchronous. The response no longer implies the refund finished; `status` changes later.
+- **Removed** `POST /{payment_id}/refund`: a customer could trigger a refund with one call. Refunds now need a request and an admin approval (below). Card refunds are asynchronous: approval sends the refund; `status` changes when the provider completes it.
 - Validation errors (`422`) everywhere now use the error envelope (`code: validation_error`, `meta.errors[]`) and never echo request input. Previously FastAPI's `{"detail": [...]}`.
 
 **Added**
+- Refund workflow: `POST /{payment_id}/refund-requests`, `GET /{payment_id}/refund-requests`, `POST /{payment_id}/refund-requests/{request_id}/cancel`; admin `GET /admin/refund-requests`, `POST /admin/refund-requests/{request_id}/approve`, `.../reject`, `POST /admin/{payment_id}/refunds`; error codes `refund_request_not_found`, `refund_request_not_open`, `too_many_refund_requests`, `unconfirmed`.
 - `POST /{payment_id}/authorize`; payment status `requires_action`; error codes `payment_in_progress`, `payment_under_review`, `too_many_attempts`, `card_not_found`, `unsupported_currency`, `authorization_type_mismatch`, `authorization_rejected`, `payment_provider_unavailable`.
 - `reference` and `created_at` on ledger rows; `Retry-After` on `429`.
 
@@ -234,7 +280,7 @@ confirmed -> partially_refunded -> refunded
 - For `requires_action` follow `next_action`, then poll `GET /orders/{order_id}`.
 - Treat `503 payment_provider_unavailable` as "unknown": poll, do not blindly retry.
 - Read validation failures from `error.meta.errors[]` instead of `detail`.
-- Refund UI: show "refund pending" until the payment status changes.
+- Refund UI: replace "Refund" with "Request a refund" (`POST /{payment_id}/refund-requests`), show the request `status`, and "refund pending" until the payment status changes. Build an admin screen on `GET /admin/refund-requests` with approve/reject (reason plus a confirm checkbox).
 
 ---
 

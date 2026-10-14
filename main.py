@@ -32,6 +32,7 @@ from domains.fulfillment.router import router as fulfillment_router
 from domains.inventory.router import router as inventory_router
 from domains.ops.router import router as ops_router
 from domains.orders.router import router as orders_router
+from domains.payments.admin_router import router as payments_admin_router
 from domains.payments.router import router as payments_router
 from domains.webhooks.router import router as webhooks_router
 
@@ -97,6 +98,8 @@ app.include_router(catalog_router, prefix="/api/v1")
 app.include_router(admin_router, prefix="/api/v1")
 app.include_router(customers_router, prefix="/api/v1")
 app.include_router(orders_router, prefix="/api/v1")
+# Admin first: the literal /payments/admin/... must win over /payments/{payment_id}/...
+app.include_router(payments_admin_router, prefix="/api/v1")
 app.include_router(payments_router, prefix="/api/v1")
 app.include_router(billing_router, prefix="/api/v1")
 app.include_router(inventory_router, prefix="/api/v1")
