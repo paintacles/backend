@@ -8,7 +8,7 @@ import enum
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, Enum, ForeignKey, Integer, String, func
+from sqlalchemy import DateTime, Enum, ForeignKey, Index, Integer, String, UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -17,6 +17,7 @@ from core.base import Base, IdMixin, TimestampMixin
 
 class PaymentStatus(str, enum.Enum):
     PENDING = "pending"
+    REQUIRES_ACTION = "requires_action"  # 3DS / PIN / OTP / AVS outstanding
     CONFIRMED = "confirmed"
     FAILED = "failed"
     REFUNDED = "refunded"
@@ -43,6 +44,12 @@ class Payment(IdMixin, TimestampMixin, Base):
     )
     provider: Mapped[str] = mapped_column(String(32), nullable=False, default="test")
     provider_ref: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # Pending authorization step from the PSP (e.g. {"type": "redirect_url", ...}).
+    # Never contains card data; cleared when the payment leaves REQUIRES_ACTION.
+    next_action: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    # Charge attempt counter. Each attempt gets its own provider reference
+    # ("{payment.id}-{attempt}") so a retry after a decline is a new charge.
+    attempt: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
 
     transactions: Mapped[list[PaymentTransaction]] = relationship(
         back_populates="payment",
@@ -55,6 +62,10 @@ class PaymentTransaction(IdMixin, Base):
     """Append-only money ledger: every charge/refund attempt lands here."""
 
     __tablename__ = "payment_transactions"
+    __table_args__ = (
+        UniqueConstraint("reference", name="uq_payment_tx_reference"),
+        Index("ix_payment_tx_provider_ref", "provider_ref"),
+    )
 
     payment_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("payments.id", ondelete="CASCADE"), nullable=False, index=True
@@ -64,6 +75,11 @@ class PaymentTransaction(IdMixin, Base):
     status: Mapped[str] = mapped_column(String(32), nullable=False)
     reason: Mapped[str | None] = mapped_column(String(64), nullable=True)
     provider_ref: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # Our idempotency anchor for a charge attempt; also the webhook join key.
+    # Null for rows that have none (refunds key off provider_ref).
+    reference: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    # Processor fee in minor units, recorded when a charge is confirmed.
+    fee_minor: Mapped[int | None] = mapped_column(Integer, nullable=True)
     raw: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default="{}")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()

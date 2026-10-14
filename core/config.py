@@ -28,3 +28,8 @@ if "sslmode=" in DATABASE_URL or "channel_binding=" in DATABASE_URL:
     DB_CONNECT_ARGS = {"ssl": True}
 API_V1_PREFIX = getenv("API_V1_PREFIX", "/api/v1")
 ENV = getenv("ENV", "local")
+
+# Currencies the storefront can charge. USD only: pricing tables in
+# domains/orders/pricing.py are USD-scale integers and the PSP integration is
+# scoped to USD. Widening this requires per-currency pricing first.
+SUPPORTED_CURRENCIES: frozenset[str] = frozenset({"USD"})
