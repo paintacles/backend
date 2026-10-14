@@ -23,11 +23,11 @@ from sqlalchemy import func, select
 from core.db import async_session_factory, engine
 from core.security import Role, issue_token
 from domains.billing.models import Invoice
-from domains.ops.models import TaskOutbox
+from domains.ops.models import DeadLetter, TaskOutbox
 from domains.orders.models import OrderEvent
 from domains.payments import registry
 from domains.payments import service as payments_service
-from domains.payments.models import PaymentTransaction
+from domains.payments.models import PaymentReview, PaymentTransaction
 from domains.payments.providers import ChargeResult
 from main import app
 from tests.support import ScriptedProvider, make_order, pay_body, register
@@ -222,6 +222,93 @@ async def main() -> None:
                 t.amount_minor for t in rows if t.status in ("initiated", "pending", "succeeded")
             )
         check("reserved refunds <= captured", reserved <= order4["total_minor"], reserved)
+
+        # 4) one mismatch flagged by racing events and sweeps -> exactly one review, one alert
+        provider4 = ScriptedProvider()
+        registry.set_provider(provider4)
+        h4 = await register(c)
+        order5 = await make_order(c, h4, admin)
+        provider4.next_charge = [
+            ChargeResult(
+                status="requires_action",
+                next_action={"type": "redirect_url", "url": "https://b.example/3ds"},
+            )
+        ]
+        pay5 = (
+            await c.post(f"/api/v1/payments/orders/{order5['id']}/pay", json=pay_body(), headers=h4)
+        ).json()
+        async with async_session_factory() as s:
+            txn5 = (
+                await s.execute(
+                    select(PaymentTransaction).where(
+                        PaymentTransaction.payment_id == uuid.UUID(pay5["id"])
+                    )
+                )
+            ).scalar_one()
+        provider4.settle(txn5.provider_ref, amount_minor=1)
+
+        async def flag() -> str:
+            async with async_session_factory() as s:
+                p = await payments_service.apply_charge_event(
+                    s, provider_ref=txn5.provider_ref, actor="provider:flutterwave"
+                )
+                await s.commit()
+                return p.status.value
+
+        flagged = await asyncio.gather(
+            *[flag() for _ in range(8)], sweep(), sweep(), return_exceptions=True
+        )
+        check(
+            "mismatch race: no exception",
+            not [x for x in flagged if isinstance(x, Exception)],
+            [x for x in flagged if isinstance(x, Exception)][:2],
+        )
+        check(
+            "mismatch race: exactly one review",
+            await count(PaymentReview, PaymentReview.payment_id == uuid.UUID(pay5["id"])) == 1,
+        )
+        check(
+            "mismatch race: one alert, raised once",
+            await count(
+                DeadLetter,
+                DeadLetter.task_name == "payments.charge_mismatch",
+                DeadLetter.dedupe_key.like(f"{pay5['id']}:%"),
+                DeadLetter.attempts == 1,
+            )
+            == 1,
+        )
+        async with async_session_factory() as s:
+            review = (
+                await s.execute(
+                    select(PaymentReview).where(PaymentReview.payment_id == uuid.UUID(pay5["id"]))
+                )
+            ).scalar_one()
+
+        # 5) conflicting decisions racing on one review -> exactly one is accepted
+        decide = f"/api/v1/payments/admin/reviews/{review.id}"
+        body = {"reason": "Checked against the provider", "confirmed": True}
+        answers = await asyncio.gather(
+            c.post(f"{decide}/refund", json=body, headers=admin),
+            c.post(f"{decide}/refund", json=body, headers=admin),
+            c.post(f"{decide}/close-external", json=body, headers=admin),
+        )
+        codes = sorted(a.status_code for a in answers)
+        check("review race: one decision wins, the rest 409", codes == [200, 409, 409], codes)
+        final = (await c.get(decide, headers=admin)).json()
+        check(
+            "review race: provider refunded at most once, and only if the refund won",
+            len(provider4.refund_calls) == (1 if final["status"] == "refunding" else 0),
+            (final["status"], len(provider4.refund_calls)),
+        )
+        check(
+            "review race: refund rows match the outcome",
+            await count(
+                PaymentTransaction,
+                PaymentTransaction.payment_id == uuid.UUID(pay5["id"]),
+                PaymentTransaction.kind == "refund",
+            )
+            == len(provider4.refund_calls),
+        )
 
     registry.set_provider(None)
     await engine.dispose()

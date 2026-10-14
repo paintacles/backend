@@ -40,8 +40,9 @@ non-200 only when a retry is wanted.
   `{applied:false, note:"duplicate acknowledged"}`.
 - The payload only locates our records. Status, amount, currency and
   reference come from a fresh provider read; a disagreement is never confirmed
-  (a `mismatch` ledger row and a `payments.charge_mismatch` dead letter are
-  created instead).
+  (a `mismatch` ledger row, a `payments.charge_mismatch` dead letter and a
+  payment review for an admin are created instead). A redelivery whose read later agrees
+  does not release a frozen mismatch; only an admin decision does.
 - `503 provider_unavailable` when that provider read fails: nothing is
   recorded, so Flutterwave's retry is processed. The reconcile sweep
   (`docs/api/ops.md`) is the backstop for lost webhooks.

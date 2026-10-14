@@ -20,7 +20,7 @@ from domains.fulfillment.models import Fulfillment, FulfillmentStatus
 from domains.orders import service as orders_service
 from domains.orders.models import Order, OrderStatus
 from domains.payments import repository as payments_repo
-from domains.payments.models import RefundRequestStatus
+from domains.payments.models import PaymentReviewKind, PaymentReviewStatus, RefundRequestStatus
 from domains.webhooks import repository as webhooks_repo
 
 STALE_UNPAID_HOURS = 24
@@ -81,6 +81,27 @@ async def review_queue(db: AsyncSession) -> list[ReviewItem]:
                 order_id=order_id,
                 detail=f"refund of {req.amount_minor} ({req.reason}) awaiting a decision",
                 created_at=req.created_at,
+            )
+        )
+
+    open_reviews, _ = await payments_repo.list_review_rows(
+        db, PaymentReviewStatus.OPEN, None, 100, 0
+    )
+    for row in open_reviews:
+        review = row.review
+        items.append(
+            ReviewItem(
+                kind=(
+                    "payment_under_review"
+                    if review.kind == PaymentReviewKind.MISMATCH
+                    else "duplicate_charge"
+                ),
+                order_id=row.order_id,
+                detail=(
+                    f"{review.why}: provider captured {review.charged_minor} "
+                    f"{review.charged_currency}, order payment {row.expected_minor}"
+                ),
+                created_at=review.created_at,
             )
         )
 

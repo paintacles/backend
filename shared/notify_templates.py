@@ -14,6 +14,7 @@ TEMPLATES = (
     "credit_note_issued",
     "refund_approved",
     "refund_declined",
+    "charge_returned",
 )
 
 _FONT = "Arial, Helvetica, sans-serif"
@@ -201,6 +202,44 @@ def _render_refund_decision(template: str, ctx: dict) -> tuple[str, str, str]:
     return subject, page, text
 
 
+def _render_charge_returned(ctx: dict) -> tuple[str, str, str]:
+    """Customer email: an unexpected charge on their card is being returned.
+
+    Plain and generic: no operator reason, no provider ids. Says what happened to the order
+    (a duplicate leaves it paid; a mismatch leaves it unpaid and payable)."""
+    e = {k: html.escape(str(v)) for k, v in ctx.items()}
+    duplicate = ctx.get("kind") == "duplicate"
+    subject = f"We are returning a charge of {e['amount']} for order {e['order_number']}"
+    heading = f"Refund of {e['amount']} on its way"
+    if duplicate:
+        detail = (
+            "Your card was charged twice for this order. We have sent a refund for the extra "
+            "charge to your card issuer. Your order is paid and is not affected."
+        )
+    else:
+        detail = (
+            "A charge on your card did not match this order, so we could not accept it as "
+            "payment. We have sent a refund to your card issuer. Your order is still unpaid, "
+            "and you can pay for it again whenever you like."
+        )
+    detail += " Card refunds can take 3 to 15 days to appear, depending on your bank."
+    head = (
+        f'<p style="margin:0; font-family:{_FONT}; font-size:20px; font-weight:bold; '
+        f'color:#111827;" class="dark-text">{heading}</p>'
+        f'<p style="margin:8px 0 0 0; font-family:{_FONT}; font-size:13px; color:#6b7280;" '
+        f'class="dark-text">Order {e["order_number"]} &middot; Charged {e["charged_on"]}</p>'
+        f'<p style="margin:12px 0 0 0; font-family:{_FONT}; font-size:14px; color:#111827;" '
+        f'class="dark-text">{detail}</p>'
+    )
+    rows = _row("&nbsp;", "12px 20px 0 20px") + _row(head, "16px 20px 24px 20px")
+    page = _PAGE.format(title=subject, preheader=heading, rows=rows, font=_FONT)
+    text = (
+        f"{ctx['amount']}: refund on its way. Order {ctx['order_number']}, charged "
+        f"{ctx['charged_on']}.\n{detail}\n"
+    )
+    return subject, page, text
+
+
 def _render_credit_note(ctx: dict) -> tuple[str, str, str]:
     e = {k: html.escape(str(v)) for k, v in ctx.items()}
     subject = f"Credit note {e['credit_note_number']} for order {e['order_number']}"
@@ -237,6 +276,8 @@ def render(template: str, context: dict) -> tuple[str, str, str]:
         return _render_receipt(context)
     if template == "credit_note_issued":
         return _render_credit_note(context)
+    if template == "charge_returned":
+        return _render_charge_returned(context)
     if template in ("refund_approved", "refund_declined"):
         return _render_refund_decision(template, context)
     esc = {k: html.escape(str(v)) for k, v in context.items()}

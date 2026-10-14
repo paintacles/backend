@@ -2,14 +2,18 @@
 
 from collections.abc import Sequence
 from datetime import datetime
+from typing import NamedTuple
 from uuid import UUID
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import aliased, selectinload
 
 from domains.payments.models import (
     Payment,
+    PaymentReview,
+    PaymentReviewKind,
+    PaymentReviewStatus,
     PaymentTransaction,
     RefundRequest,
     RefundRequestStatus,
@@ -86,11 +90,14 @@ async def refunded_total(
     db: AsyncSession, payment_id: UUID, statuses: Sequence[str] = ("succeeded",)
 ) -> int:
     """Sum of refund amounts in the given statuses. The over-refund cap uses
-    REFUND_COMMITTED so an in-flight refund already reserves its amount."""
+    REFUND_COMMITTED so an in-flight refund already reserves its amount. Refunds of a
+    duplicate or mismatched charge (refund_of_id set) return money that was never part of
+    the order's payment, so they are not counted against it."""
     total = await db.scalar(
         select(func.coalesce(func.sum(PaymentTransaction.amount_minor), 0)).where(
             PaymentTransaction.payment_id == payment_id,
             PaymentTransaction.kind == "refund",
+            PaymentTransaction.refund_of_id.is_(None),
             PaymentTransaction.status.in_(tuple(statuses)),
         )
     )
@@ -242,3 +249,100 @@ async def list_refund_requests_admin(
         .offset(offset)
     )
     return [(r, oid, st.value) for r, oid, st in rows.all()], total
+
+
+# -- payment reviews -------------------------------------------------------------------
+
+
+async def get_review(db: AsyncSession, review_id: UUID, lock: bool = False) -> PaymentReview | None:
+    stmt = (
+        select(PaymentReview)
+        .where(PaymentReview.id == review_id)
+        .execution_options(populate_existing=True)
+    )
+    if lock:
+        stmt = stmt.with_for_update()
+    return (await db.execute(stmt)).scalar_one_or_none()
+
+
+async def get_review_for_charge_txn(
+    db: AsyncSession, charge_txn_id: UUID, lock: bool = False
+) -> PaymentReview | None:
+    stmt = (
+        select(PaymentReview)
+        .where(PaymentReview.charge_txn_id == charge_txn_id)
+        .execution_options(populate_existing=True)
+    )
+    if lock:
+        stmt = stmt.with_for_update()
+    return (await db.execute(stmt)).scalar_one_or_none()
+
+
+class ReviewRow(NamedTuple):
+    """A review with the facts an operator needs next to it, read in one query."""
+
+    review: PaymentReview
+    order_id: UUID
+    payment_status: str
+    expected_minor: int
+    provider_charge_ref: str | None
+    refund_status: str | None
+
+
+def _review_rows_stmt():
+    charge = aliased(PaymentTransaction)
+    refund = aliased(PaymentTransaction)
+    return (
+        select(
+            PaymentReview,
+            Payment.order_id,
+            Payment.status,
+            Payment.amount_minor,
+            charge.provider_ref,
+            refund.status,
+        )
+        .join(Payment, Payment.id == PaymentReview.payment_id)
+        .join(charge, charge.id == PaymentReview.charge_txn_id)
+        .outerjoin(refund, refund.id == PaymentReview.refund_txn_id)
+    )
+
+
+def _review_row(row) -> ReviewRow:
+    review, order_id, payment_status, expected, charge_ref, refund_status = row
+    return ReviewRow(review, order_id, payment_status.value, expected, charge_ref, refund_status)
+
+
+async def get_review_row(db: AsyncSession, review_id: UUID) -> ReviewRow | None:
+    row = (
+        await db.execute(
+            _review_rows_stmt()
+            .where(PaymentReview.id == review_id)
+            .execution_options(populate_existing=True)
+        )
+    ).first()
+    return _review_row(row) if row else None
+
+
+async def list_review_rows(
+    db: AsyncSession,
+    status: PaymentReviewStatus | None,
+    kind: PaymentReviewKind | None,
+    limit: int,
+    offset: int,
+) -> tuple[list[ReviewRow], int]:
+    """Oldest first, so the queue is worked in the order money has been out longest."""
+    where = []
+    if status is not None:
+        where.append(PaymentReview.status == status)
+    if kind is not None:
+        where.append(PaymentReview.kind == kind)
+    total = await db.scalar(select(func.count()).select_from(PaymentReview).where(*where)) or 0
+    rows = await db.execute(
+        _review_rows_stmt()
+        .where(*where)
+        .order_by(PaymentReview.created_at, PaymentReview.id)
+        .limit(limit)
+        .offset(offset)
+        .execution_options(populate_existing=True)
+    )
+    return [_review_row(r) for r in rows.all()], total

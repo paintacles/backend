@@ -54,6 +54,9 @@ provider and the processor fee once known. Refund transactions carry the reason.
 **Provider customer**
 The provider's identifier for one of our customers, stored so repeat checkouts reuse it.
 
+**Payment review**
+A charge the provider captured that must not count as the order's payment: a *mismatch* (amount, currency or reference disagree) or a *duplicate* (a second successful charge on a paid order). Opened when the charge is flagged, one per evidence ledger row; decided by an admin; never deleted. It records what the provider says was captured, who decided, why and when.
+
 **Refund request**
 A customer's (or admin's) ask to return an amount for a reason. It records who asked, who decided, why and when. Only an approval creates a refund transaction.
 
@@ -74,6 +77,7 @@ invoice.
 - A credit note belongs to exactly one invoice and exactly one completed refund.
 - A saved card belongs to exactly one customer and can only be used by that customer.
 - A refund request belongs to one payment; an approved one has exactly one refund transaction.
+- A payment review belongs to one payment and to exactly one evidence charge row; its refunds (one at a time, earlier failed ones stay in the ledger) point back at that charge.
 
 ## Behaviors
 
@@ -101,12 +105,12 @@ frees its amount and alerts an operator.
 
 **Mismatch refusal.** If the provider reports success but the amount, currency or reference
 disagree with our record, the payment is not confirmed, the attempt is frozen as a mismatch with
-the evidence on it, an operator is alerted, and the customer cannot start another attempt until
+the evidence on it, an operator is alerted and a payment review is opened, and the customer cannot start another attempt until
 it is resolved (money may have moved).
 
 **Double charges.** If a second charge succeeds for an order that is already paid (for example an
-attempt we closed as failed that had actually captured money), it is recorded as a duplicate and an
-operator is alerted to refund it at the provider. It is never silently ignored.
+attempt we closed as failed that had actually captured money), it is recorded as a duplicate, an
+operator is alerted and a payment review is opened to refund it. It is never silently ignored.
 
 **Late and odd money.** If a charge succeeds after we gave up on it, or after the customer
 cancelled the order, the money is kept on record as a confirmed payment (so it can be refunded)
@@ -115,6 +119,8 @@ and an operator is alerted. A confirmed payment is never silently dropped.
 **Saved cards are opt-in.** A card is saved only when the customer asks, only after a payment
 succeeds, and only as a token. Removing a card stops us using it; the provider offers no
 deletion, so the token remains on their side.
+
+**Captured money that is not the payment waits for a person.** A mismatch or duplicate opens one payment review. An admin either refunds that charge through the provider (the provider is asked first and must still show it captured for exactly the flagged amount) or attests it was handled outside Paintacles. Both need a written reason and explicit confirmation and are stamped with who, why and when. There is no "accept it as the payment": confirming money that does not match the order would mark it paid for the wrong amount. The refund returns the whole captured amount, outside the order's own refund cap, and never changes the order's payment, invoice or credit notes. A mismatched attempt stays frozen, and the customer cannot retry, until the review is resolved; then the attempt counts as failed and they may pay again. If the provider fails the refund the review reopens, because the money is still out.
 
 **Documents never block money.** If an invoice cannot be built, the payment still confirms and an
 operator is alerted; the periodic sweep builds the invoice later. A refund that completes always
@@ -169,6 +175,16 @@ requested --(customer withdraws)--> cancelled
 
 All three exits are final. Only `approved` ever has a refund transaction.
 
+### Payment review
+
+```
+open --(admin refunds)--> refunding --(provider completes)--> refunded
+open --(admin attests handled outside)--> closed_external
+refunding --(provider fails the refund)--> open   (alert raised; decide again)
+```
+
+`refunded` and `closed_external` are final. `refunding` to `open` is the only backward step, and it is loud. A review is decided once at a time: it cannot be refunded twice or refunded and closed.
+
 ### Saved card
 
 `active` -> `deleted`. Deleted is permanent for that token.
@@ -222,6 +238,11 @@ emailed. Defects and losses also open a cost-recovery claim with the print provi
 - Decision: No customer action sends money back; an admin approval with reason and confirmation is the only trigger.
 - Why: Refunds are irreversible money movement (principles 9 and the unsafe-actions constraint): they need explicit intent, confirmation and an auditable trace.
 - Tradeoff: Refunds are not instant for the customer; support must work the queue.
+
+**Reviews have two decisions, not three.**
+- Decision: refund it, or attest it was handled elsewhere. Never accept it as the payment.
+- Why: Principle 1 and the money invariants: an order is paid only for the amount that matches it. A wrong-sized charge is returned and the customer pays again.
+- Tradeoff: an operator cannot rescue a mismatch by hand; the cost is one extra checkout for the customer.
 
 **Refunds are asynchronous end to end.**
 - Decision: Order, payment and credit note change only on provider-confirmed success.
@@ -279,6 +300,8 @@ is saved if the customer opted in.
 order becomes refunded. A credit note is issued and emailed. Defect and loss refunds open a provider
 claim.
 
+**On a payment review decided.** A refund decision queues one customer email in the same transaction (generic: no reason, no provider ids); both decisions write an order event naming the admin, hidden from the customer's timeline. The refund ledger row records which charge it returns.
+
 **On anything unexpected.** Mismatches, charges for cancelled orders, failed refunds and failed
 documents each create an operator alert (dead letter, task `payments.<kind>`).
 
@@ -290,9 +313,14 @@ documents each create an operator alert (dead letter, task `payments.<kind>`).
 **Next action**: the bank step a payment is waiting on.
 **SAQ D**: the PCI-DSS self-assessment for merchants whose servers handle card numbers.
 **Sweep**: the periodic reconcile job.
+**Payment review**: an admin decision on a captured charge that is not the order's payment.
+**Evidence row**: a ledger charge row frozen as `mismatch` or `duplicate`; never rewritten.
 **Outbox**: the table of tasks (emails) written atomically with business changes.
 
 ## Changelog
+
+### 2026-10-14 (review desk)
+Added payment reviews (mismatch and duplicate charges), their state machine and the two decisions; frozen mismatches stay frozen; rejected refunds fail once instead of retrying; customers see an allowlisted order timeline.
 
 ### 2026-10-14
 Initial specification: card payments (Flutterwave v4, USD), saved cards, asynchronous refunds,

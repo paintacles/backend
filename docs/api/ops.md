@@ -45,8 +45,13 @@ refunds_waiting, invoices_backfilled, skipped, errors}`.
 Operator alerts (dead letters, task `payments.<kind>`): `charge_mismatch`,
 `paid_order_not_payable` (refund needed), `invoice_failed`, `refund_failed`,
 `refund_mismatch`, `credit_note_failed`, `customer_mapping_conflict`,
-`duplicate_charge` (the customer was charged twice for one order; refund the duplicate in the
-Flutterwave dashboard, the duplicate attempt is recorded with status `duplicate`).
+`duplicate_charge` (the customer was charged twice for one order; the duplicate attempt is recorded with status `duplicate`).
 
 A `charge_mismatch` freezes that attempt (ledger status `mismatch`, evidence on the row) and
-blocks new attempts on the order (`payment_under_review`) until an operator resolves it.
+blocks new attempts on the order (`payment_under_review`) until an operator resolves it. Both
+`charge_mismatch` and `duplicate_charge` open a **payment review** (`docs/api/payments.md`, payment
+review desk): the operator refunds the captured charge through Paintacles or closes it as handled
+externally. A refund the provider fails raises `refund_failed` and reopens the review.
+
+Dead letters are upserted by (task, key) and safe under concurrent sweeps: an overlapping sweep
+updates the row (attempts + 1) instead of failing.

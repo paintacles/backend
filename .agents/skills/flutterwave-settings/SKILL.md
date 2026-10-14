@@ -201,6 +201,8 @@ Goal: faster repeat checkout. Flutterwave tokenization: store the `payment_metho
   `REFUNDED`, and the credit note is issued only when the refund **succeeds** (`refund.completed` webhook
   or the sweep via `GET /refunds/{id}`).
 - Over-refund cap counts `pending` plus `succeeded`. A `failed` refund frees its amount.
+- A provider rejection (4xx other than 409, or an unknown charge) is a **failed refund**, never retried; only 409 and unknown outcomes (timeouts) are retried with the same key.
+- **Payment reviews**: a duplicate or mismatched charge is returned with `POST /refunds` against THAT charge id and its captured amount (not the order's paid charge). The ledger row carries `refund_of_id`, so it stays out of the order's cap and credit notes, and `refund.completed` is checked against the duplicate's charge id. Always `GET /charges/{id}` first and refund only if it is still `succeeded` for the flagged amount. See `docs/billing/spec.md`.
 
 ---
 

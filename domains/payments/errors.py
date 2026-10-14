@@ -117,3 +117,48 @@ class TooManyRefundRequestsError(Exception):
 class RefundNotConfirmedError(Exception):
     def __init__(self) -> None:
         super().__init__("confirmed must be true: refunds need explicit second intent")
+
+
+class PaymentReviewNotFoundError(Exception):
+    def __init__(self, review_id: UUID) -> None:
+        super().__init__(f"payment review not found: {review_id}")
+        self.review_id = review_id
+
+
+class PaymentReviewNotOpenError(Exception):
+    """Already decided, or a refund is in flight. A review is decided once at a time."""
+
+    def __init__(self, review_id: UUID, status: str) -> None:
+        super().__init__(f"payment review is {status}, not open: {review_id}")
+        self.review_id = review_id
+        self.status = status
+
+
+class ChargeNotRefundableError(Exception):
+    """The provider no longer shows the charge as captured for the amount we flagged, so
+    sending a refund would be a guess. Nothing was changed."""
+
+    def __init__(self, review_id: UUID, provider_status: str) -> None:
+        super().__init__(
+            f"provider reports the charge as {provider_status}, not the captured amount "
+            f"we flagged: {review_id}"
+        )
+        self.review_id = review_id
+        self.provider_status = provider_status
+
+
+class ReviewRefundUnsupportedError(Exception):
+    """Paintacles cannot refund this charge itself (zero amount, or a currency other than the
+    order's). The operator handles it at the provider and closes the review as external."""
+
+    def __init__(self, review_id: UUID, why: str) -> None:
+        super().__init__(f"cannot refund this charge from Paintacles ({why}): {review_id}")
+        self.review_id = review_id
+        self.why = why
+
+
+class ChargeCheckUnavailableError(PaymentProviderUnavailableError):
+    """The provider could not be asked before deciding. NOTHING was recorded; retry freely."""
+
+    def __init__(self, payment_id: UUID) -> None:
+        super().__init__(payment_id)

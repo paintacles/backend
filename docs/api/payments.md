@@ -78,7 +78,7 @@ Body: `application/json`. Unknown fields are rejected (`422`). Provide exactly o
 | `status` | enum string | `pending`, `requires_action`, `confirmed`, `failed`, `partially_refunded`, `refunded`. Switch on this |
 | `amount_minor` | integer | Minor units (cents). Server computed |
 | `attempt` | integer | 1 to 5. A new attempt starts after a failed one |
-| `failure_code` | string \| null | Present when `status` is `failed`: `declined`, `card_expired`, `card_invalid`, `insufficient_funds`, `rejected`, `abandoned`, `expired` or another short machine code. Show a generic message; do not parse |
+| `failure_code` | string \| null | Present when `status` is `failed`: `declined`, `card_expired`, `card_invalid`, `insufficient_funds`, `rejected`, `abandoned`, `expired`, `review_resolved` (a frozen charge was dealt with; pay again) or another short machine code. Show a generic message; do not parse |
 | `next_action` | object \| null | Present when `status` is `requires_action`. See below |
 | `provider_ref` | string \| null | Set once confirmed. Opaque |
 
@@ -226,6 +226,83 @@ Refunds directly without a customer request (for example a duplicate charge). Sa
 
 Body: `{"amount_minor": 1000, "refund_reason": "lost", "note": null, "reason": "...", "confirmed": true}`. **Response** `201` `AdminRefundRequest` (`status: approved`). **Errors**: as approve, plus `404 payment_not_found`.
 
+## Payment review desk (admin)
+
+Some charges the provider captured must not count as an order's payment: a **mismatch** (the amount,
+currency or reference disagrees with the order; the attempt is frozen and the customer cannot retry,
+`payment_under_review`) and a **duplicate** (a second successful charge on an order that is already paid).
+Each opens one *payment review* when it is flagged, together with the operator alert
+(`payments.charge_mismatch` / `payments.duplicate_charge`). A review is an admin decision with the same
+safeguards as the refund desk: admin token, `reason` (10 to 1000 chars) AND `confirmed: true`, an order event
+naming the admin, and an in-order lock so two admins cannot both decide.
+
+There are two decisions and deliberately no "accept it as the payment": confirming money that does not match
+the order would mark it paid for the wrong amount. A mismatch is resolved by returning the money and letting
+the customer pay again.
+
+| Decision | What happens |
+|----------|--------------|
+| `refund` | Paintacles asks the provider for the charge first (it must still be captured for exactly the flagged amount), then refunds that charge in full. Settles later (days for cards) |
+| `close-external` | The operator attests the money was already dealt with outside Paintacles (for example a refund in the provider dashboard). Nothing is sent to the provider. The `reason` must say what was done: it is the only evidence |
+
+Review item (`AdminPaymentReview`):
+
+| Field | Type | Notes |
+|-------|------|-------|
+| `id` | UUID | |
+| `kind` | `mismatch` \| `duplicate` | |
+| `status` | `open` \| `refunding` \| `refunded` \| `closed_external` | `refunded` and `closed_external` are final |
+| `why` | string | What disagreed, in plain language |
+| `payment_id`, `order_id`, `payment_status` | | The order's payment is untouched by a duplicate; a mismatch leaves it `pending` or `requires_action` until resolved |
+| `expected_minor` | integer | What the order's payment should have been |
+| `charged_minor`, `charged_currency` | integer, string | What the provider says it captured for this charge |
+| `provider_charge_ref` | string \| null | The provider's charge id, to match against the provider dashboard. Admin only |
+| `refund_transaction_id`, `refund_status` | UUID \| null, string \| null | The current refund and its ledger status (`initiated`, `pending`, `succeeded`, `failed`) |
+| `decided_by`, `decision_reason`, `decided_at`, `resolved_at`, `created_at` | | Who decided, why and when |
+
+### GET /admin/reviews
+
+Query `status` (default `open`; `refunding`, `refunded`, `closed_external`), `kind` (`mismatch`, `duplicate`),
+`page`, `page_size`. Oldest first. Open reviews also appear in `GET /api/v1/admin/review-queue` as
+`payment_under_review` (mismatch) and `duplicate_charge`. **Errors**: `422 validation_error` for a bad status, kind or paging.
+
+### GET /admin/reviews/{review_id}
+
+One review. **Errors**: `404 review_not_found`.
+
+### POST /admin/reviews/{review_id}/refund
+
+Body: `{"reason": "...", "confirmed": true}`. The amount is never the caller's to choose: it is exactly what the
+provider captured. Unknown fields are rejected.
+
+**Response** `200`: the review with `status: refunding` (usually) and `refund_status: pending`. A provider that
+answers synchronously gives `status: refunded`. When the provider completes the refund (webhook or sweep) the review
+becomes `refunded`. For a **mismatch** the customer's attempt then counts as failed (`failure_code`
+`review_resolved`, order still `pending_payment`) and they may pay again; until then retries stay blocked.
+For a **duplicate** nothing about the order's payment, its refund cap, its invoice or its credit notes changes: this
+money was never part of them. The customer is emailed once per decision (a generic notice: no reason, no provider ids).
+
+If the provider fails the refund, the review goes back to `open` (the money is still out), an operator alert
+(`payments.refund_failed`) is raised, and an admin may decide again; each decision is a separate refund.
+
+**Errors**
+
+| Code | HTTP | When |
+|------|------|------|
+| `unconfirmed` | 422 | `confirmed` is not `true` |
+| `validation_error` | 422 | Reason missing or shorter than 10 chars, unknown field |
+| `review_not_found` | 404 | Unknown review |
+| `review_not_open` | 409 | Already decided, or a refund is in flight. `meta.status` says which |
+| `charge_not_refundable` | 409 | The provider no longer shows the charge as captured for the flagged amount (`meta.provider_status`: `failed`, `voided`, `not_found`, or `succeeded` with a different amount). Nothing was changed; if it was already returned, close the review as external |
+| `refund_not_supported` | 409 | Paintacles cannot refund this charge itself (zero amount, or a currency other than the order's). Refund it in the provider dashboard, then close externally |
+| `payment_provider_unavailable` | 503 | Either the provider could not be asked first (nothing was recorded, retry freely) or it did not answer the refund (the decision is recorded and the sweep retries it, do not decide again). Read `message` and re-read the review |
+
+### POST /admin/reviews/{review_id}/close-external
+
+Body: `{"reason": "...", "confirmed": true}`. **Response** `200`: the review with `status: closed_external`. A frozen
+mismatch attempt is released the same way as above. No customer email (we do not know what the customer was told).
+**Errors**: as above (`422`, `404`, `409 review_not_open`).
+
 ### GET /{payment_id}/transactions
 
 The payment ledger, oldest first.
@@ -238,7 +315,7 @@ Query: `page` (default 1, min 1), `page_size` (default 20, 1 to 100). Response: 
 | `kind` | enum string | `charge` or `refund` |
 | `amount_minor` | integer | |
 | `status` | string | charge: `initiated`, `requires_action`, `pending`, `succeeded`, `failed`, `mismatch`. refund: `initiated`, `pending`, `succeeded`, `failed` |
-| `reason` | string \| null | Refund reason |
+| `reason` | string \| null | Refund reason. A refund of a duplicate or mismatched charge reads `duplicate_charge` or `charge_mismatch` |
 | `reference` | string \| null | Charge reference |
 | `created_at` | ISO 8601 UTC | |
 
@@ -266,6 +343,19 @@ confirmed -> partially_refunded -> refunded
 ```
 
 ## Changelog
+
+### 2026-10-14 (review desk) NON-BREAKING
+
+**Added**
+- Payment review desk: `GET /admin/reviews`, `GET /admin/reviews/{review_id}`, `POST /admin/reviews/{review_id}/refund`, `POST /admin/reviews/{review_id}/close-external`; error codes `review_not_found`, `review_not_open`, `charge_not_refundable`, `refund_not_supported`.
+- `failure_code` `review_resolved`; ledger refund `reason` values `duplicate_charge` and `charge_mismatch`.
+- Open reviews appear in `GET /api/v1/admin/review-queue` (`payment_under_review`, `duplicate_charge`).
+
+**Frontend Migration**
+- Admin: build a screen on `GET /admin/reviews` with Refund and Close-externally actions (reason plus a confirm checkbox, like the refund desk). Show `charged_minor` against `expected_minor` and `provider_charge_ref`.
+- Customer: a `failed` payment with `failure_code: review_resolved` means "we returned an unexpected charge, you can pay again".
+
+---
 
 ### 2026-10-14 (hardening) NON-BREAKING
 
