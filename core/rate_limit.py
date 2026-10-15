@@ -5,6 +5,8 @@ that could silently throttle checkout or webhooks.
 limit string is echoed in `meta` so operators can see which ceiling fired.
 """
 
+import ipaddress
+import os
 from collections.abc import Callable
 from typing import Any
 
@@ -17,7 +19,39 @@ from starlette.responses import JSONResponse
 from core.errors import ErrorDetail, ErrorResponse
 from core.security import InvalidTokenError, verify_token
 
-limiter = Limiter(key_func=get_remote_address)
+
+def client_ip(request: Request) -> str:
+    """The caller's address for rate limiting.
+
+    Behind a proxy or serverless gateway the socket peer is the proxy itself, so
+    every caller would share one bucket (one customer's burst would throttle the
+    whole shop). Set TRUSTED_PROXY_HEADER to the header your edge writes
+    (X-Forwarded-For, CF-Connecting-IP, X-Real-IP, ...) and, for a header that
+    appends hops, TRUSTED_PROXY_HOPS to the number of trusted proxies in front
+    of the app; the address is then taken that many entries from the right,
+    which is the one our own edge recorded and not anything the client sent.
+
+    Opt-in on purpose: trusting a forwarded header when no proxy sets it would let
+    any caller pick their own bucket. An unset, empty, or unparseable header falls
+    back to the socket address.
+    """
+    header = os.getenv("TRUSTED_PROXY_HEADER", "").strip()
+    if header:
+        parts = [p.strip() for p in request.headers.get(header, "").split(",") if p.strip()]
+        try:
+            hops = max(1, int(os.getenv("TRUSTED_PROXY_HOPS", "1")))
+        except ValueError:
+            hops = 1
+        if parts:
+            candidate = parts[-hops] if len(parts) >= hops else parts[0]
+            try:
+                return str(ipaddress.ip_address(candidate))
+            except ValueError:
+                pass  # garbage in the header: do not let it name a bucket
+    return get_remote_address(request)
+
+
+limiter = Limiter(key_func=client_ip)
 
 
 def _customer_or_ip(request: Request) -> str:
@@ -31,7 +65,7 @@ def _customer_or_ip(request: Request) -> str:
             return "customer:" + verify_token(header[7:]).sub
         except InvalidTokenError:
             pass  # ExpiredTokenError subclasses it; the route will 401 anyway
-    return get_remote_address(request)
+    return client_ip(request)
 
 
 LIMITS = {

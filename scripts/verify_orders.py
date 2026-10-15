@@ -64,6 +64,12 @@ async def main() -> None:
         assert rp.status_code == 201, rp.text[:300]
         variants = {v["title"]: v["id"] for v in rp.json()["variants"]}
         pid = rp.json()["id"]
+        for vid in variants.values():
+            await c.put(
+                "/api/v1/fulfillment/variant-map",
+                json={"variant_id": vid, "provider": "test", "provider_variant_id": "pv"},
+                headers=admin,
+            )  # publishing needs a provider mapping
         assert (
             await c.post(f"/api/v1/catalog/products/{pid}/publish", headers=admin)
         ).status_code == 200

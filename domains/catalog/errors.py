@@ -60,3 +60,97 @@ class ProviderPayloadError(Exception):
 
     def __init__(self, message: str) -> None:
         super().__init__(f"provider payload rejected: {message}")
+
+
+class GrantNotFoundError(Exception):
+    def __init__(self, grant_id: UUID) -> None:
+        super().__init__(f"upload grant not found: {grant_id}")
+        self.grant_id = grant_id
+
+
+class GrantExpiredError(Exception):
+    def __init__(self, grant_id: UUID) -> None:
+        super().__init__(f"upload grant expired: {grant_id}")
+        self.grant_id = grant_id
+
+
+class GrantRejectedError(Exception):
+    """The grant already reached a terminal state without producing artwork."""
+
+    def __init__(self, grant_id: UUID, reason: str) -> None:
+        super().__init__(f"upload grant {grant_id} cannot be finalized: {reason}")
+        self.grant_id = grant_id
+        self.reason = reason
+
+
+class UploadMissingError(Exception):
+    """Finalize was called before the bytes reached storage. The grant stays pending."""
+
+    def __init__(self, grant_id: UUID) -> None:
+        super().__init__(f"nothing has been uploaded for grant {grant_id} yet")
+        self.grant_id = grant_id
+
+
+class ProductArchivedError(Exception):
+    def __init__(self, product_id: UUID) -> None:
+        super().__init__(f"product is archived and can no longer be edited: {product_id}")
+        self.product_id = product_id
+
+
+class ProviderOwnedFieldError(Exception):
+    """The field is written by provider sync, so an edit here would be overwritten."""
+
+    def __init__(self, field: str, why: str) -> None:
+        super().__init__(f"{field} is {why}")
+        self.field = field
+
+
+class InvalidVariantError(Exception):
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+
+
+class PriceChangeUnconfirmedError(Exception):
+    def __init__(self) -> None:
+        super().__init__(
+            "changing the price of a live product needs a reason (10+ characters) "
+            "and confirmed: true"
+        )
+
+
+class BelowCostError(Exception):
+    def __init__(self, sku: str, price: int, cost: int) -> None:
+        super().__init__(
+            f"{sku}: price {price} is at or below production cost {cost}; "
+            "send allow_below_cost: true to confirm that is intended"
+        )
+
+
+class VariantNotDeletableError(Exception):
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+
+
+class VariantOrderMismatchError(Exception):
+    def __init__(self) -> None:
+        super().__init__("variant_ids must list every variant of the product exactly once")
+
+
+class CollectionNotFoundError(Exception):
+    def __init__(self, ref: UUID | str) -> None:
+        super().__init__(f"collection not found: {ref}")
+        self.ref = ref
+
+
+class CollectionIsSmartError(Exception):
+    def __init__(self, collection_id: UUID) -> None:
+        super().__init__(
+            f"collection {collection_id} is rule-driven: its products are computed, "
+            "not added by hand"
+        )
+        self.collection_id = collection_id
+
+
+class MemberNotFoundError(Exception):
+    def __init__(self, collection_id: UUID, product_id: UUID) -> None:
+        super().__init__(f"product {product_id} is not in collection {collection_id}")

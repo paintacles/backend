@@ -9,18 +9,21 @@ import uuid
 from uuid import UUID
 
 import pytest
+from sqlalchemy import delete, select, update
 
 from domains.catalog import printify_sync, rules
+from domains.catalog.artwork_models import OrderPrintFile
 from domains.catalog.models import Product, ProductStatus, Variant
 from domains.fulfillment import service as fulfillment_service
 from domains.fulfillment.adapters import registry
 from domains.fulfillment.adapters.test_adapter import TestAdapter
-from domains.fulfillment.errors import MissingPrintFilesError
+from domains.fulfillment.errors import MissingPrintFilesError, MissingVariantMapError
+from domains.fulfillment.models import ProviderVariantMap
 from shared.storage import r2
+from tests import imagefiles
 from tests.support import map_variant, pay_body, register
 
 P = "/api/v1/catalog"
-PNG = b"\x89PNG\r\n\x1a\n"
 
 
 def _variant(price=2500, **attrs) -> Variant:
@@ -337,7 +340,7 @@ async def _paid_order(client, admin, db, *, artwork: bytes | None, map_urls):
 async def test_fulfillment_prints_the_frozen_artwork_not_the_current_map(
     client, admin_headers, db, storage, monkeypatch
 ):
-    original = PNG + b"original" * 4
+    original = imagefiles.png(tag=b"original" * 4)
     order, vid, slug = await _paid_order(
         client, admin_headers, db, artwork=original, map_urls=["https://old.example/map.png"]
     )
@@ -346,7 +349,7 @@ async def test_fulfillment_prints_the_frozen_artwork_not_the_current_map(
     # After the sale: new artwork is uploaded and the mapping is repointed.
     replacement = await client.post(
         f"{P}/variants/{vid}/artwork",
-        files={"file": ("b.png", PNG + b"replacement" * 4, "image/png")},
+        files={"file": ("b.png", imagefiles.png(tag=b"replacement" * 4), "image/png")},
         headers=admin_headers,
     )
     assert replacement.status_code == 201
@@ -361,28 +364,127 @@ async def test_fulfillment_prints_the_frozen_artwork_not_the_current_map(
     assert fulfillment.raw["files_source"] == {f"S-{slug}": "snapshot"}
 
 
-async def test_line_without_artwork_falls_back_to_the_map_and_says_so(
+async def test_line_without_artwork_prints_the_mapping_as_it_was_at_checkout(
+    client, admin_headers, db, storage, monkeypatch
+):
+    order, vid, slug = await _paid_order(
+        client, admin_headers, db, artwork=None, map_urls=["https://files.example/a.png"]
+    )
+    # After the sale the mapping is repointed AND the provider variant is changed.
+    for provider in ("printify", "printful", "test"):
+        r = await client.put(
+            "/api/v1/fulfillment/variant-map",
+            json={
+                "variant_id": vid, "provider": provider, "provider_variant_id": "pv-CHANGED",
+                "print_files": {"urls": ["https://files.example/EDITED.png"]},
+            },
+            headers=admin_headers,
+        )  # fmt: skip
+        assert r.status_code == 200
+    _Capture.orders = []
+    monkeypatch.setattr(registry, "get", lambda name: _Capture())
+    fulfillment = await fulfillment_service.route(db, UUID(order["id"]), "admin:pytest")
+    line = _Capture.orders[0].lines[0]
+    assert line.files == ["https://files.example/a.png"]
+    assert line.provider_variant_id == "pv-1"  # not "pv-CHANGED"
+    assert fulfillment.raw["files_source"] == {f"S-{slug}": "map_snapshot"}
+
+
+async def test_every_new_order_line_gets_a_frozen_mapping_row(client, admin_headers, db, storage):
+    order, _, _ = await _paid_order(
+        client, admin_headers, db, artwork=None, map_urls=["https://files.example/a.png"]
+    )
+    rows = (await db.execute(select(OrderPrintFile))).scalars().all()
+    assert len(rows) == 1
+    assert rows[0].provider == order["provider"]
+    assert rows[0].provider_variant_id == "pv-1"
+    assert rows[0].urls == ["https://files.example/a.png"]
+
+
+async def test_files_added_after_purchase_complete_a_line_that_had_none(
+    client, admin_headers, db, storage, monkeypatch
+):
+    order, vid, slug = await _paid_order(client, admin_headers, db, artwork=None, map_urls=[])
+    _Capture.orders = []
+    monkeypatch.setattr(registry, "get", lambda name: _Capture())
+    with pytest.raises(MissingPrintFilesError):  # nothing to print yet: refused, nothing sent
+        await fulfillment_service.route(db, UUID(order["id"]), "admin:pytest")
+    assert _Capture.orders == []
+
+    # The operator repairs the paid order by supplying the missing files.
+    await _map_all(client, admin_headers, vid, ["https://files.example/added-later.png"])
+    fulfillment = await fulfillment_service.route(db, UUID(order["id"]), "admin:pytest")
+    assert _Capture.orders[0].lines[0].files == ["https://files.example/added-later.png"]
+    assert fulfillment.raw["files_source"] == {f"S-{slug}": "map_completed"}
+
+
+async def test_completion_never_overrides_what_existed_at_purchase(
+    client, admin_headers, db, storage, monkeypatch
+):
+    # Variant id existed at purchase, files did not. Later the operator adds files AND
+    # changes the provider variant: only the missing part (files) may come from the edit.
+    order, vid, _ = await _paid_order(client, admin_headers, db, artwork=None, map_urls=[])
+    for provider in ("printify", "printful", "test"):
+        r = await client.put(
+            "/api/v1/fulfillment/variant-map",
+            json={
+                "variant_id": vid, "provider": provider, "provider_variant_id": "pv-CHANGED",
+                "print_files": {"urls": ["https://files.example/added-later.png"]},
+            },
+            headers=admin_headers,
+        )  # fmt: skip
+        assert r.status_code == 200
+    _Capture.orders = []
+    monkeypatch.setattr(registry, "get", lambda name: _Capture())
+    await fulfillment_service.route(db, UUID(order["id"]), "admin:pytest")
+    line = _Capture.orders[0].lines[0]
+    assert line.provider_variant_id == "pv-1"  # the frozen id wins
+    assert line.files == ["https://files.example/added-later.png"]  # the missing part is filled
+
+
+async def test_order_placed_before_snapshots_existed_routes_from_the_live_mapping(
     client, admin_headers, db, storage, monkeypatch
 ):
     order, _, slug = await _paid_order(
         client, admin_headers, db, artwork=None, map_urls=["https://files.example/a.png"]
     )
+    await db.execute(delete(OrderPrintFile))  # simulate a pre-migration order
+    await db.flush()
     _Capture.orders = []
     monkeypatch.setattr(registry, "get", lambda name: _Capture())
     fulfillment = await fulfillment_service.route(db, UUID(order["id"]), "admin:pytest")
     assert _Capture.orders[0].lines[0].files == ["https://files.example/a.png"]
-    assert fulfillment.raw["files_source"] == {f"S-{slug}": "map"}
+    assert fulfillment.raw["files_source"] == {f"S-{slug}": "map_legacy"}
 
 
-async def test_line_with_neither_artwork_nor_map_files_is_not_routed(
+async def test_mapping_missing_at_purchase_can_be_supplied_afterwards(
     client, admin_headers, db, storage, monkeypatch
 ):
-    order, vid, _ = await _paid_order(
+    order, _, slug = await _paid_order(
         client, admin_headers, db, artwork=None, map_urls=["https://files.example/a.png"]
     )
-    await _map_all(client, admin_headers, vid, [])
+    # As if no mapping existed for this order's provider when it was placed.
+    await db.execute(update(OrderPrintFile).values(provider_variant_id=None, urls=[]))
+    await db.flush()
     _Capture.orders = []
     monkeypatch.setattr(registry, "get", lambda name: _Capture())
-    with pytest.raises(MissingPrintFilesError):
+    fulfillment = await fulfillment_service.route(db, UUID(order["id"]), "admin:pytest")
+    line = _Capture.orders[0].lines[0]
+    assert (line.provider_variant_id, line.files) == ("pv-1", ["https://files.example/a.png"])
+    assert fulfillment.raw["files_source"] == {f"S-{slug}": "map_completed"}
+
+
+async def test_mapping_missing_at_purchase_and_still_missing_is_refused(
+    client, admin_headers, db, storage, monkeypatch
+):
+    order, _, _ = await _paid_order(
+        client, admin_headers, db, artwork=None, map_urls=["https://files.example/a.png"]
+    )
+    await db.execute(update(OrderPrintFile).values(provider_variant_id=None, urls=[]))
+    await db.execute(delete(ProviderVariantMap))  # and nobody has mapped it since
+    await db.flush()
+    _Capture.orders = []
+    monkeypatch.setattr(registry, "get", lambda name: _Capture())
+    with pytest.raises(MissingVariantMapError):
         await fulfillment_service.route(db, UUID(order["id"]), "admin:pytest")
-    assert _Capture.orders == []  # nothing was sent to the provider
+    assert _Capture.orders == []

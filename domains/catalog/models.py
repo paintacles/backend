@@ -82,6 +82,33 @@ class ProductImage(IdMixin, Base):
     product: Mapped[Product] = relationship(back_populates="images")
 
 
+class VariantPriceChange(IdMixin, Base):
+    """Append-only trail of retail price edits: who, why, from what to what.
+
+    Foreign keys are SET NULL and the SKU is copied, so the trail outlives the
+    variant it describes.
+    """
+
+    __tablename__ = "variant_price_changes"
+
+    variant_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("variants.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    product_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("products.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    sku: Mapped[str] = mapped_column(String(128), nullable=False)
+    old_price_minor: Mapped[int] = mapped_column(Integer, nullable=False)
+    new_price_minor: Mapped[int] = mapped_column(Integer, nullable=False)
+    old_compare_at_minor: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    new_compare_at_minor: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    actor: Mapped[str] = mapped_column(String(255), nullable=False)
+    reason: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
 class Collection(IdMixin, TimestampMixin, Base):
     __tablename__ = "collections"
 
@@ -94,6 +121,11 @@ class Collection(IdMixin, TimestampMixin, Base):
         cascade="all, delete-orphan",
         order_by="CollectionMember.position",
     )
+
+    @property
+    def smart(self) -> bool:
+        """Rule-driven (membership computed) vs manual (explicit members). Never both."""
+        return self.rule is not None
 
 
 class CollectionMember(IdMixin, Base):

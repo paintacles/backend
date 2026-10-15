@@ -17,6 +17,7 @@ from domains.catalog.models import (
     Product,
     ProductStatus,
     Variant,
+    VariantPriceChange,
 )
 
 _DETAIL = (selectinload(Product.variants), selectinload(Product.images))
@@ -175,3 +176,65 @@ async def collection_slug_exists(db: AsyncSession, slug: str) -> bool:
     return (
         await db.execute(select(Collection.id).where(Collection.slug == slug).limit(1))
     ).scalar_one_or_none() is not None
+
+
+async def list_price_changes(
+    db: AsyncSession, variant_id: UUID, limit: int, offset: int
+) -> tuple[list[VariantPriceChange], int]:
+    where = VariantPriceChange.variant_id == variant_id
+    rows = (
+        await db.execute(
+            select(VariantPriceChange)
+            .where(where)
+            .order_by(VariantPriceChange.created_at.desc(), VariantPriceChange.id.desc())
+            .limit(limit)
+            .offset(offset)
+        )
+    ).scalars()
+    total = await db.scalar(select(func.count()).select_from(VariantPriceChange).where(where))
+    return list(rows), total or 0
+
+
+async def get_collection_by_slug(db: AsyncSession, slug: str) -> Collection | None:
+    result = await db.execute(select(Collection).where(Collection.slug == slug))
+    return result.scalar_one_or_none()
+
+
+async def list_collection_members(
+    db: AsyncSession, collection_id: UUID, limit: int, offset: int, status: ProductStatus | None
+) -> tuple[list[Product], int]:
+    """A manual collection's products in member order. `status` filters items and
+    the total together, so the public cannot count what it cannot see."""
+    base = (
+        select(Product)
+        .join(CollectionMember, CollectionMember.product_id == Product.id)
+        .where(CollectionMember.collection_id == collection_id)
+    )
+    count = (
+        select(func.count())
+        .select_from(Product)
+        .join(CollectionMember, CollectionMember.product_id == Product.id)
+        .where(CollectionMember.collection_id == collection_id)
+    )
+    if status is not None:
+        base = base.where(Product.status == status)
+        count = count.where(Product.status == status)
+    rows = (
+        await db.execute(
+            base.options(*_DETAIL)
+            .order_by(CollectionMember.position, Product.created_at.desc(), Product.id)
+            .limit(limit)
+            .offset(offset)
+        )
+    ).scalars()
+    total = await db.scalar(count)
+    return list(rows), total or 0
+
+
+async def delete_member(db: AsyncSession, collection_id: UUID, product_id: UUID) -> bool:
+    member = await get_member(db, collection_id, product_id)
+    if member is None:
+        return False
+    await db.delete(member)
+    await db.flush()
+    return True

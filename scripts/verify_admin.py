@@ -56,6 +56,11 @@ async def build_paid(c, ha, admin, tag, country="GH", route=True):
     )
     assert rp.status_code == 201, rp.text[:200]
     pid, vid = rp.json()["id"], rp.json()["variants"][0]["id"]
+    await c.put(
+        "/api/v1/fulfillment/variant-map",
+        json={"variant_id": vid, "provider": "test", "provider_variant_id": "pv"},
+        headers=admin,
+    )  # publishing needs a provider mapping
     assert (
         await c.post(f"/api/v1/catalog/products/{pid}/publish", headers=admin)
     ).status_code == 200
@@ -145,6 +150,11 @@ async def main() -> None:
             headers=admin,
         )
         pid, vid = rp.json()["id"], rp.json()["variants"][0]["id"]
+        await c.put(
+            "/api/v1/fulfillment/variant-map",
+            json={"variant_id": vid, "provider": "test", "provider_variant_id": "pv"},
+            headers=admin,
+        )  # publishing needs a provider mapping
         await c.post(f"/api/v1/catalog/products/{pid}/publish", headers=admin)
         ra2 = await c.post(
             "/api/v1/customers/me/addresses",

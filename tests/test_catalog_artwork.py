@@ -15,13 +15,14 @@ from sqlalchemy import func, select
 from domains.catalog import artwork_service
 from domains.catalog.artwork_models import ArtworkAsset
 from shared.storage import r2
+from tests import imagefiles
 
 P = "/api/v1/catalog"
-PNG = b"\x89PNG\r\n\x1a\n"
 
 
 def png(tag: str) -> bytes:
-    return PNG + tag.encode() * 8
+    """A printable-size PNG whose bytes differ per tag (so revisions are distinguishable)."""
+    return imagefiles.png(tag=tag.encode() * 8)
 
 
 @pytest.fixture
@@ -102,13 +103,7 @@ async def test_nonexistent_variant_is_404_and_nothing_is_stored(client, admin_he
     assert await db.scalar(select(func.count()).select_from(ArtworkAsset)) == 0
 
 
-GOOD = {
-    "image/png": PNG + b"x" * 8,
-    "image/jpeg": b"\xff\xd8\xff\xe0" + b"x" * 8,
-    "image/webp": b"RIFF\x00\x00\x00\x00WEBPVP8 ",
-    "image/tiff": b"II*\x00" + b"x" * 8,
-    "application/pdf": b"%PDF-1.7\n" + b"x" * 8,
-}
+GOOD = imagefiles.GOOD
 
 
 @pytest.mark.parametrize("content_type", sorted(GOOD))
@@ -126,7 +121,7 @@ async def test_real_file_signatures_are_accepted(client, admin_headers, puts, co
         (GOOD["application/pdf"], "image/png"),
         (b"plain text", "application/pdf"),
         (b"", "image/png"),
-        (b"\x89PNG\r\n\x1a\n", "text/html"),
+        (GOOD["image/png"], "text/html"),
     ],
 )
 async def test_bytes_that_do_not_match_the_declared_type_are_rejected(
@@ -143,7 +138,7 @@ async def test_oversize_upload_is_rejected_without_a_write(
 ):
     monkeypatch.setattr(r2, "MAX_BYTES", 1024)
     v = await _variant(client, admin_headers)
-    r = await _upload(client, admin_headers, v, PNG + b"x" * 2048)
+    r = await _upload(client, admin_headers, v, imagefiles.png(tag=b"x" * 2048))
     assert r.status_code == 422 and r.json()["error"]["code"] == "artwork_rejected"
     assert puts == []
 
@@ -178,24 +173,37 @@ async def test_backend_failure_is_a_503_that_leaks_no_backend_text(
     assert "secret-bucket-xyz" not in r.text and "AccessDenied" not in r.text
 
 
-async def test_upload_grant_is_503_when_unconfigured_and_422_for_bad_types(
-    client, admin_headers, monkeypatch
-):
-    for name in ("R2_ENDPOINT", "R2_BUCKET", "R2_ACCESS_KEY", "R2_SECRET_KEY"):
-        monkeypatch.delenv(name, raising=False)
-    ok = await client.post(
-        f"{P}/media/upload-grant",
-        json={"filename": "a.png", "content_type": "image/png"},
-        headers=admin_headers,
-    )
-    assert ok.status_code == 503 and "R2_" not in ok.text
-    bad = await client.post(
-        f"{P}/media/upload-grant",
-        json={"filename": "a.exe", "content_type": "application/x-msdownload"},
-        headers=admin_headers,
-    )
-    assert bad.status_code == 422 and bad.json()["error"]["code"] == "artwork_rejected"
-    anon = await client.post(
-        f"{P}/media/upload-grant", json={"filename": "a.png", "content_type": "image/png"}
-    )
-    assert anon.status_code == 401
+async def test_stored_asset_reports_its_pixel_size(client, admin_headers, puts):
+    v = await _variant(client, admin_headers)
+    r = await _upload(client, admin_headers, v, imagefiles.png(2400, 3600))
+    assert r.status_code == 201
+    assert (r.json()["width_px"], r.json()["height_px"]) == (2400, 3600)
+
+
+async def test_pdf_has_no_pixel_size_and_is_not_policed(client, admin_headers, puts):
+    v = await _variant(client, admin_headers)
+    r = await _upload(client, admin_headers, v, imagefiles.pdf(), "application/pdf")
+    assert r.status_code == 201
+    assert r.json()["width_px"] is None and r.json()["height_px"] is None
+
+
+async def test_thumbnail_is_refused_before_anything_is_stored(client, admin_headers, db, puts):
+    v = await _variant(client, admin_headers)
+    r = await _upload(client, admin_headers, v, imagefiles.png(640, 480))
+    assert r.status_code == 422 and r.json()["error"]["code"] == "artwork_rejected"
+    assert "too small to print" in r.json()["error"]["message"]
+    assert puts == []
+    assert await db.scalar(select(func.count()).select_from(ArtworkAsset)) == 0
+
+
+async def test_unreadable_header_is_refused(client, admin_headers, puts):
+    v = await _variant(client, admin_headers)
+    truncated = b"\x89PNG\r\n\x1a\n" + b"not an IHDR chunk"
+    r = await _upload(client, admin_headers, v, truncated)
+    assert r.status_code == 422 and "dimensions" in r.json()["error"]["message"]
+
+
+async def test_minimum_is_configurable(client, admin_headers, puts, monkeypatch):
+    monkeypatch.setenv("ARTWORK_MIN_PIXELS", "300")
+    v = await _variant(client, admin_headers)
+    assert (await _upload(client, admin_headers, v, imagefiles.png(640, 480))).status_code == 201

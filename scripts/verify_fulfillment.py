@@ -59,6 +59,11 @@ async def build_paid_order(c, headers, admin, tag):
     )
     assert rp.status_code == 201, rp.text[:200]
     pid, vid = rp.json()["id"], rp.json()["variants"][0]["id"]
+    await c.put(
+        "/api/v1/fulfillment/variant-map",
+        json={"variant_id": vid, "provider": "test", "provider_variant_id": "pv"},
+        headers=admin,
+    )  # publishing needs a provider mapping
     assert (
         await c.post(f"/api/v1/catalog/products/{pid}/publish", headers=admin)
     ).status_code == 200

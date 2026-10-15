@@ -5,10 +5,9 @@ see every product in full; everyone else sees only active products, in the
 storefront view (no provider ids, cost, safety raw, or sync internals).
 """
 
-import secrets
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Request, UploadFile, status
+from fastapi import APIRouter, Depends, File, Request, Response, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.db import get_db
@@ -25,24 +24,45 @@ from domains.catalog.artwork_schemas import (
     UploadGrantResponse,
 )
 from domains.catalog.errors import (
+    BelowCostError,
+    CollectionIsSmartError,
+    CollectionNotFoundError,
+    GrantExpiredError,
+    GrantNotFoundError,
+    GrantRejectedError,
     IllegalStatusTransitionError,
     ImageVariantMismatchError,
+    InvalidVariantError,
+    MemberNotFoundError,
     PositionConflictError,
+    PriceChangeUnconfirmedError,
+    ProductArchivedError,
     ProductNotFoundError,
     ProductNotSellableError,
+    ProviderOwnedFieldError,
     SkuConflictError,
     SlugConflictError,
+    UploadMissingError,
+    VariantNotDeletableError,
     VariantNotFoundError,
+    VariantOrderMismatchError,
 )
 from domains.catalog.models import ProductStatus
 from domains.catalog.schemas import (
     CollectionCreate,
+    CollectionMemberAdd,
+    CollectionMemberResponse,
     CollectionResponse,
     ImageCreate,
     ImageResponse,
+    PriceChangeResponse,
     ProductCreate,
     ProductResponse,
     ProductUpdate,
+    VariantAdd,
+    VariantOrder,
+    VariantResponse,
+    VariantUpdate,
 )
 from domains.orders.errors import OrderNotFoundError
 from shared.storage import r2
@@ -276,6 +296,130 @@ async def add_image(
         ) from exc
 
 
+@router.post("/products/{product_id}/variants", response_model=VariantResponse, status_code=201)
+@limit("default")
+async def add_variant(
+    request: Request,
+    product_id: UUID,
+    body: VariantAdd,
+    payload: TokenPayload = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> VariantResponse:
+    _ = request
+    _ = payload
+    try:
+        return await service.add_variant(db, product_id, body)
+    except ProductNotFoundError as exc:
+        raise _error(status.HTTP_404_NOT_FOUND, "product_not_found", str(exc)) from exc
+    except ProductArchivedError as exc:
+        raise _error(status.HTTP_409_CONFLICT, "product_archived", str(exc)) from exc
+    except (SkuConflictError, PositionConflictError) as exc:
+        raise _error(status.HTTP_409_CONFLICT, "variant_conflict", str(exc)) from exc
+
+
+@router.put("/products/{product_id}/variants/order", response_model=list[VariantResponse])
+@limit("default")
+async def reorder_variants(
+    request: Request,
+    product_id: UUID,
+    body: VariantOrder,
+    payload: TokenPayload = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> list[VariantResponse]:
+    """Set the complete display order. `variant_ids` must list every variant once."""
+    _ = request
+    _ = payload
+    try:
+        return await service.reorder_variants(db, product_id, body.variant_ids)
+    except ProductNotFoundError as exc:
+        raise _error(status.HTTP_404_NOT_FOUND, "product_not_found", str(exc)) from exc
+    except ProductArchivedError as exc:
+        raise _error(status.HTTP_409_CONFLICT, "product_archived", str(exc)) from exc
+    except VariantOrderMismatchError as exc:
+        raise _error(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "variant_order_mismatch", str(exc)
+        ) from exc
+
+
+@router.patch("/variants/{variant_id}", response_model=VariantResponse)
+@limit("default")
+async def update_variant(
+    request: Request,
+    variant_id: UUID,
+    body: VariantUpdate,
+    payload: TokenPayload = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> VariantResponse:
+    _ = request
+    try:
+        return await service.update_variant(db, variant_id, body, actor=f"admin:{payload.sub}")
+    except VariantNotFoundError as exc:
+        raise _error(status.HTTP_404_NOT_FOUND, "variant_not_found", str(exc)) from exc
+    except ProductArchivedError as exc:
+        raise _error(status.HTTP_409_CONFLICT, "product_archived", str(exc)) from exc
+    except PositionConflictError as exc:
+        raise _error(status.HTTP_409_CONFLICT, "variant_conflict", str(exc)) from exc
+    except ProviderOwnedFieldError as exc:
+        raise AppError(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            code="provider_owned_field",
+            message=str(exc),
+            field=exc.field,
+        ) from exc
+    except PriceChangeUnconfirmedError as exc:
+        raise _error(status.HTTP_422_UNPROCESSABLE_CONTENT, "unconfirmed", str(exc)) from exc
+    except BelowCostError as exc:
+        raise _error(status.HTTP_422_UNPROCESSABLE_CONTENT, "below_cost", str(exc)) from exc
+    except ProductNotSellableError as exc:
+        raise AppError(
+            status_code=status.HTTP_409_CONFLICT,
+            code="product_not_sellable",
+            message=str(exc),
+            meta={"reasons": exc.reasons},
+        ) from exc
+    except InvalidVariantError as exc:
+        raise _error(status.HTTP_422_UNPROCESSABLE_CONTENT, "invalid_variant", str(exc)) from exc
+
+
+@router.delete("/variants/{variant_id}", status_code=204)
+@limit("default")
+async def delete_variant(
+    request: Request,
+    variant_id: UUID,
+    payload: TokenPayload = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    _ = request
+    _ = payload
+    try:
+        await service.delete_variant(db, variant_id)
+    except VariantNotFoundError as exc:
+        raise _error(status.HTTP_404_NOT_FOUND, "variant_not_found", str(exc)) from exc
+    except VariantNotDeletableError as exc:
+        raise _error(status.HTTP_409_CONFLICT, "variant_not_deletable", str(exc)) from exc
+
+
+@router.get(
+    "/variants/{variant_id}/price-history", response_model=PaginatedResponse[PriceChangeResponse]
+)
+@limit("default")
+async def variant_price_history(
+    request: Request,
+    variant_id: UUID,
+    params: PaginationParams = Depends(pagination),
+    payload: TokenPayload = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> PaginatedResponse[PriceChangeResponse]:
+    """Who changed this variant's price, when, why, and from what to what."""
+    _ = request
+    _ = payload
+    try:
+        items, total = await service.price_history(db, variant_id, params.page, params.page_size)
+    except VariantNotFoundError as exc:
+        raise _error(status.HTTP_404_NOT_FOUND, "variant_not_found", str(exc)) from exc
+    return PaginatedResponse.build(items, total, params)
+
+
 @router.post("/variants/{variant_id}/artwork", response_model=ArtworkResponse, status_code=201)
 @limit("default")
 async def upload_artwork(
@@ -349,28 +493,168 @@ async def list_collections(
     return PaginatedResponse.build(items, total, params)
 
 
+@router.get("/collections/slug/{slug}", response_model=CollectionResponse)
+@limit("default")
+async def get_collection_by_slug(
+    request: Request, slug: str, db: AsyncSession = Depends(get_db)
+) -> CollectionResponse:
+    _ = request
+    try:
+        return await service.get_collection_by_slug(db, slug)
+    except CollectionNotFoundError as exc:
+        raise _error(status.HTTP_404_NOT_FOUND, "collection_not_found", str(exc)) from exc
+
+
+@router.get("/collections/{collection_id}", response_model=CollectionResponse)
+@limit("default")
+async def get_collection(
+    request: Request, collection_id: UUID, db: AsyncSession = Depends(get_db)
+) -> CollectionResponse:
+    _ = request
+    try:
+        return await service.get_collection(db, collection_id)
+    except CollectionNotFoundError as exc:
+        raise _error(status.HTTP_404_NOT_FOUND, "collection_not_found", str(exc)) from exc
+
+
+@router.get(
+    "/collections/{collection_id}/products",
+    response_model=PaginatedResponse[ProductResponse | dict],
+)
+@limit("default")
+async def list_collection_products(
+    request: Request,
+    collection_id: UUID,
+    params: PaginationParams = Depends(pagination),
+    db: AsyncSession = Depends(get_db),
+):
+    """The collection's products. Like every product read: admins see all of them
+    in full, everyone else only active products in the storefront view."""
+    is_admin = _optional_admin(request) is not None
+    try:
+        collection = await service.get_collection(db, collection_id)
+    except CollectionNotFoundError as exc:
+        raise _error(status.HTTP_404_NOT_FOUND, "collection_not_found", str(exc)) from exc
+    items, total = await service.collection_products(
+        db, collection, params.page, params.page_size, None if is_admin else ProductStatus.ACTIVE
+    )
+    return PaginatedResponse.build([_view(p, is_admin) for p in items], total, params)
+
+
+@router.post(
+    "/collections/{collection_id}/products",
+    response_model=CollectionMemberResponse,
+    status_code=201,
+)
+@limit("default")
+async def add_collection_product(
+    request: Request,
+    response: Response,
+    collection_id: UUID,
+    body: CollectionMemberAdd,
+    payload: TokenPayload = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> CollectionMemberResponse:
+    """Add a product to a manual collection. 201 when added, 200 if it was already in."""
+    _ = request
+    _ = payload
+    try:
+        member, created = await service.add_member(
+            db, collection_id, body.product_id, body.position
+        )
+    except CollectionNotFoundError as exc:
+        raise _error(status.HTTP_404_NOT_FOUND, "collection_not_found", str(exc)) from exc
+    except ProductNotFoundError as exc:
+        raise _error(status.HTTP_404_NOT_FOUND, "product_not_found", str(exc)) from exc
+    except CollectionIsSmartError as exc:
+        raise _error(status.HTTP_409_CONFLICT, "collection_is_smart", str(exc)) from exc
+    response.status_code = status.HTTP_201_CREATED if created else status.HTTP_200_OK
+    return member
+
+
+@router.delete("/collections/{collection_id}/products/{product_id}", status_code=204)
+@limit("default")
+async def remove_collection_product(
+    request: Request,
+    collection_id: UUID,
+    product_id: UUID,
+    payload: TokenPayload = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    _ = request
+    _ = payload
+    try:
+        await service.remove_member(db, collection_id, product_id)
+    except CollectionNotFoundError as exc:
+        raise _error(status.HTTP_404_NOT_FOUND, "collection_not_found", str(exc)) from exc
+    except MemberNotFoundError as exc:
+        raise _error(status.HTTP_404_NOT_FOUND, "member_not_found", str(exc)) from exc
+    except CollectionIsSmartError as exc:
+        raise _error(status.HTTP_409_CONFLICT, "collection_is_smart", str(exc)) from exc
+
+
 @router.post("/media/upload-grant", response_model=UploadGrantResponse)
 @limit("default")
 async def upload_grant(
     request: Request,
     body: UploadGrantRequest,
     payload: TokenPayload = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
 ) -> UploadGrantResponse:
-    """Presigned PUT URL for large artwork (browser → R2 direct). Only the
-    declared content type is checked here. Nothing inspects, registers, or
-    expires the uploaded object afterwards: it is not artwork until a
-    validating route accepts it."""
+    """Signed PUT URL so a browser can send large artwork straight to storage.
+
+    The object is not artwork until `POST /media/upload-grant/{id}/finalize`
+    inspects it. The client must send the same Content-Type it asked for.
+    """
     _ = request
-    _ = payload
-    if body.content_type not in r2.ALLOWED_CONTENT_TYPES:
-        raise _error(
-            status.HTTP_422_UNPROCESSABLE_CONTENT,
-            "artwork_rejected",
-            f"content type not allowed: {body.content_type}",
-        )
-    key = f"uploads/{secrets.token_hex(16)}"
     try:
-        url = r2.presigned_upload_url(key, body.content_type)
+        grant, url = await artwork_service.create_grant(
+            db, body.variant_id, body.content_type, actor=f"admin:{payload.sub}"
+        )
+    except VariantNotFoundError as exc:
+        raise _error(status.HTTP_404_NOT_FOUND, "variant_not_found", str(exc)) from exc
     except r2.StorageUnavailableError as exc:
         raise _error(status.HTTP_503_SERVICE_UNAVAILABLE, "storage_unavailable", str(exc)) from exc
-    return UploadGrantResponse(storage_key=key, upload_url=url)
+    except r2.StorageError as exc:
+        raise _error(status.HTTP_422_UNPROCESSABLE_CONTENT, "artwork_rejected", str(exc)) from exc
+    return UploadGrantResponse(
+        grant_id=grant.id,
+        storage_key=grant.storage_key,
+        upload_url=url,
+        expires_at=grant.expires_at,
+        max_bytes=r2.MAX_BYTES,
+    )
+
+
+@router.post("/media/upload-grant/{grant_id}/finalize", response_model=ArtworkResponse)
+@limit("default")
+async def finalize_upload(
+    request: Request,
+    response: Response,
+    grant_id: UUID,
+    payload: TokenPayload = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> ArtworkResponse:
+    """Inspect an uploaded object and register it as the variant's newest artwork.
+
+    201 when a revision was created, 200 when the grant was already finalized or
+    the bytes are already the variant's current artwork.
+    """
+    _ = request
+    _ = payload
+    try:
+        asset, created = await artwork_service.finalize_grant(db, grant_id)
+    except GrantNotFoundError as exc:
+        raise _error(status.HTTP_404_NOT_FOUND, "grant_not_found", str(exc)) from exc
+    except GrantExpiredError as exc:
+        raise _error(status.HTTP_410_GONE, "grant_expired", str(exc)) from exc
+    except GrantRejectedError as exc:
+        raise _error(status.HTTP_409_CONFLICT, "grant_rejected", str(exc)) from exc
+    except UploadMissingError as exc:
+        raise _error(status.HTTP_409_CONFLICT, "upload_missing", str(exc)) from exc
+    except r2.StorageUnavailableError as exc:
+        raise _error(status.HTTP_503_SERVICE_UNAVAILABLE, "storage_unavailable", str(exc)) from exc
+    except r2.StorageError as exc:
+        raise _error(status.HTTP_422_UNPROCESSABLE_CONTENT, "artwork_rejected", str(exc)) from exc
+    response.status_code = status.HTTP_201_CREATED if created else status.HTTP_200_OK
+    return asset
