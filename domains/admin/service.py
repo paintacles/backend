@@ -279,6 +279,9 @@ async def printify_refresh(
             size_guide = await adapter.get_size_guide(blueprint_id=raw["blueprint_id"])
         except Exception:  # noqa: BLE001
             size_guide = None
+    # Lock only after the provider answered: the row lock must not span HTTP calls.
+    # (With mirror_images the image downloads still run under it, by design.)
+    product = await catalog_service.get_by_id(db, product_id, for_update=True)
     report = await printify_sync.apply_content_sync(
         db, product, raw, size_guide, mirror_images=mirror_images
     )
@@ -302,6 +305,7 @@ async def printify_availability(
         raise ValueError("product is not linked to Printify")
     adapter = registry.get("printify")
     raw = await adapter.get_shop_product(printify_product_id=str(pid))
+    product = await catalog_service.get_by_id(db, product_id, for_update=True)
     report = await printify_sync.apply_availability_sync(db, product, raw)
     return product, report
 

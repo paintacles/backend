@@ -7,11 +7,18 @@ checkout — missing key is 400, replay returns the same order.
 | Method | Path | Auth | Body | Success | Errors |
 |---|---|---|---|---|---|
 | POST | `/carts` | customer | — | 201 cart | — |
-| POST | `/carts/{id}/items` | customer (owner) | `{variant_id, quantity 1–99}` | 200 cart (upsert, capped 99) | 404 `cart_not_found`, 409 `cart_converted` |
+| POST | `/carts/{id}/items` | customer (owner) | `{variant_id, quantity 1–99}` | 200 cart (upsert, capped 99) | 404 `cart_not_found`, 409 `cart_converted`, 409 `variant_unavailable` |
 | POST | `/checkout` | customer + `Idempotency-Key` | `{cart_id, address_id, currency}` | 201 order (frozen breakdown + snapshots) | 400 `idempotency_key_required`, 404 cart/address, 409 `cart_unusable`/`variant_unavailable` |
 | GET | `?page=&page_size=` | customer | — | 200 paginated (items + customer-safe events) | — |
 | GET | `/{id}` | customer (owner) | — | 200 order + customer-safe events (see below) | 404 `order_not_found` |
 | POST | `/{id}/cancel` | customer (owner) | none | 200 cancelled (a paid order also gets a refund **request** for admin approval, see payments.md) | 404, 409 `illegal_transition` |
+
+**Sellable rule.** A variant can be carted and checked out only if its product
+is active and the variant is listed, reported available by the provider, and
+priced at least 1 minor unit. It is judged when the item is added and again at
+checkout (a cart can outlive an availability change). A replay of an existing
+checkout key returns the original order even if availability has since
+changed. The storefront view's `available` flag is this same rule.
 
 Order machine: `pending_payment → paid → routed → fulfilled`, with
 `cancelled`/`refunded` exits. Cancel allowed pre-route only. Events are

@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.config import SUPPORTED_CURRENCIES
 from domains.catalog import repository as catalog_repo
+from domains.catalog import rules
 from domains.catalog.models import ProductStatus
 from domains.customers import repository as customers_repo
 from domains.customers.errors import AddressNotFoundError
@@ -74,6 +75,13 @@ async def add_item(db: AsyncSession, customer_id: UUID, cart_id: UUID, data: Car
         raise CartNotFoundError(cart_id)
     if cart.status != CartStatus.ACTIVE:
         raise CartConvertedError(cart_id)
+    # Same rule checkout enforces: an unknown, unpublished, retired or unavailable
+    # variant never enters a cart, so the customer hears about it up front.
+    found = (await catalog_repo.get_variants_with_status(db, [data.variant_id])).get(
+        data.variant_id
+    )
+    if found is None or found[1] != ProductStatus.ACTIVE or not rules.is_sellable(found[0]):
+        raise VariantUnavailableError(data.variant_id)
     existing = await repository.get_cart_item(db, cart.id, data.variant_id)
     if existing is None:
         db.add(CartItem(cart_id=cart.id, variant_id=data.variant_id, quantity=data.quantity))
@@ -120,7 +128,8 @@ async def checkout(
         if found is None:
             raise VariantUnavailableError(item.variant_id)
         variant, status = found
-        if status != ProductStatus.ACTIVE:
+        # The cart may predate a retirement or an availability flip: re-judge now.
+        if status != ProductStatus.ACTIVE or not rules.is_sellable(variant):
             raise VariantUnavailableError(item.variant_id)
         lines.append(
             PricedLine(sku=variant.sku, quantity=item.quantity, unit_minor=variant.price_minor)

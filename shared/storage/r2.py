@@ -7,8 +7,10 @@ in threads (boto3 is blocking) via the async wrappers.
 
 import asyncio
 import hashlib
+import logging
 import mimetypes
 import os
+from collections.abc import Callable
 from typing import Any
 
 import boto3
@@ -23,9 +25,29 @@ ALLOWED_CONTENT_TYPES = {
 }
 MAX_BYTES = 100 * 1024 * 1024  # 100 MiB per file
 
+log = logging.getLogger("paintacles.storage")
+
+# Leading-bytes check per declared type. The content type is client-supplied, so
+# on its own it proves nothing about the bytes we are about to store and print.
+_SIGNATURES: dict[str, Callable[[bytes], bool]] = {
+    "image/png": lambda d: d.startswith(b"\x89PNG\r\n\x1a\n"),
+    "image/jpeg": lambda d: d.startswith(b"\xff\xd8\xff"),
+    "image/webp": lambda d: d[:4] == b"RIFF" and d[8:12] == b"WEBP",
+    "image/tiff": lambda d: d[:4] in (b"II*\x00", b"MM\x00*"),
+    "application/pdf": lambda d: b"%PDF-" in d[:1024],
+}
+
 
 class StorageError(Exception):
-    pass
+    """The upload itself is unacceptable (type, size, content). A client error."""
+
+
+class StorageUnavailableError(StorageError):
+    """The storage backend is misconfigured or failing. A server-side condition:
+    the message is fixed and generic, details go to the log only."""
+
+    def __init__(self) -> None:
+        super().__init__("storage backend unavailable")
 
 
 def _config() -> tuple[str, str, str, str]:
@@ -34,7 +56,8 @@ def _config() -> tuple[str, str, str, str]:
     key = os.getenv("R2_ACCESS_KEY", "")
     secret = os.getenv("R2_SECRET_KEY", "")
     if not (endpoint and bucket and key and secret):
-        raise StorageError("R2_ENDPOINT/R2_BUCKET/R2_ACCESS_KEY/R2_SECRET_KEY must all be set")
+        log.error("R2_ENDPOINT/R2_BUCKET/R2_ACCESS_KEY/R2_SECRET_KEY must all be set")
+        raise StorageUnavailableError()
     return endpoint, bucket, key, secret
 
 
@@ -57,6 +80,8 @@ def validate_upload(data: bytes, content_type: str) -> str:
         raise StorageError(f"file too large: {len(data)} > {MAX_BYTES}")
     if not data:
         raise StorageError("empty file")
+    if not _SIGNATURES[content_type](data):
+        raise StorageError(f"file content does not match declared type: {content_type}")
     return ALLOWED_CONTENT_TYPES[content_type]
 
 
@@ -70,7 +95,8 @@ def put_bytes(key: str, data: bytes, content_type: str) -> None:
     try:
         _client().put_object(Bucket=bucket, Key=key, Body=data, ContentType=content_type)
     except (BotoCoreError, ClientError) as exc:
-        raise StorageError(f"upload failed: {exc}") from exc
+        log.error("r2 put_object failed: %s", exc)
+        raise StorageUnavailableError() from exc
 
 
 def get_bytes(key: str) -> bytes:
@@ -79,13 +105,15 @@ def get_bytes(key: str) -> bytes:
         body = _client().get_object(Bucket=bucket, Key=key)["Body"]
         return body.read()
     except (BotoCoreError, ClientError) as exc:
-        raise StorageError(f"fetch failed: {exc}") from exc
+        log.error("r2 get_object failed: %s", exc)
+        raise StorageUnavailableError() from exc
 
 
 def public_url(key: str) -> str:
     base = os.getenv("R2_PUBLIC_BASE", "").rstrip("/")
     if not base:
-        raise StorageError("R2_PUBLIC_BASE is not set")
+        log.error("R2_PUBLIC_BASE is not set")
+        raise StorageUnavailableError()
     return f"{base}/{key}"
 
 
@@ -98,7 +126,8 @@ def presigned_upload_url(key: str, content_type: str, expires_in: int = 3600) ->
             ExpiresIn=expires_in,
         )
     except (BotoCoreError, ClientError) as exc:
-        raise StorageError(f"presign failed: {exc}") from exc
+        log.error("r2 presign failed: %s", exc)
+        raise StorageUnavailableError() from exc
 
 
 def content_type_for(filename: str) -> str | None:
@@ -121,13 +150,15 @@ def presigned_download_url(key: str, expires_in: int = 3600) -> str:
             "get_object", Params={"Bucket": bucket, "Key": key}, ExpiresIn=expires_in
         )
     except (BotoCoreError, ClientError) as exc:
-        raise StorageError(f"presign failed: {exc}") from exc
+        log.error("r2 presign failed: %s", exc)
+        raise StorageUnavailableError() from exc
 
 
 __all__ = [
     "ALLOWED_CONTENT_TYPES",
     "MAX_BYTES",
     "StorageError",
+    "StorageUnavailableError",
     "aget_bytes",
     "aput_bytes",
     "content_type_for",

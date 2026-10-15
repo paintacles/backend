@@ -62,6 +62,8 @@ async def add_item(
         raise AppError(status.HTTP_404_NOT_FOUND, "cart_not_found", str(exc)) from exc
     except CartConvertedError as exc:
         raise AppError(status.HTTP_409_CONFLICT, "cart_converted", str(exc)) from exc
+    except VariantUnavailableError as exc:
+        raise AppError(status.HTTP_409_CONFLICT, "variant_unavailable", str(exc)) from exc
 
 
 @router.post("/checkout", response_model=OrderResponse, status_code=201)

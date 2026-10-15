@@ -1,9 +1,10 @@
 """Artwork assets: immutable, content-addressed revisions.
 
 Every upload is validated (type, size), hashed (SHA-256), and stored under
-an immutable key. Re-uploading the same bytes yields the same key
-(deduplication). Replacing artwork always creates a NEW revision — frozen
-order snapshots reference the old key forever.
+an immutable content-addressed key, so identical bytes share one stored
+object. Each owner still gets its OWN row per revision: uploading the same
+bytes to a second variant, or re-uploading an older file, creates a new
+revision for that owner. Frozen order snapshots reference old rows forever.
 """
 
 import uuid
@@ -21,7 +22,8 @@ class ArtworkAsset(IdMixin, TimestampMixin, Base):
     # What this revision was uploaded for (product art, order print file…).
     owner_type: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
     owner_id: Mapped[uuid.UUID] = mapped_column(nullable=False, index=True)
-    storage_key: Mapped[str] = mapped_column(String(1024), unique=True, nullable=False)
+    # Not unique: the object is shared across owners and revisions (see module docstring).
+    storage_key: Mapped[str] = mapped_column(String(1024), index=True, nullable=False)
     sha256: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     byte_size: Mapped[int] = mapped_column(Integer, nullable=False)
     content_type: Mapped[str] = mapped_column(String(128), nullable=False)

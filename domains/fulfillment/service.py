@@ -12,6 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from domains.catalog import artwork_service
 from domains.fulfillment import repository
 from domains.fulfillment.adapters import registry
 from domains.fulfillment.errors import (
@@ -68,6 +69,7 @@ async def route(db: AsyncSession, order_id: UUID, actor: str) -> Fulfillment:
 
     adapter = registry.get(order.provider)
     lines: list[FulfillmentLine] = []
+    files_source: dict[str, str] = {}
     for item in order.items:
         if item.variant_id is None:
             # Legacy line whose variant was deleted: unroutable, loudly.
@@ -75,7 +77,13 @@ async def route(db: AsyncSession, order_id: UUID, actor: str) -> Fulfillment:
         mapping = await repository.get_map(db, item.variant_id, order.provider)
         if mapping is None:
             raise MissingVariantMapError(str(item.variant_id), order.provider)
-        files = [str(u) for u in mapping.print_files.get("urls", [])]
+        # The artwork frozen onto the order line wins: the map is mutable and may
+        # have changed since the customer bought. The map's files remain only for
+        # lines that never had artwork uploaded.
+        files = await artwork_service.frozen_urls_for_item(db, item.id)
+        files_source[item.sku] = "snapshot" if files else "map"
+        if not files:
+            files = [str(u) for u in mapping.print_files.get("urls", [])]
         if adapter.name != "test" and not files:
             raise MissingPrintFilesError(item.variant_id)
         lines.append(
@@ -117,7 +125,11 @@ async def route(db: AsyncSession, order_id: UUID, actor: str) -> Fulfillment:
         tracking_number=created.tracking_number,
         tracking_url=created.tracking_url,
         carrier=created.carrier,
-        raw={"create": created.raw, "shipping_method": 1 if order.provider == "printify" else None},
+        raw={
+            "create": created.raw,
+            "shipping_method": 1 if order.provider == "printify" else None,
+            "files_source": files_source,
+        },
     )
     await repository.save(db, fulfillment)
     await orders_service.mark_routed(db, order.id, actor)

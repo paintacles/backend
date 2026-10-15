@@ -11,6 +11,7 @@ import sys
 
 os.environ["DATABASE_URL"] = "sqlite+aiosqlite:////tmp/opencode/paint_catalog_check.db"
 os.environ["SECRET_KEY"] = "dev-only-test-secret-padded-to-32b"
+os.environ["IMAGE_HOST_ALLOWLIST"] = "cdn.test"  # image hosts fail closed without an allowlist
 try:
     os.remove("/tmp/opencode/paint_catalog_check.db")
 except FileNotFoundError:
@@ -57,7 +58,8 @@ async def main() -> None:
         r = await c.post("/api/v1/catalog/products", json=body, headers=admin)
         check("create 201 with variants", r.status_code == 201, r.status_code)
         pid = r.json()["id"]
-        assert len(r.json()["variants"]) == 2
+        variants = r.json()["variants"]
+        assert len(variants) == 2
         assert r.json()["status"] == "draft"
 
         r = await c.post("/api/v1/catalog/products", json=body, headers=admin)
@@ -76,16 +78,31 @@ async def main() -> None:
         )
 
         r = await c.get("/api/v1/catalog/products/slug/midnight-poster")
+        check("public read of a draft is 404", r.status_code == 404, r.status_code)
+        r = await c.get("/api/v1/catalog/products/slug/midnight-poster", headers=admin)
+        check("admin read sees metafields", "metafields" in r.json(), r.status_code)
+
+        r = await c.post(f"/api/v1/catalog/products/{pid}/publish", headers=admin)
+        check(
+            "publish without a mapping 409",
+            r.status_code == 409 and r.json()["error"]["code"] == "product_not_sellable",
+            r.status_code,
+        )
+        for v in variants:
+            await c.put(
+                "/api/v1/fulfillment/variant-map",
+                json={"variant_id": v["id"], "provider": "test", "provider_variant_id": "pv"},
+                headers=admin,
+            )
+        r = await c.post(f"/api/v1/catalog/products/{pid}/publish", headers=admin)
+        check("publish draft->active", r.status_code == 200 and r.json()["status"] == "active")
+
+        r = await c.get("/api/v1/catalog/products/slug/midnight-poster")
         check(
             "public read hides metafields",
             r.status_code == 200 and r.json()["id"] == pid and "metafields" not in r.json(),
             r.status_code,
         )
-        r = await c.get("/api/v1/catalog/products/slug/midnight-poster", headers=admin)
-        check("admin read sees metafields", "metafields" in r.json(), r.status_code)
-
-        r = await c.post(f"/api/v1/catalog/products/{pid}/publish", headers=admin)
-        check("publish draft->active", r.status_code == 200 and r.json()["status"] == "active")
 
         r = await c.post(f"/api/v1/catalog/products/{pid}/publish", headers=admin)
         check(
@@ -99,9 +116,7 @@ async def main() -> None:
         r = await c.post(f"/api/v1/catalog/products/{pid}/archive", headers=admin)
         check("archive active->archived", r.status_code == 200)
 
-        vid = (await c.get("/api/v1/catalog/products/slug/midnight-poster")).json()["variants"][0][
-            "id"
-        ]
+        vid = variants[0]["id"]
         r = await c.post(
             f"/api/v1/catalog/products/{pid}/images",
             json={"url": "https://cdn.test/mp-a2.png", "alt": "front", "variant_id": vid},
@@ -129,7 +144,7 @@ async def main() -> None:
         )
         check("create collection 201", r.status_code == 201, r.status_code)
 
-        r = await c.get("/api/v1/catalog/products?page=1&page_size=1")
+        r = await c.get("/api/v1/catalog/products?page=1&page_size=1", headers=admin)
         j = r.json()
         check(
             "paginated list",

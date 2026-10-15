@@ -1,7 +1,8 @@
 """Catalog routes: HTTP translation only — no queries, no business rules.
 
-Auth note: admin guards land with the admin surface (plan task 17);
-until then writes are open in dev. Reads are public by design.
+Every write requires the admin role. Reads are public but role-aware: admins
+see every product in full; everyone else sees only active products, in the
+storefront view (no provider ids, cost, safety raw, or sync internals).
 """
 
 import secrets
@@ -13,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from core.db import get_db
 from core.dependencies import require_admin, require_customer
 from core.errors import AppError
-from core.pagination import PaginatedResponse, PaginationParams
+from core.pagination import PaginatedResponse, PaginationParams, pagination
 from core.rate_limit import limit
 from core.security import Role, TokenPayload, verify_token
 from domains.catalog import artwork_service, service
@@ -28,8 +29,10 @@ from domains.catalog.errors import (
     ImageVariantMismatchError,
     PositionConflictError,
     ProductNotFoundError,
+    ProductNotSellableError,
     SkuConflictError,
     SlugConflictError,
+    VariantNotFoundError,
 )
 from domains.catalog.models import ProductStatus
 from domains.catalog.schemas import (
@@ -65,14 +68,21 @@ def _optional_admin(request: Request) -> TokenPayload | None:
     return payload if payload.role == Role.ADMIN else None
 
 
-def _view(product, request: Request):
+def _view(product, is_admin: bool):
     """Admins see the full product; everyone else gets the storefront view
     (no provider ids, cost, safety raw, or sync internals)."""
-    if _optional_admin(request) is not None:
+    if is_admin:
         return product
     from domains.catalog import printify_sync
 
     return printify_sync.present_public(product)
+
+
+def _require_visible(product, is_admin: bool, ref: object) -> None:
+    """Drafts and archived products do not exist for the public: 404, the same
+    answer as an unknown id, so nothing about unpublished work leaks."""
+    if not is_admin and product.status != ProductStatus.ACTIVE:
+        raise _error(status.HTTP_404_NOT_FOUND, "product_not_found", f"product not found: {ref}")
 
 
 @router.post("/products", response_model=ProductResponse, status_code=201)
@@ -97,13 +107,16 @@ async def create_product(
 @limit("default")
 async def list_products(
     request: Request,
-    page: int = 1,
-    page_size: int = 20,
+    params: PaginationParams = Depends(pagination),
     db: AsyncSession = Depends(get_db),
 ):
-    params = PaginationParams(page=page, page_size=page_size)
-    items, total = await service.list_products(db, params.page, params.page_size)
-    return PaginatedResponse.build([_view(p, request) for p in items], total, params)
+    # Resolved once: _optional_admin verifies a JWT, and the public view must
+    # also exclude non-active products from the items AND the total.
+    is_admin = _optional_admin(request) is not None
+    items, total = await service.list_products(
+        db, params.page, params.page_size, None if is_admin else ProductStatus.ACTIVE
+    )
+    return PaginatedResponse.build([_view(p, is_admin) for p in items], total, params)
 
 
 # NOTE: slug route precedes the UUID route — Starlette skips non-matching
@@ -115,10 +128,13 @@ async def get_product_by_slug(
     slug: str,
     db: AsyncSession = Depends(get_db),
 ):
+    is_admin = _optional_admin(request) is not None
     try:
-        return _view(await service.get_by_slug(db, slug), request)
+        product = await service.get_by_slug(db, slug)
     except ProductNotFoundError as exc:
         raise _error(status.HTTP_404_NOT_FOUND, "product_not_found", str(exc)) from exc
+    _require_visible(product, is_admin, slug)
+    return _view(product, is_admin)
 
 
 @router.get("/products/slug/{slug}/storefront", response_model=dict)
@@ -152,10 +168,13 @@ async def get_product(
     product_id: UUID,
     db: AsyncSession = Depends(get_db),
 ):
+    is_admin = _optional_admin(request) is not None
     try:
-        return _view(await service.get_by_id(db, product_id), request)
+        product = await service.get_by_id(db, product_id)
     except ProductNotFoundError as exc:
         raise _error(status.HTTP_404_NOT_FOUND, "product_not_found", str(exc)) from exc
+    _require_visible(product, is_admin, product_id)
+    return _view(product, is_admin)
 
 
 @router.patch("/products/{product_id}", response_model=ProductResponse)
@@ -191,6 +210,13 @@ async def publish_product(
         raise _error(status.HTTP_404_NOT_FOUND, "product_not_found", str(exc)) from exc
     except IllegalStatusTransitionError as exc:
         raise _error(status.HTTP_409_CONFLICT, "illegal_transition", str(exc)) from exc
+    except ProductNotSellableError as exc:
+        raise AppError(
+            status_code=status.HTTP_409_CONFLICT,
+            code="product_not_sellable",
+            message=str(exc),
+            meta={"reasons": exc.reasons},
+        ) from exc
 
 
 @router.post("/products/{product_id}/archive", response_model=ProductResponse)
@@ -261,10 +287,21 @@ async def upload_artwork(
 ) -> ArtworkResponse:
     _ = request
     _ = payload
-    data = await file.read()
+    # Bounded read: never pull more than one byte past the limit into memory.
+    data = await file.read(r2.MAX_BYTES + 1)
+    if len(data) > r2.MAX_BYTES:
+        raise _error(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "artwork_rejected",
+            f"file too large: max {r2.MAX_BYTES} bytes",
+        )
     content_type = file.content_type or "application/octet-stream"
     try:
         return await artwork_service.upload_asset(db, "variant", variant_id, data, content_type)
+    except VariantNotFoundError as exc:
+        raise _error(status.HTTP_404_NOT_FOUND, "variant_not_found", str(exc)) from exc
+    except r2.StorageUnavailableError as exc:
+        raise _error(status.HTTP_503_SERVICE_UNAVAILABLE, "storage_unavailable", str(exc)) from exc
     except r2.StorageError as exc:
         raise _error(status.HTTP_422_UNPROCESSABLE_CONTENT, "artwork_rejected", str(exc)) from exc
 
@@ -289,9 +326,11 @@ async def order_artwork(
 async def create_collection(
     request: Request,
     body: CollectionCreate,
+    payload: TokenPayload = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> CollectionResponse:
     _ = request
+    _ = payload
     try:
         return await service.create_collection(db, body)
     except SlugConflictError as exc:
@@ -302,12 +341,10 @@ async def create_collection(
 @limit("default")
 async def list_collections(
     request: Request,
-    page: int = 1,
-    page_size: int = 20,
+    params: PaginationParams = Depends(pagination),
     db: AsyncSession = Depends(get_db),
 ) -> PaginatedResponse[CollectionResponse]:
     _ = request
-    params = PaginationParams(page=page, page_size=page_size)
     items, total = await service.list_collections(db, params.page, params.page_size)
     return PaginatedResponse.build(items, total, params)
 
@@ -318,13 +355,13 @@ async def upload_grant(
     request: Request,
     body: UploadGrantRequest,
     payload: TokenPayload = Depends(require_admin),
-    db: AsyncSession = Depends(get_db),
 ) -> UploadGrantResponse:
     """Presigned PUT URL for large artwork (browser → R2 direct). Only the
-    content type is validated here; bytes validate at finalize/upload time."""
+    declared content type is checked here. Nothing inspects, registers, or
+    expires the uploaded object afterwards: it is not artwork until a
+    validating route accepts it."""
     _ = request
     _ = payload
-    _ = db
     if body.content_type not in r2.ALLOWED_CONTENT_TYPES:
         raise _error(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -334,6 +371,6 @@ async def upload_grant(
     key = f"uploads/{secrets.token_hex(16)}"
     try:
         url = r2.presigned_upload_url(key, body.content_type)
-    except r2.StorageError as exc:
+    except r2.StorageUnavailableError as exc:
         raise _error(status.HTTP_503_SERVICE_UNAVAILABLE, "storage_unavailable", str(exc)) from exc
     return UploadGrantResponse(storage_key=key, upload_url=url)

@@ -22,6 +22,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import httpx2
 
+PNG = b"\x89PNG\r\n\x1a\n"  # real signature: uploads are checked against their declared type
+
 from core.base import Base
 from core.db import engine
 from core.security import Role, issue_token
@@ -61,13 +63,16 @@ async def main() -> None:
         check("oversize rejected", False)
     except r2.StorageError:
         check("oversize rejected", True)
-    ext = r2.validate_upload(b"\x89PNG", "image/png")
-    k1 = r2.storage_key(b"\x89PNG", ext)
+    try:
+        r2.validate_upload(b"MZ-not-a-png", "image/png")
+        check("mismatched signature rejected", False)
+    except r2.StorageError:
+        check("mismatched signature rejected", True)
+    ext = r2.validate_upload(PNG, "image/png")
+    k1 = r2.storage_key(PNG, ext)
     check(
         "content-addressed stable",
-        k1 == r2.storage_key(b"\x89PNG", ext)
-        and k1.startswith("artworks/")
-        and k1.endswith(".png"),
+        k1 == r2.storage_key(PNG, ext) and k1.startswith("artworks/") and k1.endswith(".png"),
         k1,
     )
     url = r2.presigned_upload_url("artworks/abc.png", "image/png")
@@ -100,7 +105,14 @@ async def main() -> None:
         )
         vid = rp.json()["variants"][0]["id"]
         pid = rp.json()["id"]
-        await c.post(f"/api/v1/catalog/products/{pid}/publish", headers=admin)
+        rm = await c.put(
+            "/api/v1/fulfillment/variant-map",
+            json={"variant_id": vid, "provider": "test", "provider_variant_id": "pv-1"},
+            headers=admin,
+        )
+        check("variant mapped", rm.status_code == 200, rm.status_code)
+        rpub = await c.post(f"/api/v1/catalog/products/{pid}/publish", headers=admin)
+        check("publish 200 once mapped", rpub.status_code == 200, rpub.status_code)
 
         r = await c.post(
             f"/api/v1/catalog/variants/{vid}/artwork",
@@ -119,14 +131,14 @@ async def main() -> None:
         r = await c.post(
             f"/api/v1/catalog/variants/{vid}/artwork",
             headers=ha,
-            files={"file": ("art.png", b"\x89PNG-DATA", "image/png")},
+            files={"file": ("art.png", PNG + b"-DATA", "image/png")},
         )
         check("upload customer 403", r.status_code == 403, r.status_code)
 
         r = await c.post(
             f"/api/v1/catalog/variants/{vid}/artwork",
             headers=admin,
-            files={"file": ("art.png", b"\x89PNG-DATA", "image/png")},
+            files={"file": ("art.png", PNG + b"-DATA", "image/png")},
         )
         check(
             "upload 201 stored",
@@ -137,7 +149,7 @@ async def main() -> None:
         r = await c.post(
             f"/api/v1/catalog/variants/{vid}/artwork",
             headers=admin,
-            files={"file": ("art2.png", b"\x89PNG-DATA", "image/png")},
+            files={"file": ("art2.png", PNG + b"-DATA", "image/png")},
         )
         check("same bytes deduped", r.status_code == 201 and len(fake_put.store) == 1)
 

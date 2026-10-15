@@ -22,10 +22,20 @@ always recorded as `provider_price_minor` (drift surfaces in `price_drift`
 review items). `print_files` and local `listed`/title/status are never
 touched by sync.
 
+Sync validates a payload before writing anything, so a rejected sync leaves
+the catalog exactly as it was. Enabled variants must have a positive price and
+a non-empty, unique SKU (a missing provider price would otherwise import as a
+free variant). A product the provider reports as deleted
+(`is_deleted: true`) has every variant retired and its stock zeroed; if the
+provider restores it, the next refresh re-enables them. A change of print
+provider, blueprint, visibility or lock state counts as a content change.
+Availability sync writes a level for every mapped SKU, so a variant that
+goes dark immediately reads as zero stock.
+
 | Method | Path | Body | Success | Errors |
 |---|---|---|---|---|
-| POST | `/sync/printify/import` | `{printify_product_id, reason, confirmed, mirror_images?}` | 200 report (`variants_imported`, `skipped_disabled`, `images_imported/mirrored`) | 404 `printify_product_not_found`, 409 `sync_conflict`, 422 `unconfirmed`, 503 `provider_unconfigured` |
-| POST | `/sync/printify/products/{id}/refresh` | `{reason, confirmed, mirror_images?}` | 200 report (`variants_updated/added/retired`, `images_reconciled`) | 404, 422 `sync_not_linked`/`unconfirmed`, 503 |
+| POST | `/sync/printify/import` | `{printify_product_id, reason, confirmed, mirror_images?}` | 200 report (`variants_imported`, `skipped_disabled`, `images_imported/mirrored`) | 404 `printify_product_not_found`, 409 `sync_conflict`, 422 `provider_payload_invalid`/`unconfirmed`, 503 `provider_unconfigured` |
+| POST | `/sync/printify/products/{id}/refresh` | `{reason, confirmed, mirror_images?}` | 200 report (`variants_updated/added/retired`, `images_reconciled`) | 404, 409 `sync_conflict` (a new variant's SKU is taken), 422 `provider_payload_invalid`/`sync_not_linked`/`unconfirmed`, 503 |
 | POST | `/sync/printify/products/{id}/availability` | `{reason, confirmed}` | 200 report (`flags_changed`, `levels_written`) — no content writes | 404, 422, 503 |
 
 `mirror_images: true` copies new mockups to R2 (slow); default keeps the

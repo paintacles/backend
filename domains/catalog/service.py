@@ -1,4 +1,4 @@
-"""Catalog business logic: identity conflicts, status machine, variant order.
+"""Catalog business logic: identity conflicts, status machine, publish gate, variant order.
 
 No HTTP concepts here — domain exceptions only. The create path holds no
 other pending writes, so an IntegrityError rollback is safe: it discards
@@ -11,12 +11,13 @@ from uuid import UUID
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domains.catalog import repository
+from domains.catalog import repository, rules
 from domains.catalog.errors import (
     IllegalStatusTransitionError,
     ImageVariantMismatchError,
     PositionConflictError,
     ProductNotFoundError,
+    ProductNotSellableError,
     SkuConflictError,
     SlugConflictError,
 )
@@ -46,6 +47,10 @@ TRANSITIONS: dict[ProductStatus, set[ProductStatus]] = {
 
 
 def _build_variants(data: list[VariantCreate]) -> list[Variant]:
+    skus = [v.sku for v in data]
+    if len(set(skus)) != len(skus):
+        # The DB pre-check cannot see duplicates inside one payload.
+        raise SkuConflictError(next(k for k in skus if skus.count(k) > 1))
     positions = [v.position for v in data]
     if len(set(positions)) != len(positions):
         dup = next(p for p in positions if positions.count(p) > 1)
@@ -80,15 +85,22 @@ async def create(db: AsyncSession, data: ProductCreate) -> Product:
         await repository.save(db, product)
     except IntegrityError as exc:
         await db.rollback()
-        raise SlugConflictError(data.slug) from exc
+        # A race lost on either unique key lands here; name the one that is
+        # actually taken instead of blaming the slug for everything.
+        if await repository.slug_exists(db, data.slug):
+            raise SlugConflictError(data.slug) from exc
+        taken_now = await repository.skus_exist(db, [v.sku for v in data.variants])
+        if taken_now:
+            raise SkuConflictError(min(taken_now)) from exc
+        raise
     # Fresh instances carry no loaded relationships; refresh explicitly so
     # response serialization never triggers lazy IO outside async context.
     await db.refresh(product, attribute_names=["variants", "images"])
     return product
 
 
-async def get_by_id(db: AsyncSession, product_id: UUID) -> Product:
-    product = await repository.get_product(db, product_id)
+async def get_by_id(db: AsyncSession, product_id: UUID, *, for_update: bool = False) -> Product:
+    product = await repository.get_product(db, product_id, for_update=for_update)
     if product is None:
         raise ProductNotFoundError(product_id)
     return product
@@ -101,34 +113,78 @@ async def get_by_slug(db: AsyncSession, slug: str) -> Product:
     return product
 
 
-async def list_products(db: AsyncSession, page: int, page_size: int) -> tuple[list[Product], int]:
-    return await repository.list_products(db, page_size, (page - 1) * page_size)
+async def list_products(
+    db: AsyncSession, page: int, page_size: int, status: ProductStatus | None = None
+) -> tuple[list[Product], int]:
+    return await repository.list_products(db, page_size, (page - 1) * page_size, status)
 
 
 async def update(db: AsyncSession, product_id: UUID, data: ProductUpdate) -> Product:
-    product = await get_by_id(db, product_id)
+    # Row lock: the metafield merge below is read-modify-write and sync writes
+    # the same JSON column.
+    product = await get_by_id(db, product_id, for_update=True)
     # Slug is identity: immutable after creation, never silently rewritten.
     if data.title is not None:
         product.title = data.title
-    if data.description is not None:
+    # Explicit null clears the description; an absent key leaves it alone.
+    if "description" in data.model_fields_set:
         product.description = data.description
     if data.metafields is not None:
-        product.metafields = dict(data.metafields)
+        # Merge-patch on top-level keys: absent keys survive (sync-written options,
+        # size guide, tags are not erased by an unrelated edit), null deletes a key.
+        # Sync-owned keys cannot appear in the payload (schema rejects them).
+        merged = dict(product.metafields or {})
+        for key, value in data.metafields.items():
+            if value is None:
+                merged.pop(key, None)
+            else:
+                merged[key] = value
+        product.metafields = merged
     await repository.save(db, product)
     return product
 
 
+async def _assert_sellable(db: AsyncSession, product: Product) -> None:
+    """Publish gate: going live must not create orders we cannot fulfill.
+
+    Needs at least one sellable variant (rules.is_sellable), and every sellable
+    variant needs a provider mapping that fulfillment can actually send: print
+    files present, except for the `test` provider (mirrors fulfillment.route).
+    """
+    from domains.fulfillment import repository as fulfillment_repo
+
+    reasons: list[str] = []
+    sellable = [v for v in product.variants if rules.is_sellable(v)]
+    if not sellable:
+        reasons.append("no sellable variant (needs a listed, available variant priced above 0)")
+    maps = await fulfillment_repo.list_maps(db, [v.id for v in sellable])
+    ready = {
+        m.variant_id for m in maps if m.provider == "test" or (m.print_files or {}).get("urls")
+    }
+    unmapped = [v.sku for v in sellable if v.id not in ready]
+    if unmapped:
+        shown = ", ".join(unmapped[:10])
+        more = f" (+{len(unmapped) - 10} more)" if len(unmapped) > 10 else ""
+        reasons.append(f"no provider mapping with print files for: {shown}{more}")
+    if reasons:
+        raise ProductNotSellableError(reasons)
+
+
 async def transition(db: AsyncSession, product_id: UUID, to: ProductStatus) -> Product:
-    product = await get_by_id(db, product_id)
+    # Row lock: without it a concurrent publish and archive both read DRAFT and
+    # the last write wins, which could reactivate an archived (terminal) product.
+    product = await get_by_id(db, product_id, for_update=True)
     if to not in TRANSITIONS[product.status]:
         raise IllegalStatusTransitionError(product.status.value, to.value)
+    if to == ProductStatus.ACTIVE:
+        await _assert_sellable(db, product)
     product.status = to
     await repository.save(db, product)
     return product
 
 
 async def delete_draft(db: AsyncSession, product_id: UUID) -> None:
-    product = await get_by_id(db, product_id)
+    product = await get_by_id(db, product_id, for_update=True)
     if product.status != ProductStatus.DRAFT:
         raise IllegalStatusTransitionError(product.status.value, "deleted")
     await repository.delete(db, product)

@@ -157,7 +157,9 @@ async def test_availability_sweep_updates_flags_and_levels(db, monkeypatch, raw)
     monkeypatch.setattr(registry, "get", lambda name: _FakePrintifyAdapter(changed))
 
     report = await run_printify_availability_sweep(db)
-    assert report == {"swept": 1, "flags_changed": 2, "levels_written": 99, "failed": 0}
+    # The disabled variant's SKU is written too (as 0): a stale level would keep
+    # telling provider selection that stock exists.
+    assert report == {"swept": 1, "flags_changed": 2, "levels_written": 100, "failed": 0}
 
     from domains.catalog import service as catalog_service
     from domains.inventory import service as inventory_service
@@ -165,6 +167,8 @@ async def test_availability_sweep_updates_flags_and_levels(db, monkeypatch, raw)
     fresh = await catalog_service.get_by_id(db, product.id)
     by_pid = {(v.attributes or {})["provider_variant_id"]: v for v in fresh.variants}
     assert by_pid[str(enabled[0]["id"])].attributes["provider_enabled"] is False
+    gone_total, _ = await inventory_service.availability(db, by_pid[str(enabled[0]["id"])].sku)
+    assert gone_total == 0
     total, _ = await inventory_service.availability(db, by_pid[str(enabled[1]["id"])].sku)
     assert total == (0 if not enabled[1]["is_available"] else 999)
 
