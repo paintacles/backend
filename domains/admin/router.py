@@ -136,7 +136,12 @@ async def printify_import(
 ) -> SyncReport:
     """Import a Printify shop product (content + availability, one pass)."""
     _ = request
-    from domains.catalog.errors import ProductNotFoundError, SkuConflictError, SlugConflictError
+    from domains.catalog.errors import (
+        ProductNotFoundError,
+        ProviderPayloadError,
+        SkuConflictError,
+        SlugConflictError,
+    )
 
     try:
         product, report = await service.printify_import(
@@ -149,6 +154,10 @@ async def printify_import(
         )
     except (SlugConflictError, SkuConflictError) as exc:
         raise AppError(status.HTTP_409_CONFLICT, "sync_conflict", str(exc)) from exc
+    except ProviderPayloadError as exc:
+        raise AppError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "provider_payload_invalid", str(exc)
+        ) from exc
     except ProductNotFoundError as exc:
         raise AppError(status.HTTP_404_NOT_FOUND, "printify_product_not_found", str(exc)) from exc
     except UnconfirmedError as exc:
@@ -171,7 +180,7 @@ async def printify_refresh(
 ) -> SyncReport:
     """Content sync: changed rows only, merchandising untouched."""
     _ = request
-    from domains.catalog.errors import ProductNotFoundError
+    from domains.catalog.errors import ProductNotFoundError, ProviderPayloadError, SkuConflictError
 
     try:
         product, report = await service.printify_refresh(
@@ -184,6 +193,12 @@ async def printify_refresh(
         )
     except ProductNotFoundError as exc:
         raise AppError(status.HTTP_404_NOT_FOUND, "product_not_found", str(exc)) from exc
+    except SkuConflictError as exc:
+        raise AppError(status.HTTP_409_CONFLICT, "sync_conflict", str(exc)) from exc
+    except ProviderPayloadError as exc:
+        raise AppError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "provider_payload_invalid", str(exc)
+        ) from exc
     except ValueError as exc:
         raise AppError(status.HTTP_422_UNPROCESSABLE_CONTENT, "sync_not_linked", str(exc)) from exc
     except RuntimeError as exc:

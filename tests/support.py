@@ -36,6 +36,16 @@ async def register(client, prefix: str = "u") -> dict:
     return {"Authorization": f"Bearer {r.json()['token']}"}
 
 
+async def map_variant(client, admin: dict, variant_id: str, provider: str = "test") -> None:
+    """Give a variant a provider mapping, the precondition for publishing it."""
+    r = await client.put(
+        "/api/v1/fulfillment/variant-map",
+        json={"variant_id": variant_id, "provider": provider, "provider_variant_id": "pv-1"},
+        headers=admin,
+    )
+    assert r.status_code == 200, r.text[:200]
+
+
 async def make_order(
     client, headers: dict, admin: dict, qty: int = 1, price_minor: int = 2500
 ) -> dict:
@@ -54,6 +64,7 @@ async def make_order(
     )
     assert rp.status_code == 201, rp.text[:200]
     pid, vid = rp.json()["id"], rp.json()["variants"][0]["id"]
+    await map_variant(client, admin, vid)
     assert (
         await client.post(f"/api/v1/catalog/products/{pid}/publish", headers=admin)
     ).status_code == 200

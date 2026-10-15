@@ -16,3 +16,12 @@ Fulfillment machine: `created → routed → fulfilled → shipped → delivered
 unknown or out-of-order states are recorded with raw payloads, never
 applied. Tracking implies at least `shipped`. Missing variant mappings and
 missing print files block routing loudly (409 `unroutable`).
+
+**What gets printed.** The artwork frozen onto each order line at checkout is
+what the provider receives, with fresh 24-hour download URLs signed at routing
+time from the immutable storage key. Replacing a variant's artwork or editing
+its `print_files` later never changes an order already sold. A line that never
+had artwork falls back to the mapping's `print_files`. Each routing records
+which source was used per line in the fulfillment's `raw.files_source`
+(`snapshot` or `map`). A variant must have a mapping with print files (or the
+`test` provider) before its product can be published; see catalog.md.

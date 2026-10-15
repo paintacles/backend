@@ -94,38 +94,57 @@ async def run_printify_availability_sweep(
     from domains.catalog import repository as catalog_repo
 
     adapter = None
-    products, _ = await catalog_repo.list_products(db, 200, 0)
-    linked = [
-        p
-        for p in products
-        if ((p.metafields or {}).get("provider", {}) or {}).get("printify_product_id")
-    ]
-    linked.sort(
-        key=lambda p: (
-            ((p.metafields or {}).get("sync", {}) or {}).get("availability_checked_at") or ""
-        )
-    )
+    # Whole catalog, one light page at a time (no variant/image loads): only the
+    # ids and sync timestamps are needed to pick the least-recently-checked.
+    linked: list[tuple[str, object, str]] = []
+    async for page in catalog_repo.iter_products(db, detail=False):
+        for p in page:
+            meta = p.metafields or {}
+            printify_id = (meta.get("provider", {}) or {}).get("printify_product_id")
+            if printify_id:
+                checked = (meta.get("sync", {}) or {}).get("availability_checked_at") or ""
+                linked.append((checked, p.id, str(printify_id)))
+    linked.sort(key=lambda item: (item[0], str(item[1])))
     if not linked:
         return {"swept": 0, "flags_changed": 0, "levels_written": 0, "failed": 0}
     adapter = registry.get("printify")  # fail fast → caller dead-letters
     swept = flags_changed = levels_written = failed = 0
-    for product in linked[:limit]:
+
+    async def dead_letter(product_id: object, exc: Exception) -> None:
+        await ops_service.record_failure(
+            db,
+            "sync.printify_availability",
+            str(product_id),
+            f"{type(exc).__name__}: {exc}",
+            {"product_id": str(product_id)},
+        )
+
+    # Phase 1: provider fetches, no locks held. Network time must never sit
+    # inside a row lock that admin edits and publishes are waiting on.
+    fetched: list[tuple[object, dict]] = []
+    for _checked, product_id, printify_id in linked[:limit]:
         swept += 1
         try:
-            pid = product.metafields["provider"]["printify_product_id"]
-            raw = await adapter.get_shop_product(printify_product_id=str(pid))
+            fetched.append(
+                (product_id, await adapter.get_shop_product(printify_product_id=printify_id))
+            )
+        except Exception as exc:  # noqa: BLE001 — boundary: per-product dead letter
+            failed += 1
+            await dead_letter(product_id, exc)
+
+    # Phase 2: database work only. Lock + fresh read: the admin refresh writes
+    # the same metafields JSON, and the lock lasts until the caller commits.
+    for product_id, raw in fetched:
+        try:
+            product = await catalog_repo.get_product(db, product_id, for_update=True)
+            if product is None:
+                continue  # deleted since the scan
             report = await printify_sync.apply_availability_sync(db, product, raw)
             flags_changed += report["flags_changed"]
             levels_written += report["levels_written"]
         except Exception as exc:  # noqa: BLE001 — boundary: per-product dead letter
             failed += 1
-            await ops_service.record_failure(
-                db,
-                "sync.printify_availability",
-                str(product.id),
-                f"{type(exc).__name__}: {exc}",
-                {"product_id": str(product.id)},
-            )
+            await dead_letter(product_id, exc)
     await db.flush()
     return {
         "swept": swept,

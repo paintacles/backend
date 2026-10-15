@@ -2,23 +2,92 @@
 read-only fields (ids, timestamps) appear only on responses.
 """
 
+import json
+import os
 from datetime import datetime
+from urllib.parse import urlsplit
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 SLUG_PATTERN = r"^[a-z0-9]+(?:-[a-z0-9]+)*$"
+
+# Postgres INT4 ceiling: price/position columns are Integer, so anything larger
+# would pass validation here and then fail in the database as a 500.
+INT4_MAX = 2_147_483_647
+
+# Sync-owned keys. Printify sync writes these; clients must never forge them,
+# because the sweep, the webhook refresh and the publish gate trust them.
+RESERVED_METAFIELD_KEYS = frozenset({"provider", "sync", "images_meta", "version"})
+RESERVED_VARIANT_ATTRS = frozenset(
+    {
+        "provider",
+        "provider_variant_id",
+        "provider_enabled",
+        "provider_available",
+        "provider_price_minor",
+        "cost_minor",
+        "grams",
+        "express_eligible",
+        "economy_eligible",
+    }
+)
+MAX_METAFIELDS_BYTES = 16_384
+MAX_ATTRIBUTES_BYTES = 4_096
+
+
+def _json_size(value: dict) -> int:
+    return len(json.dumps(value, separators=(",", ":"), default=str).encode())
+
+
+def check_metafields(value: dict | None) -> dict | None:
+    if value is None:
+        return value
+    reserved = sorted(RESERVED_METAFIELD_KEYS & value.keys())
+    if reserved:
+        raise ValueError(f"reserved metafield keys are sync-owned: {reserved}")
+    if _json_size(value) > MAX_METAFIELDS_BYTES:
+        raise ValueError(f"metafields exceed {MAX_METAFIELDS_BYTES} bytes")
+    return value
+
+
+def _allowed_image_hosts() -> set[str]:
+    """Hosts product images may be served from. Evaluated per call so config
+    changes (and tests) take effect without a restart."""
+    hosts = {
+        h.strip().lower() for h in os.getenv("IMAGE_HOST_ALLOWLIST", "").split(",") if h.strip()
+    }
+    base_host = urlsplit(os.getenv("R2_PUBLIC_BASE", "")).hostname
+    if base_host:
+        hosts.add(base_host.lower())
+    return hosts
 
 
 class VariantCreate(BaseModel):
     sku: str = Field(..., min_length=1, max_length=128)
     title: str = Field(..., min_length=1, max_length=255)
-    price_minor: int = Field(..., ge=0)
-    compare_at_minor: int | None = Field(None, ge=0)
+    price_minor: int = Field(..., ge=1, le=INT4_MAX)
+    compare_at_minor: int | None = Field(None, ge=0, le=INT4_MAX)
     attributes: dict = Field(default_factory=dict)
-    position: int = Field(0, ge=0)
+    position: int = Field(0, ge=0, le=10_000)
 
     model_config = ConfigDict(str_strip_whitespace=True)
+
+    @field_validator("attributes")
+    @classmethod
+    def _attributes_safe(cls, value: dict) -> dict:
+        reserved = sorted(RESERVED_VARIANT_ATTRS & value.keys())
+        if reserved:
+            raise ValueError(f"reserved variant attributes are sync-owned: {reserved}")
+        if _json_size(value) > MAX_ATTRIBUTES_BYTES:
+            raise ValueError(f"attributes exceed {MAX_ATTRIBUTES_BYTES} bytes")
+        return value
+
+    @model_validator(mode="after")
+    def _compare_at_not_below_price(self) -> VariantCreate:
+        if self.compare_at_minor is not None and self.compare_at_minor < self.price_minor:
+            raise ValueError("compare_at_minor must be >= price_minor")
+        return self
 
 
 class VariantUpdate(BaseModel):
@@ -45,10 +114,21 @@ class VariantResponse(BaseModel):
 
 
 class ImageCreate(BaseModel):
-    url: str = Field(..., min_length=1)
+    url: str = Field(..., min_length=1, max_length=2048)
     alt: str | None = Field(None, max_length=255)
     variant_id: UUID | None = None
     position: int = Field(0, ge=0)
+
+    @field_validator("url")
+    @classmethod
+    def _url_allowed(cls, value: str) -> str:
+        parts = urlsplit(value.strip())
+        if parts.scheme != "https" or not parts.hostname or parts.username or parts.password:
+            raise ValueError("image url must be https without credentials")
+        # Fail closed: with no allowlist configured nothing is accepted.
+        if parts.hostname.lower() not in _allowed_image_hosts():
+            raise ValueError("image host is not allowed")
+        return value.strip()
 
 
 class ImageResponse(BaseModel):
@@ -72,11 +152,21 @@ class ProductCreate(BaseModel):
 
     model_config = ConfigDict(str_strip_whitespace=True)
 
+    @field_validator("metafields")
+    @classmethod
+    def _metafields_safe(cls, value: dict) -> dict:
+        return check_metafields(value) or {}
+
 
 class ProductUpdate(BaseModel):
     title: str | None = Field(None, min_length=1, max_length=255)
     description: str | None = None
     metafields: dict | None = None
+
+    @field_validator("metafields")
+    @classmethod
+    def _metafields_safe(cls, value: dict | None) -> dict | None:
+        return check_metafields(value)
 
 
 class ProductResponse(BaseModel):

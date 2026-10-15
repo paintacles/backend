@@ -44,3 +44,19 @@ class ImageVariantMismatchError(Exception):
     def __init__(self, variant_id: UUID) -> None:
         super().__init__(f"variant does not belong to this product: {variant_id}")
         self.variant_id = variant_id
+
+
+class ProductNotSellableError(Exception):
+    """Publish refused: going live would sell something we cannot fulfill."""
+
+    def __init__(self, reasons: list[str]) -> None:
+        super().__init__("product is not sellable: " + "; ".join(reasons))
+        self.reasons = reasons
+
+
+class ProviderPayloadError(Exception):
+    """A provider payload that must not be written (no price, no SKU, duplicate
+    SKUs). Raised before any write so a bad sync leaves the catalog untouched."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(f"provider payload rejected: {message}")

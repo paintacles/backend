@@ -4,6 +4,7 @@ Reads pre-load relationships (no N+1); writes flush, never commit —
 the service owns transaction boundaries, `get_db` commits.
 """
 
+from collections.abc import AsyncIterator
 from uuid import UUID
 
 from sqlalchemy import func, select
@@ -21,8 +22,17 @@ from domains.catalog.models import (
 _DETAIL = (selectinload(Product.variants), selectinload(Product.images))
 
 
-async def get_product(db: AsyncSession, product_id: UUID) -> Product | None:
-    result = await db.execute(select(Product).options(*_DETAIL).where(Product.id == product_id))
+async def get_product(
+    db: AsyncSession, product_id: UUID, *, for_update: bool = False
+) -> Product | None:
+    """`for_update` takes a row lock for check-then-write flows (status
+    transitions, metafield merges, sync). populate_existing re-reads the row
+    after the lock is granted, so a writer that committed while we waited is
+    never overwritten with stale in-memory state."""
+    stmt = select(Product).options(*_DETAIL).where(Product.id == product_id)
+    if for_update:
+        stmt = stmt.with_for_update().execution_options(populate_existing=True)
+    result = await db.execute(stmt)
     return result.scalar_one_or_none()
 
 
@@ -31,18 +41,55 @@ async def get_product_by_slug(db: AsyncSession, slug: str) -> Product | None:
     return result.scalar_one_or_none()
 
 
-async def list_products(db: AsyncSession, limit: int, offset: int) -> tuple[list[Product], int]:
+async def list_products(
+    db: AsyncSession, limit: int, offset: int, status: ProductStatus | None = None
+) -> tuple[list[Product], int]:
+    """`status` filters items AND the total, so a public caller can neither see
+    nor count products that are not live."""
+    query = select(Product).options(*_DETAIL)
+    count = select(func.count()).select_from(Product)
+    if status is not None:
+        query = query.where(Product.status == status)
+        count = count.where(Product.status == status)
     items = (
         await db.execute(
-            select(Product)
-            .options(*_DETAIL)
-            .order_by(Product.created_at.desc(), Product.id.desc())
-            .limit(limit)
-            .offset(offset)
+            query.order_by(Product.created_at.desc(), Product.id.desc()).limit(limit).offset(offset)
         )
     ).scalars()
-    total = await db.scalar(select(func.count()).select_from(Product))
+    total = await db.scalar(count)
     return list(items), total or 0
+
+
+async def iter_products(
+    db: AsyncSession, batch: int = 200, *, detail: bool = True
+) -> AsyncIterator[list[Product]]:
+    """Every product, one page at a time, oldest first. Ascending order is
+    stable under concurrent inserts (new rows land after the last page), so a
+    full scan never skips or repeats a product. `detail=False` skips the
+    variants/images loads for callers that only read scalar columns."""
+    offset = 0
+    while True:
+        query = select(Product)
+        if detail:
+            query = query.options(*_DETAIL)
+        page = list(
+            (
+                await db.execute(
+                    query.order_by(Product.created_at, Product.id).limit(batch).offset(offset)
+                )
+            ).scalars()
+        )
+        if not page:
+            return
+        yield page
+        if len(page) < batch:
+            return
+        offset += batch
+
+
+async def get_variant(db: AsyncSession, variant_id: UUID) -> Variant | None:
+    result = await db.execute(select(Variant).where(Variant.id == variant_id))
+    return result.scalar_one_or_none()
 
 
 async def slug_exists(db: AsyncSession, slug: str) -> bool:

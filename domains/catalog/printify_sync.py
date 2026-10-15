@@ -26,6 +26,8 @@ from datetime import UTC, datetime
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domains.catalog import repository as catalog_repo
+from domains.catalog import rules
+from domains.catalog.errors import ProviderPayloadError, SkuConflictError
 from domains.catalog.models import Product, ProductImage, Variant
 
 METAFIELDS_VERSION = 1
@@ -155,6 +157,9 @@ def normalize_product(raw: dict, size_guide: dict | None) -> dict:
 
 
 def _hashable_norm(norm: dict) -> dict:
+    # Everything a refresh may write or act on belongs here: a field missing
+    # from the hash makes "unchanged" lie about it (a provider-side delete or a
+    # print-provider swap would never reach the catalog).
     return {
         "title": norm["title"],
         "description_clean": norm["description_clean"],
@@ -162,7 +167,35 @@ def _hashable_norm(norm: dict) -> dict:
         "size_guide": norm["size_guide"],
         "variants": norm["variants"],
         "images": norm["images"],
+        "visible": norm["visible"],
+        "is_deleted": norm["is_deleted"],
+        "is_locked": norm["is_locked"],
+        "print_provider_id": norm["print_provider_id"],
+        "blueprint_id": norm["blueprint_id"],
     }
+
+
+def _assert_importable(norm: dict) -> None:
+    """Reject a payload that would write a bad row. Runs before any write, so a
+    rejected sync leaves the catalog exactly as it was.
+
+    - price <= 0: a missing provider price normalizes to 0 and would sell free.
+    - empty SKU: the unique SKU index would crash the flush on the second one.
+    - duplicate SKUs inside the payload: same crash, and the pre-checks that
+      compare against the database cannot see it.
+    """
+    seen: set[str] = set()
+    for v in norm["variants"]:
+        if not v["is_enabled"]:
+            continue
+        pid = v["provider_variant_id"]
+        if v["price_minor"] <= 0:
+            raise ProviderPayloadError(f"variant {pid} has no positive price")
+        if not v["sku"]:
+            raise ProviderPayloadError(f"variant {pid} has no sku")
+        if v["sku"] in seen:
+            raise ProviderPayloadError(f"duplicate sku in payload: {v['sku']}")
+        seen.add(v["sku"])
 
 
 def _unmirrored_count(product: Product) -> int:
@@ -219,16 +252,19 @@ def _metafields(norm: dict, previous: dict | None, now: str) -> dict:
 
 
 async def find_local_product(db: AsyncSession, printify_product_id: str) -> Product | None:
-    """Local product linked to a Printify id, or None. Bounded scan —
-    catalogs are small; avoids backend-specific JSON operators."""
-    from domains.catalog import repository as catalog_repo
-
-    products, _ = await catalog_repo.list_products(db, 200, 0)
-    for product in products:
-        provider = (product.metafields or {}).get("provider", {}) or {}
-        if str(provider.get("printify_product_id", "")) == str(printify_product_id):
-            return product
+    """Local product linked to a Printify id, or None. Pages through the whole
+    catalog (no backend-specific JSON operators), stopping at the first match."""
+    async for page in catalog_repo.iter_products(db):
+        for product in page:
+            provider = (product.metafields or {}).get("provider", {}) or {}
+            if str(provider.get("printify_product_id", "")) == str(printify_product_id):
+                return product
     return None
+
+
+def _variant_options(variant: Variant) -> dict:
+    opts = (variant.attributes or {}).get("options", {})
+    return opts if isinstance(opts, dict) else {}
 
 
 def present_public(product: Product) -> dict:
@@ -240,6 +276,7 @@ def present_public(product: Product) -> dict:
     meta = product.metafields or {}
     options = meta.get("options", []) if isinstance(meta.get("options"), list) else []
     size_guide = meta.get("size_guide")
+    listed = [v for v in product.variants if rules.is_listed(v)]
     variants = [
         {
             "id": str(v.id),
@@ -248,11 +285,25 @@ def present_public(product: Product) -> dict:
             "price_minor": v.price_minor,
             "options": (v.attributes or {}).get("options", {}),
             "position": v.position,
+            # Same rule checkout enforces, so the storefront never offers a
+            # variant that checkout will refuse.
+            "available": rules.is_sellable(v),
         }
-        for v in product.variants
-        if (v.attributes or {}).get("provider_enabled", True)
-        and (v.attributes or {}).get("listed", True)
+        for v in listed
     ]
+    # Option values are shared across variants; show only those a listed variant
+    # still uses. Skipped when no variant carries option data (manual products).
+    used = {(name, title) for v in listed for name, title in _variant_options(v).items()}
+    if used:
+        options = [
+            {**o, "values": kept}
+            for o in options
+            if (
+                kept := [
+                    val for val in o.get("values", []) if (o.get("name"), val.get("title")) in used
+                ]
+            )
+        ]
     return {
         "id": str(product.id),
         "slug": product.slug,
@@ -297,6 +348,7 @@ async def import_printify_product(
     from domains.catalog.errors import SkuConflictError, SlugConflictError
 
     norm = normalize_product(raw, size_guide)
+    _assert_importable(norm)
     slug = slug_for(norm["printify_product_id"], norm["title"])
     if await catalog_repo.slug_exists(db, slug):
         slug = f"{slug}-{norm['printify_product_id'][6:12]}"
@@ -435,6 +487,7 @@ async def apply_content_sync(
     """Content sync: write ONLY changed rows. Returns a report dict."""
     norm = normalize_product(raw, size_guide)
     prev_sync = (product.metafields or {}).get("sync", {}) or {}
+    provider_deleted = norm["is_deleted"]
     hash_matches = prev_sync.get("last_content_hash") == content_hash(_hashable_norm(norm))
     if hash_matches and not (mirror_images and _unmirrored_count(product) > 0):
         now = datetime.now(UTC).isoformat()
@@ -451,13 +504,27 @@ async def apply_content_sync(
         }
     manage_price = bool(prev_sync.get("manage_price", False))
     by_pid = _variant_by_provider_id(product)
+    if not provider_deleted:
+        # A deleted product must always be retirable, even if its payload is
+        # degenerate; everything else is validated before the first write.
+        _assert_importable(norm)
+        new_skus = [
+            v["sku"]
+            for v in norm["variants"]
+            if v["is_enabled"] and v["provider_variant_id"] not in by_pid
+        ]
+        taken = await catalog_repo.skus_exist(db, new_skus)
+        if taken:
+            raise SkuConflictError(min(taken))
     positions = [v.position for v in product.variants]
     next_position = (max(positions) + 1) if positions else 0
     updated = added = retired = 0
     seen: set[str] = set()
     for v in norm["variants"]:
         pid = v["provider_variant_id"]
-        if not v["is_enabled"]:
+        # Provider-deleted products sell nothing: every variant retires, without
+        # touching the normalized plan (the content hash must stay comparable).
+        if not v["is_enabled"] or provider_deleted:
             existing = by_pid.get(pid)
             if existing is not None and (existing.attributes or {}).get("provider_enabled", True):
                 attrs = dict(existing.attributes or {})
@@ -527,7 +594,7 @@ async def apply_content_sync(
     images_reconciled = await _reconcile_images(db, product, norm, mirror_images=mirror_images)
     now = datetime.now(UTC).isoformat()
     meta = _metafields(norm, product.metafields, now)
-    enabled = [v for v in norm["variants"] if v["is_enabled"]]
+    enabled = [] if provider_deleted else [v for v in norm["variants"] if v["is_enabled"]]
     sync = dict(meta.get("sync", {}) or {})
     sync.update(
         {
@@ -535,6 +602,7 @@ async def apply_content_sync(
             "provider_available_count": sum(1 for v in enabled if v["is_available"]),
             "skipped_disabled": len(norm["variants"]) - len(enabled),
             "manage_price": manage_price,
+            "provider_deleted": provider_deleted,
         }
     )
     meta["sync"] = sync
@@ -622,7 +690,8 @@ async def apply_availability_sync(db: AsyncSession, product: Product, raw: dict)
 
     await inventory_service.ensure_locations(db)
     norm = normalize_product(raw, None)
-    live = {v["provider_variant_id"]: v for v in norm["variants"]}
+    # A provider-deleted product has nothing live: every variant reads as gone.
+    live = {} if norm["is_deleted"] else {v["provider_variant_id"]: v for v in norm["variants"]}
     by_pid = _variant_by_provider_id(product)
     flags_changed = 0
     snapshot: list[LevelSnapshot] = []
@@ -639,9 +708,14 @@ async def apply_availability_sync(db: AsyncSession, product: Product, raw: dict)
             attrs["provider_available"] = available
             variant.attributes = attrs
             flags_changed += 1
-        if enabled:
+        # Every mapped SKU is written, including ones that just went dark: a stale
+        # level would keep telling provider selection that stock exists.
+        if variant.sku:
             snapshot.append(
-                LevelSnapshot(sku=variant.sku, quantity=POD_AVAILABLE_QTY if available else 0)
+                LevelSnapshot(
+                    sku=variant.sku,
+                    quantity=POD_AVAILABLE_QTY if enabled and available else 0,
+                )
             )
     if flags_changed:
         await catalog_repo.save(db, product)

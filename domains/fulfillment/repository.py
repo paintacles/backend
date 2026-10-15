@@ -42,6 +42,16 @@ async def get_map(db: AsyncSession, variant_id: UUID, provider: str) -> Provider
     return result.scalar_one_or_none()
 
 
+async def list_maps(db: AsyncSession, variant_ids: list[UUID]) -> list[ProviderVariantMap]:
+    """All provider mappings for a set of variants in one query (publish gate)."""
+    if not variant_ids:
+        return []
+    rows = await db.execute(
+        select(ProviderVariantMap).where(ProviderVariantMap.variant_id.in_(variant_ids))
+    )
+    return list(rows.scalars())
+
+
 async def upsert_map(
     db: AsyncSession, variant_id: UUID, provider: str, provider_variant_id: str, print_files: dict
 ) -> ProviderVariantMap:
