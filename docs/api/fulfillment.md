@@ -17,11 +17,22 @@ unknown or out-of-order states are recorded with raw payloads, never
 applied. Tracking implies at least `shipped`. Missing variant mappings and
 missing print files block routing loudly (409 `unroutable`).
 
-**What gets printed.** The artwork frozen onto each order line at checkout is
-what the provider receives, with fresh 24-hour download URLs signed at routing
-time from the immutable storage key. Replacing a variant's artwork or editing
-its `print_files` later never changes an order already sold. A line that never
-had artwork falls back to the mapping's `print_files`. Each routing records
-which source was used per line in the fulfillment's `raw.files_source`
-(`snapshot` or `map`). A variant must have a mapping with print files (or the
+**What gets printed is frozen at checkout.** When the order is created, each
+line records the provider variant id and the print-file URLs from the variant
+mapping (`order_print_files`), and the latest uploaded artwork for the variant.
+Routing uses those: editing the mapping or uploading new artwork later never
+changes what an order already sold will print. Uploaded artwork takes precedence
+over mapped files, with fresh 24-hour download URLs signed at routing time from
+the immutable storage key.
+
+Only what was **missing** at checkout can be supplied afterwards. A paid order
+whose line had no mapping for the order's provider, or no print files, would
+otherwise be unfulfillable, so the live mapping may fill in exactly the missing
+part (never override what was frozen) and the order is then routed. A line that
+is still missing something is refused (409 `unroutable`) and nothing is sent to
+the provider. Each routing records the source per line in the fulfillment's
+`raw.files_source`: `snapshot` (frozen uploaded artwork), `map_snapshot` (mapping
+as it was at checkout), `map_completed` (frozen, with a missing part supplied
+later) or `map_legacy` (an order placed before snapshots existed, which can only
+use the live mapping). A variant must have a mapping with print files (or the
 `test` provider) before its product can be published; see catalog.md.

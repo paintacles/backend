@@ -74,23 +74,42 @@ async def route(db: AsyncSession, order_id: UUID, actor: str) -> Fulfillment:
         if item.variant_id is None:
             # Legacy line whose variant was deleted: unroutable, loudly.
             raise MissingVariantMapError(item.sku, order.provider)
-        mapping = await repository.get_map(db, item.variant_id, order.provider)
-        if mapping is None:
+        # What existed at checkout is frozen: the mapping is editable, and an order
+        # already sold must not print differently because someone changed it later.
+        frozen = await artwork_service.frozen_print_file(db, item.id)
+        provider_variant_id = frozen.provider_variant_id if frozen else None
+        mapped_files = [str(u) for u in frozen.urls] if frozen else []
+        mapped_source = "map_snapshot" if frozen else "map_legacy"
+        if not provider_variant_id or not mapped_files:
+            # Something was missing when the order was placed (or the order predates
+            # snapshots). An operator mapping it afterwards is the repair for a paid
+            # order that cannot otherwise be fulfilled, so the live mapping may supply
+            # ONLY what is missing, and the record says so.
+            live = await repository.get_map(db, item.variant_id, order.provider)
+            if live is not None:
+                completed = False
+                if not provider_variant_id:
+                    provider_variant_id = live.provider_variant_id
+                    completed = True
+                if not mapped_files:
+                    mapped_files = [str(u) for u in (live.print_files or {}).get("urls", [])]
+                    completed = completed or bool(mapped_files)
+                if completed and frozen is not None:
+                    mapped_source = "map_completed"
+        if not provider_variant_id:
             raise MissingVariantMapError(str(item.variant_id), order.provider)
-        # The artwork frozen onto the order line wins: the map is mutable and may
-        # have changed since the customer bought. The map's files remain only for
-        # lines that never had artwork uploaded.
+        # Uploaded artwork frozen onto the line takes precedence over mapped files.
         files = await artwork_service.frozen_urls_for_item(db, item.id)
-        files_source[item.sku] = "snapshot" if files else "map"
+        files_source[item.sku] = "snapshot" if files else mapped_source
         if not files:
-            files = [str(u) for u in mapping.print_files.get("urls", [])]
+            files = mapped_files
         if adapter.name != "test" and not files:
             raise MissingPrintFilesError(item.variant_id)
         lines.append(
             FulfillmentLine(
                 sku=item.sku,
                 quantity=item.quantity,
-                provider_variant_id=mapping.provider_variant_id,
+                provider_variant_id=provider_variant_id,
                 files=files,
             )
         )

@@ -6,20 +6,32 @@ only this unit. Pre-checks give friendly errors fast; the catch guards the
 check-then-insert race.
 """
 
+from datetime import UTC, datetime
 from uuid import UUID
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domains.catalog import repository, rules
+from domains.catalog import collection_rules, repository, rules
 from domains.catalog.errors import (
+    BelowCostError,
+    CollectionIsSmartError,
+    CollectionNotFoundError,
     IllegalStatusTransitionError,
     ImageVariantMismatchError,
+    InvalidVariantError,
+    MemberNotFoundError,
     PositionConflictError,
+    PriceChangeUnconfirmedError,
+    ProductArchivedError,
     ProductNotFoundError,
     ProductNotSellableError,
+    ProviderOwnedFieldError,
     SkuConflictError,
     SlugConflictError,
+    VariantNotDeletableError,
+    VariantNotFoundError,
+    VariantOrderMismatchError,
 )
 from domains.catalog.models import (
     Collection,
@@ -28,13 +40,18 @@ from domains.catalog.models import (
     ProductImage,
     ProductStatus,
     Variant,
+    VariantPriceChange,
 )
 from domains.catalog.schemas import (
+    MAX_ATTRIBUTES_BYTES,
     CollectionCreate,
     ImageCreate,
     ProductCreate,
     ProductUpdate,
+    VariantAdd,
     VariantCreate,
+    VariantUpdate,
+    _json_size,
 )
 
 # Allowed status moves. Archived is terminal; active products are never
@@ -144,28 +161,46 @@ async def update(db: AsyncSession, product_id: UUID, data: ProductUpdate) -> Pro
     return product
 
 
-async def _assert_sellable(db: AsyncSession, product: Product) -> None:
-    """Publish gate: going live must not create orders we cannot fulfill.
+async def _readiness_reasons(db: AsyncSession, variants: list[Variant]) -> list[str]:
+    """Why these variants must not be sold yet (empty list: ready).
 
-    Needs at least one sellable variant (rules.is_sellable), and every sellable
-    variant needs a provider mapping that fulfillment can actually send: print
-    files present, except for the `test` provider (mirrors fulfillment.route).
+    Each needs a provider mapping with print files (except the `test` provider,
+    mirroring fulfillment.route) and a price above its known production cost.
+    One bulk query regardless of how many variants.
     """
     from domains.fulfillment import repository as fulfillment_repo
 
     reasons: list[str] = []
-    sellable = [v for v in product.variants if rules.is_sellable(v)]
-    if not sellable:
-        reasons.append("no sellable variant (needs a listed, available variant priced above 0)")
-    maps = await fulfillment_repo.list_maps(db, [v.id for v in sellable])
+    below_cost = [v for v in variants if rules.is_below_cost(v)]
+    if below_cost:
+        shown = ", ".join(
+            f"{v.sku} (price {v.price_minor}, cost {rules.cost_minor(v)})" for v in below_cost[:10]
+        )
+        more = f" (+{len(below_cost) - 10} more)" if len(below_cost) > 10 else ""
+        reasons.append(f"priced at or below production cost: {shown}{more}")
+    maps = await fulfillment_repo.list_maps(db, [v.id for v in variants])
     ready = {
         m.variant_id for m in maps if m.provider == "test" or (m.print_files or {}).get("urls")
     }
-    unmapped = [v.sku for v in sellable if v.id not in ready]
+    unmapped = [v.sku for v in variants if v.id not in ready]
     if unmapped:
         shown = ", ".join(unmapped[:10])
         more = f" (+{len(unmapped) - 10} more)" if len(unmapped) > 10 else ""
         reasons.append(f"no provider mapping with print files for: {shown}{more}")
+    return reasons
+
+
+async def _assert_sellable(db: AsyncSession, product: Product) -> None:
+    """Publish gate: going live must not create orders we cannot fulfill.
+
+    Needs at least one sellable variant (rules.is_sellable), and every sellable
+    variant must pass the readiness checks above.
+    """
+    sellable = [v for v in product.variants if rules.is_sellable(v)]
+    reasons: list[str] = []
+    if not sellable:
+        reasons.append("no sellable variant (needs a listed, available variant priced above 0)")
+    reasons.extend(await _readiness_reasons(db, sellable))
     if reasons:
         raise ProductNotSellableError(reasons)
 
@@ -208,7 +243,11 @@ async def add_image(db: AsyncSession, product_id: UUID, data: ImageCreate) -> Pr
 async def create_collection(db: AsyncSession, data: CollectionCreate) -> Collection:
     if await repository.collection_slug_exists(db, data.slug):
         raise SlugConflictError(data.slug)
-    collection = Collection(slug=data.slug, title=data.title, rule=data.rule)
+    collection = Collection(
+        slug=data.slug,
+        title=data.title,
+        rule=data.rule.model_dump(mode="json") if data.rule is not None else None,
+    )
     try:
         await repository.save(db, collection)
     except IntegrityError as exc:
@@ -223,17 +262,261 @@ async def list_collections(
     return await repository.list_collections(db, page_size, (page - 1) * page_size)
 
 
-async def add_member(
-    db: AsyncSession, collection_id: UUID, product_id: UUID, position: int = 0
-) -> CollectionMember:
+async def get_collection(db: AsyncSession, collection_id: UUID) -> Collection:
     collection = await repository.get_collection(db, collection_id)
     if collection is None:
-        raise ProductNotFoundError(collection_id)
+        raise CollectionNotFoundError(collection_id)
+    return collection
+
+
+async def get_collection_by_slug(db: AsyncSession, slug: str) -> Collection:
+    collection = await repository.get_collection_by_slug(db, slug)
+    if collection is None:
+        raise CollectionNotFoundError(slug)
+    return collection
+
+
+async def add_member(
+    db: AsyncSession, collection_id: UUID, product_id: UUID, position: int = 0
+) -> tuple[CollectionMember, bool]:
+    """Add a product to a MANUAL collection. Returns (member, created); idempotent."""
+    collection = await get_collection(db, collection_id)
+    if collection.smart:
+        raise CollectionIsSmartError(collection.id)
     await get_by_id(db, product_id)  # fail fast on unknown products
-    # Membership is idempotent: re-adding returns the existing row.
     existing = await repository.get_member(db, collection.id, product_id)
     if existing is not None:
-        return existing
+        return existing, False
     member = CollectionMember(collection_id=collection.id, product_id=product_id, position=position)
-    await repository.save(db, member)
-    return member
+    try:
+        await repository.save(db, member)
+    except IntegrityError:
+        await db.rollback()  # lost a race to add the same pair: it exists now
+        raced = await repository.get_member(db, collection.id, product_id)
+        if raced is None:
+            raise
+        return raced, False
+    return member, True
+
+
+async def remove_member(db: AsyncSession, collection_id: UUID, product_id: UUID) -> None:
+    collection = await get_collection(db, collection_id)
+    if collection.smart:
+        raise CollectionIsSmartError(collection.id)
+    if not await repository.delete_member(db, collection.id, product_id):
+        raise MemberNotFoundError(collection.id, product_id)
+
+
+async def collection_products(
+    db: AsyncSession,
+    collection: Collection,
+    page: int,
+    page_size: int,
+    status: ProductStatus | None,
+) -> tuple[list[Product], int]:
+    """A collection's products, newest-first for smart ones, member order for manual.
+
+    `status` limits to products in that state (the public passes ACTIVE).
+    Smart collections are evaluated on read by paging the catalog through the
+    rule: cost grows with catalog size, which is small for print-on-demand and
+    keeps membership always current with no stored copy to drift.
+    """
+    if not collection.smart:
+        return await repository.list_collection_members(
+            db, collection.id, page_size, (page - 1) * page_size, status
+        )
+    matches = collection_rules.matcher(collection.rule)
+    found: list[Product] = []
+    async for chunk in repository.iter_products(db):
+        found.extend(p for p in chunk if (status is None or p.status == status) and matches(p))
+    found.sort(key=lambda p: (p.created_at, p.id), reverse=True)
+    start = (page - 1) * page_size
+    return found[start : start + page_size], len(found)
+
+
+# --- variants ---------------------------------------------------------------------------
+
+
+def _is_provider_linked(variant: Variant) -> bool:
+    return (variant.attributes or {}).get("provider_variant_id") is not None
+
+
+async def _product_and_variant(db: AsyncSession, variant_id: UUID) -> tuple[Product, Variant]:
+    """Lock the owning product, then find the variant in its freshly loaded set.
+
+    Product first, always: every variant mutation serializes on the product row,
+    the same row publish/archive/sync lock, so none of them can interleave.
+    """
+    found = await repository.get_variant(db, variant_id)
+    if found is None:
+        raise VariantNotFoundError(variant_id)
+    product = await get_by_id(db, found.product_id, for_update=True)
+    variant = next((v for v in product.variants if v.id == variant_id), None)
+    if variant is None:
+        raise VariantNotFoundError(variant_id)  # removed while we waited for the lock
+    return product, variant
+
+
+async def _classify_variant_conflict(
+    db: AsyncSession, sku: str, position: int, exc: IntegrityError
+) -> Exception:
+    """Name the unique key a lost race actually hit (SKU, else the position slot)."""
+    await db.rollback()
+    if await repository.skus_exist(db, [sku]):
+        return SkuConflictError(sku)
+    return PositionConflictError(position)
+
+
+async def add_variant(db: AsyncSession, product_id: UUID, data: VariantAdd) -> Variant:
+    product = await get_by_id(db, product_id, for_update=True)
+    if product.status == ProductStatus.ARCHIVED:
+        raise ProductArchivedError(product.id)
+    if await repository.skus_exist(db, [data.sku]):
+        raise SkuConflictError(data.sku)
+    taken = {v.position for v in product.variants}
+    position = data.position if data.position is not None else max(taken, default=-1) + 1
+    if position in taken:
+        raise PositionConflictError(position)
+    attributes = dict(data.attributes)
+    if product.status == ProductStatus.ACTIVE:
+        # A new variant has no provider mapping yet. On a live product it starts
+        # unlisted, or customers could buy it before it can be fulfilled; list it
+        # (PATCH attributes {"listed": true}) once it is mapped.
+        attributes["listed"] = False
+    variant = Variant(
+        product_id=product.id,
+        sku=data.sku,
+        title=data.title,
+        price_minor=data.price_minor,
+        compare_at_minor=data.compare_at_minor,
+        attributes=attributes,
+        position=position,
+    )
+    try:
+        await repository.save(db, variant)
+    except IntegrityError as exc:  # a concurrent writer took the SKU or the slot
+        raise await _classify_variant_conflict(db, data.sku, position, exc) from exc
+    return variant
+
+
+async def update_variant(
+    db: AsyncSession, variant_id: UUID, data: VariantUpdate, actor: str
+) -> Variant:
+    product, variant = await _product_and_variant(db, variant_id)
+    if product.status == ProductStatus.ARCHIVED:
+        raise ProductArchivedError(product.id)
+    sent = data.model_fields_set - {"reason", "confirmed", "allow_below_cost"}
+    if not sent:
+        return variant
+    linked = _is_provider_linked(variant)
+
+    if "title" in sent:
+        if linked:
+            raise ProviderOwnedFieldError(
+                "title", "owned by provider sync and would be overwritten"
+            )
+        variant.title = data.title
+
+    if sent & {"price_minor", "compare_at_minor"}:
+        old_price, old_compare = variant.price_minor, variant.compare_at_minor
+        new_price = data.price_minor if "price_minor" in sent else old_price
+        new_compare = data.compare_at_minor if "compare_at_minor" in sent else old_compare
+        if new_compare is not None and new_compare < new_price:
+            raise InvalidVariantError("compare_at_minor must be >= price_minor")
+        if "price_minor" in sent and new_price != old_price:
+            sync = (product.metafields or {}).get("sync", {}) or {}
+            if linked and sync.get("manage_price"):
+                raise ProviderOwnedFieldError(
+                    "price_minor", "managed by sync (sync.manage_price) and would be overwritten"
+                )
+            # Money moving on a product customers can buy: explicit intent and a reason.
+            if product.status == ProductStatus.ACTIVE and not (data.confirmed and data.reason):
+                raise PriceChangeUnconfirmedError()
+            cost = rules.cost_minor(variant)
+            if cost is not None and new_price <= cost and not data.allow_below_cost:
+                raise BelowCostError(variant.sku, new_price, cost)
+        if (new_price, new_compare) != (old_price, old_compare):
+            db.add(
+                VariantPriceChange(
+                    variant_id=variant.id,
+                    product_id=product.id,
+                    sku=variant.sku,
+                    old_price_minor=old_price,
+                    new_price_minor=new_price,
+                    old_compare_at_minor=old_compare,
+                    new_compare_at_minor=new_compare,
+                    actor=actor,
+                    reason=data.reason,
+                    # Python clock, not now(): the database's now() is the transaction
+                    # start, so edits sharing a transaction would tie in "newest first".
+                    created_at=datetime.now(UTC),
+                )
+            )
+            variant.price_minor = new_price
+            variant.compare_at_minor = new_compare
+
+    if "attributes" in sent:
+        merged = dict(variant.attributes or {})
+        for key, value in (data.attributes or {}).items():
+            if value is None:
+                merged.pop(key, None)
+            else:
+                merged[key] = value
+        if _json_size(merged) > MAX_ATTRIBUTES_BYTES:
+            raise InvalidVariantError(f"attributes would exceed {MAX_ATTRIBUTES_BYTES} bytes")
+        was_listed = rules.is_listed(variant)
+        variant.attributes = merged
+        if product.status == ProductStatus.ACTIVE and not was_listed and rules.is_listed(variant):
+            # Putting a variant on sale: same readiness bar as publishing the product.
+            reasons = await _readiness_reasons(db, [variant])
+            if reasons:
+                variant.attributes = dict(variant.attributes, listed=False)
+                raise ProductNotSellableError(reasons)
+
+    if "position" in sent and data.position != variant.position:
+        if any(v.position == data.position for v in product.variants if v.id != variant.id):
+            raise PositionConflictError(data.position)
+        variant.position = data.position
+
+    await repository.save(db, variant)
+    return variant
+
+
+async def delete_variant(db: AsyncSession, variant_id: UUID) -> None:
+    product, variant = await _product_and_variant(db, variant_id)
+    if product.status != ProductStatus.DRAFT:
+        raise VariantNotDeletableError(
+            "only variants of draft products can be deleted: orders and history refer to "
+            'live ones. Withdraw a live variant with attributes {"listed": false}'
+        )
+    await repository.delete(db, variant)
+    await db.refresh(product, attribute_names=["variants"])  # drop the deleted row from the set
+
+
+async def reorder_variants(
+    db: AsyncSession, product_id: UUID, variant_ids: list[UUID]
+) -> list[Variant]:
+    product = await get_by_id(db, product_id, for_update=True)
+    if product.status == ProductStatus.ARCHIVED:
+        raise ProductArchivedError(product.id)
+    by_id = {v.id: v for v in product.variants}
+    if len(variant_ids) != len(by_id) or set(variant_ids) != set(by_id):
+        raise VariantOrderMismatchError()
+    # (product_id, position) is unique, so a straight swap would collide mid-way:
+    # park everything on distinct negative slots first, then assign the real order.
+    for index, variant in enumerate(by_id.values()):
+        variant.position = -(index + 1)
+    await db.flush()
+    for index, variant_id in enumerate(variant_ids):
+        by_id[variant_id].position = index
+    await db.flush()
+    await db.refresh(product, attribute_names=["variants"])
+    return list(product.variants)
+
+
+async def price_history(
+    db: AsyncSession, variant_id: UUID, page: int, page_size: int
+) -> tuple[list[VariantPriceChange], int]:
+    if await repository.get_variant(db, variant_id) is None:
+        raise VariantNotFoundError(variant_id)
+    return await repository.list_price_changes(db, variant_id, page_size, (page - 1) * page_size)

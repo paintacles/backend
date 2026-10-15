@@ -26,3 +26,17 @@ def is_sellable(variant: Variant) -> bool:
         and bool(attrs.get("provider_available", True))
         and variant.price_minor >= 1
     )
+
+
+def cost_minor(variant: Variant) -> int | None:
+    """What the provider charges us to make and ship this variant, if known.
+    Sync records it; manually created variants have none."""
+    cost = (variant.attributes or {}).get("cost_minor")
+    return cost if isinstance(cost, int) and not isinstance(cost, bool) and cost > 0 else None
+
+
+def is_below_cost(variant: Variant) -> bool:
+    """Retail at or under production cost: every sale loses money (zero margin
+    still loses the payment fee). Unknown cost is not flagged: we cannot say."""
+    cost = cost_minor(variant)
+    return cost is not None and variant.price_minor <= cost

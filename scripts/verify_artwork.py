@@ -22,7 +22,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import httpx2
 
-PNG = b"\x89PNG\r\n\x1a\n"  # real signature: uploads are checked against their declared type
+from tests.imagefiles import png  # real headers: uploads are checked for type and print size
+
+PNG = png()
 
 from core.base import Base
 from core.db import engine
@@ -131,14 +133,14 @@ async def main() -> None:
         r = await c.post(
             f"/api/v1/catalog/variants/{vid}/artwork",
             headers=ha,
-            files={"file": ("art.png", PNG + b"-DATA", "image/png")},
+            files={"file": ("art.png", PNG, "image/png")},
         )
         check("upload customer 403", r.status_code == 403, r.status_code)
 
         r = await c.post(
             f"/api/v1/catalog/variants/{vid}/artwork",
             headers=admin,
-            files={"file": ("art.png", PNG + b"-DATA", "image/png")},
+            files={"file": ("art.png", PNG, "image/png")},
         )
         check(
             "upload 201 stored",
@@ -149,7 +151,7 @@ async def main() -> None:
         r = await c.post(
             f"/api/v1/catalog/variants/{vid}/artwork",
             headers=admin,
-            files={"file": ("art2.png", PNG + b"-DATA", "image/png")},
+            files={"file": ("art2.png", PNG, "image/png")},
         )
         check("same bytes deduped", r.status_code == 201 and len(fake_put.store) == 1)
 

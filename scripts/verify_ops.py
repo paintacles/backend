@@ -102,6 +102,11 @@ async def main() -> None:
             headers=admin,
         )
         pid, vid = rp.json()["id"], rp.json()["variants"][0]["id"]
+        await c.put(
+            "/api/v1/fulfillment/variant-map",
+            json={"variant_id": vid, "provider": "test", "provider_variant_id": "pv"},
+            headers=admin,
+        )  # publishing needs a provider mapping
         await c.post(f"/api/v1/catalog/products/{pid}/publish", headers=admin)
         ra2 = await c.post(
             "/api/v1/customers/me/addresses",

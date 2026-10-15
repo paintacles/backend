@@ -60,10 +60,46 @@ Publishing (`→ active`) is refused with 409 `product_not_sellable` unless:
 1. at least one variant is **sellable** (listed, reported available by the
    provider, price `>= 1`), and
 2. every sellable variant has a provider mapping (`PUT /fulfillment/variant-map`)
-   with print files, except mappings for the `test` provider.
+   with print files, except mappings for the `test` provider, and
+3. no sellable variant is priced at or below its known production cost
+   (`cost_minor`, recorded by Printify sync).
 
 The error's `meta.reasons` lists what is missing. A refused publish changes
 nothing. Archive is not gated.
+
+## Variants
+
+| Method | Path | Auth | Body | Success | Errors |
+|---|---|---|---|---|---|
+| POST | `/products/{id}/variants` | admin | `VariantAdd` (sku, title, price_minor, position?) | 201 variant | 401/403, 404, 409 `variant_conflict`/`product_archived`, 422 |
+| PATCH | `/variants/{id}` | admin | `VariantUpdate` | 200 variant | 401/403, 404 `variant_not_found`, 409 `product_archived`/`variant_conflict`/`product_not_sellable`, 422 `unconfirmed`/`below_cost`/`provider_owned_field`/`invalid_variant` |
+| DELETE | `/variants/{id}` | admin | none | 204 (draft products only) | 401/403, 404, 409 `variant_not_deletable` |
+| PUT | `/products/{id}/variants/order` | admin | `{variant_ids: [...]}` the complete new order | 200 variants in order | 401/403, 404, 409 `product_archived`, 422 `variant_order_mismatch` |
+| GET | `/variants/{id}/price-history?page=&page_size=` | admin | none | 200 paginated audit rows | 401/403, 404 |
+
+- **SKU is identity** and cannot be changed. `position` defaults to the end;
+  reordering swaps safely (send every variant id once).
+- **Only fields you send change.** `attributes` is a top-level merge (a `null`
+  value deletes the key); `compare_at_minor: null` clears it. Sync-owned
+  attribute keys are rejected, as on create.
+- **Withdraw a live variant** with `{"attributes": {"listed": false}}`. Deleting
+  is only for variants of draft products, because orders and history refer to
+  live ones.
+- **A variant added to a live product starts unlisted**, so customers cannot buy
+  it before it can be fulfilled. Listing it (`{"attributes": {"listed": true}}`)
+  runs the publish checks for that variant (mapping with print files, not below
+  cost) and returns 409 `product_not_sellable` with `meta.reasons` if it is not
+  ready.
+- **Price edits are deliberate.** On a product that is live, changing
+  `price_minor` needs `reason` (10 to 1000 characters) and `confirmed: true`,
+  otherwise 422 `unconfirmed`. A price at or below the variant's known
+  production cost is refused with 422 `below_cost` unless the request also
+  sends `allow_below_cost: true`. `compare_at_minor` must stay `>= price_minor`.
+  Every price or compare-at change appends an audit row (actor, reason, old and
+  new values), readable through `price-history`.
+- **Provider-owned fields.** For a variant linked to Printify, `title` is
+  overwritten by sync and is refused (422 `provider_owned_field`); so is
+  `price_minor` while `sync.manage_price` is on.
 
 ## Storefront view and the sellable rule
 
@@ -84,13 +120,21 @@ variant with `available: false` is shown but cannot be carted or bought.
 | Method | Path | Auth | Body | Success | Errors |
 |---|---|---|---|---|---|
 | POST | `/variants/{id}/artwork` | admin, multipart file | none | 201 asset | 403, 404 `variant_not_found`, 422 `artwork_rejected`, 503 `storage_unavailable` |
+| POST | `/media/upload-grant` | admin | `{variant_id, content_type, filename}` | 200 `{grant_id, storage_key, upload_url, expires_at, max_bytes}` | 401/403, 404 `variant_not_found`, 422 `artwork_rejected`, 503 `storage_unavailable` |
+| POST | `/media/upload-grant/{grant_id}/finalize` | admin | none | 201 asset (200 if it already existed) | 404 `grant_not_found`, 409 `upload_missing`/`grant_rejected`, 410 `grant_expired`, 422 `artwork_rejected`, 503 `storage_unavailable` |
 | GET | `/orders/{order_id}/artwork` | customer (owner) | none | 200 snapshots | 404 `order_not_found` |
-| POST | `/media/upload-grant` | admin | `{filename, content_type}` | 200 `{storage_key, upload_url}` | 403, 422 `artwork_rejected`, 503 `storage_unavailable` |
 
-Allowed types: png / jpeg / webp / tiff / pdf, at most 100 MiB. The file's
-leading bytes must match its declared type (a renamed executable is rejected
-with 422). The upload is read with a hard cap, so an oversize file is rejected
-without being buffered.
+### What an upload must satisfy
+
+- Type: png / jpeg / webp / tiff / pdf, at most 100 MiB. The file's leading
+  bytes must match its declared type (a renamed executable is rejected).
+- **Print size.** Raster images are measured from their file header and must be
+  at least `ARTWORK_MIN_PIXELS` (default 1000) on the shortest side and at most
+  `ARTWORK_MAX_PIXELS` (default 30000) on the longest; an unreadable header is
+  refused. The stored asset reports `width_px` and `height_px`. PDFs have no
+  pixel size (both null) and are not size-checked.
+- The direct upload is read with a hard cap, so an oversize file is rejected
+  without being buffered.
 
 **Revisions are per owner.** Every variant has its own revision history. The
 stored object is content-addressed and shared, so identical bytes uploaded for
@@ -99,13 +143,30 @@ object. Uploading the bytes that are already the variant's current artwork
 returns the existing asset (idempotent). Uploading older bytes again creates a
 new revision and becomes the current artwork.
 
+### Large files: grant, upload, finalize
+
+1. `POST /media/upload-grant` for a variant returns a signed PUT URL (valid for
+   15 minutes) and a `grant_id`. The browser must send the same `Content-Type`
+   it asked for.
+2. The browser PUTs the file straight to storage.
+3. `POST /media/upload-grant/{grant_id}/finalize` reads the stored object back
+   and only then trusts it: size, signature against the declared type, pixel
+   size, and a SHA-256 hash, all pinned to the object's ETag. The validated
+   object is copied to its immutable `artworks/{sha256}.{ext}` key (the copy
+   fails if the object was replaced after it was checked) and registered as the
+   variant's newest revision. The staging object is deleted.
+
+Finalize is idempotent and must happen within an hour of the grant.
+`upload_missing` (409) means nothing has been uploaded yet; the grant stays
+pending, so upload and retry. A file that fails inspection is deleted and the
+grant becomes final (`grant_rejected` on any further call); ask for a new one.
+Abandoned grants are expired, and their objects deleted, a few at a time
+whenever a new grant is issued. Set a bucket lifecycle rule on the `uploads/`
+prefix (for example one day) as a backstop for anything left behind.
+
 `storage_unavailable` (503) means the storage backend is misconfigured or
 failing; its message is generic and never names configuration or backend
 errors. `artwork_rejected` (422) always means the upload itself is unacceptable.
-
-`/media/upload-grant` only checks the declared content type and signs a PUT
-URL. Nothing inspects or registers what is uploaded through it afterwards, so
-it is not artwork until a validating route accepts it.
 
 Checkout freezes the latest variant artwork per order line (immutable
 thereafter). Fulfillment prints the frozen artwork (see fulfillment.md).
@@ -114,9 +175,30 @@ thereafter). Fulfillment prints the frozen artwork (see fulfillment.md).
 
 | Method | Path | Auth | Body | Success | Errors |
 |---|---|---|---|---|---|
-| POST | `/collections` | admin | `CollectionCreate` | 201 | 401/403, 409 `slug_conflict` |
+| POST | `/collections` | admin | `CollectionCreate` | 201 | 401/403, 409 `slug_conflict`, 422 |
 | GET | `/collections?page=&page_size=` | none | none | 200 paginated | 422 `validation_error` |
+| GET | `/collections/{id}` | none | none | 200 collection | 404 `collection_not_found` |
+| GET | `/collections/slug/{slug}` | none | none | 200 collection | 404 `collection_not_found` |
+| GET | `/collections/{id}/products?page=&page_size=` | role-aware | none | 200 paginated products | 404, 422 |
+| POST | `/collections/{id}/products` | admin | `{product_id, position?}` | 201 member (200 if already in) | 401/403, 404, 409 `collection_is_smart`, 422 |
+| DELETE | `/collections/{id}/products/{product_id}` | admin | none | 204 | 401/403, 404 `member_not_found`, 409 `collection_is_smart` |
 
-Members are idempotent in the service (re-adding returns the existing row);
-there is no HTTP route for membership yet, and `rule` is stored but not
-evaluated.
+A collection is either **manual** (members added by hand, ordered by
+`position`) or **smart** (a `rule`; membership is computed, never added by
+hand, and `smart: true` in the response). Setting a rule at creation makes it
+smart. Product reads follow the same visibility as everywhere else: the public
+sees only active products in the storefront view, admins see every product in
+full, and the `total` never counts what the caller cannot see.
+
+A smart collection's `rule` is `{"match": "all" | "any", "conditions": [...]}`
+with 1 to 10 conditions, each `{field, op, value}`:
+
+| field | ops | value |
+|---|---|---|
+| `title` | `contains`, `equals`, `starts_with` (case-insensitive) | text, 1 to 100 chars |
+| `tag` | `equals` (case-insensitive, against `metafields.tags`) | text, 1 to 100 chars |
+| `price_minor` | `gte`, `lte` (the product's lowest sellable variant) | integer `0 .. 2147483647` |
+
+Anything else is a 422. Membership is evaluated when the collection is read
+(newest products first), so it is always current; the cost grows with catalog
+size.

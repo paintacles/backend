@@ -6,7 +6,7 @@ event. There is no quiet admin path.
 
 | Method | Path | Body | Success | Errors |
 |---|---|---|---|---|
-| GET | `/review-queue` | — | 200 `{items: [{kind, order_id?, product_id?, detail}]}` kinds: `stale_unpaid`, `paid_unrouted`, `refund_requested`, `payment_under_review`, `duplicate_charge`, `open_claim`, `fulfillment_created`, `price_drift` (the payment kinds are decided in `docs/api/payments.md`) | 403 |
+| GET | `/review-queue` | none | 200 `{items: [{kind, order_id?, product_id?, detail}]}` kinds: `stale_unpaid`, `paid_unrouted`, `refund_requested`, `payment_under_review`, `duplicate_charge`, `open_claim`, `fulfillment_created`, `price_drift`, `below_cost`, `queue_truncated` (the payment kinds are decided in `docs/api/payments.md`) | 403 |
 | POST | `/orders/{id}/override-total` | `{new_total_minor, reason, confirmed}` (pending-payment orders only) | 200 repriced order + adjustment event | 404, 409 `override_not_allowed`, 422 `unconfirmed`/short reason |
 | POST | `/orders/{id}/force-fulfilled` | `{reason, confirmed}` (routed/shipped only) | 200 fulfilled + events | 404, 409 `illegal_transition`, 422 `unconfirmed` |
 | POST | `/orders/{id}/cancel-after-route` | `{reason, confirmed}` | 200 cancelled fulfillment + event | 404, 409 `cancel_not_allowed`/`provider_cancel_failed`, 422 `unconfirmed` |
@@ -21,6 +21,14 @@ follows the provider unless `sync.manage_price` is set; provider price is
 always recorded as `provider_price_minor` (drift surfaces in `price_drift`
 review items). `print_files` and local `listed`/title/status are never
 touched by sync.
+
+**Catalog money signals.** `price_drift` (retail differs from the provider's
+price) and `below_cost` (retail is at or under the provider's production cost, so
+every sale loses money) scan every non-archived product, not just the newest.
+Each kind shows at most 200 items, newest first; if there are more, one
+`queue_truncated` item says how many were left out. Every sync report also
+carries `below_cost`, the number of listed variants currently priced at or
+below cost, so a provider cost rise is visible the moment it is synced.
 
 Sync validates a payload before writing anything, so a rejected sync leaves
 the catalog exactly as it was. Enabled variants must have a positive price and

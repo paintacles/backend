@@ -178,6 +178,7 @@ async def checkout(
         db,
         order.id,
         [(item.id, item.variant_id) for item in order.items if item.variant_id is not None],
+        order.provider,
     )
     # Outbox (atomic with the order): worker mode relays to Redis, route
     # mode executes on pull. Never kiq() pre-commit — a rolled-back order

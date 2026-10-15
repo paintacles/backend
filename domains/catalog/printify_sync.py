@@ -262,6 +262,12 @@ async def find_local_product(db: AsyncSession, printify_product_id: str) -> Prod
     return None
 
 
+def _below_cost_count(product: Product) -> int:
+    """Listed variants whose retail price is at or under production cost. Surfaced
+    in every sync report so a provider cost rise is seen the moment it is synced."""
+    return sum(1 for v in product.variants if rules.is_listed(v) and rules.is_below_cost(v))
+
+
 def _variant_options(variant: Variant) -> dict:
     opts = (variant.attributes or {}).get("options", {})
     return opts if isinstance(opts, dict) else {}
@@ -444,6 +450,7 @@ async def import_printify_product(
         "skipped_disabled": len(norm["variants"]) - len(enabled),
         "images_imported": len(picked),
         "images_mirrored": mirrored,
+        "below_cost": _below_cost_count(product),
     }
     return product, report
 
@@ -494,6 +501,7 @@ async def apply_content_sync(
         meta = dict(product.metafields or {})
         meta["sync"] = {**prev_sync, "last_synced_at": now}
         product.metafields = meta
+        below_cost = _below_cost_count(product)  # before save(): it expires relationships
         await catalog_repo.save(db, product)
         return {
             "unchanged": True,
@@ -501,6 +509,7 @@ async def apply_content_sync(
             "variants_added": 0,
             "variants_retired": 0,
             "images_reconciled": 0,
+            "below_cost": below_cost,
         }
     manage_price = bool(prev_sync.get("manage_price", False))
     by_pid = _variant_by_provider_id(product)
@@ -616,6 +625,7 @@ async def apply_content_sync(
         "variants_added": added,
         "variants_retired": retired,
         "images_reconciled": images_reconciled,
+        "below_cost": _below_cost_count(product),
     }
 
 

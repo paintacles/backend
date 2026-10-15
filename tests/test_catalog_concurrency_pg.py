@@ -10,14 +10,17 @@ import uuid
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from domains.catalog import service
+from domains.catalog import artwork_service, service
+from domains.catalog.artwork_models import ArtworkAsset, UploadGrant
 from domains.catalog.errors import IllegalStatusTransitionError
-from domains.catalog.models import Product, ProductStatus, Variant
-from domains.catalog.schemas import ProductUpdate
+from domains.catalog.models import Product, ProductStatus, Variant, VariantPriceChange
+from domains.catalog.schemas import ProductUpdate, VariantAdd, VariantUpdate
 from domains.fulfillment.models import ProviderVariantMap
+from tests import imagefiles
+from tests.fake_r2 import FakeBucket
 
 URL = os.environ.get("PAINT_TEST_DB_URL", "")
 
@@ -51,6 +54,11 @@ async def sessions():
     yield factory, make_product
 
     async with factory() as s:
+        # Audit rows outlive their product on purpose (FKs are SET NULL), so they
+        # must be removed explicitly or they leak into other tests.
+        await s.execute(
+            delete(VariantPriceChange).where(VariantPriceChange.product_id.in_(created))
+        )
         await s.execute(delete(Product).where(Product.id.in_(created)))
         await s.commit()
     await engine.dispose()
@@ -109,3 +117,99 @@ async def test_concurrent_metafield_edits_both_survive(sessions):
     async with factory() as s:
         meta = (await service.get_by_id(s, pid)).metafields
     assert meta == {"base": 1, "a": 1, "b": 2}  # no lost update
+
+
+async def test_concurrent_variant_adds_get_distinct_positions(sessions):
+    factory, make_product = sessions
+    pid = await make_product()
+
+    first, second = factory(), factory()
+    try:
+        a = await service.add_variant(
+            first, pid, VariantAdd(sku=f"A-{uuid.uuid4().hex[:6]}", title="A", price_minor=100)
+        )
+        racing = asyncio.create_task(
+            service.add_variant(
+                second, pid, VariantAdd(sku=f"B-{uuid.uuid4().hex[:6]}", title="B", price_minor=100)
+            )
+        )
+        assert await _blocked(racing), "the second add must wait for the product lock"
+        await first.commit()
+        b = await asyncio.wait_for(racing, 5)
+        await second.commit()
+    finally:
+        await first.close()
+        await second.close()
+    # Both read the position list under the lock, so the second sees the first's row.
+    assert (a.position, b.position) == (1, 2)
+
+
+async def test_concurrent_price_edits_form_an_unbroken_audit_chain(sessions):
+    factory, make_product = sessions
+    pid = await make_product()
+    async with factory() as s:
+        variant_id = (await service.get_by_id(s, pid)).variants[0].id
+
+    first, second = factory(), factory()
+    try:
+        await service.update_variant(
+            first, variant_id, VariantUpdate(price_minor=200), actor="admin:a"
+        )
+        racing = asyncio.create_task(
+            service.update_variant(
+                second, variant_id, VariantUpdate(price_minor=300), actor="admin:b"
+            )
+        )
+        assert await _blocked(racing), "the second edit must wait for the product lock"
+        await first.commit()
+        await asyncio.wait_for(racing, 5)
+        await second.commit()
+    finally:
+        await first.close()
+        await second.close()
+
+    async with factory() as s:
+        rows = list(
+            (await s.execute(select(VariantPriceChange).order_by(VariantPriceChange.created_at)))
+            .scalars()
+            .all()
+        )
+        rows = [r for r in rows if r.variant_id == variant_id]
+    # Each edit recorded the price it actually replaced: 100->200 then 200->300.
+    assert [(r.old_price_minor, r.new_price_minor, r.actor) for r in rows] == [
+        (100, 200, "admin:a"),
+        (200, 300, "admin:b"),
+    ]
+
+
+async def test_concurrent_finalize_registers_the_artwork_once(sessions, monkeypatch):
+    factory, make_product = sessions
+    bucket = FakeBucket().install(monkeypatch)
+    pid = await make_product()
+    async with factory() as s:
+        variant_id = (await service.get_by_id(s, pid)).variants[0].id
+        grant, _ = await artwork_service.create_grant(s, variant_id, "image/png", "admin:t")
+        await s.commit()
+        grant_id, key = grant.id, grant.storage_key
+    bucket.put(key, imagefiles.png(), "image/png")
+
+    first, second = factory(), factory()
+    try:
+        asset_a, created_a = await artwork_service.finalize_grant(first, grant_id)  # lock held
+        racing = asyncio.create_task(artwork_service.finalize_grant(second, grant_id))
+        assert await _blocked(racing), "the second finalize must wait for the grant row lock"
+        await first.commit()
+        asset_b, created_b = await asyncio.wait_for(racing, 5)
+        await second.commit()
+    finally:
+        await first.close()
+        await second.close()
+
+    assert created_a is True and created_b is False
+    assert asset_a.id == asset_b.id
+    async with factory() as s:
+        count = len((await s.execute(select(ArtworkAsset))).scalars().all())
+        await s.execute(delete(UploadGrant).where(UploadGrant.id == grant_id))
+        await s.execute(delete(ArtworkAsset).where(ArtworkAsset.id == asset_a.id))
+        await s.commit()
+    assert count == 1

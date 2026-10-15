@@ -130,31 +130,75 @@ async def review_queue(db: AsyncSession) -> list[ReviewItem]:
             )
         )
 
-    # Retail-vs-provider price drift (sync records provider_price_minor but
-    # never moves retail unless sync.manage_price is set — surface the gap).
-    from domains.catalog import repository as catalog_repo
+    items.extend(await _catalog_money_items(db))
+    return items
 
-    products, _ = await catalog_repo.list_products(db, 200, 0)
-    for product in products[:100]:
-        sync = (product.metafields or {}).get("sync", {}) or {}
-        if sync.get("manage_price"):
-            continue
-        drifted = sum(
-            1
-            for v in product.variants
-            if (v.attributes or {}).get("provider_price_minor") is not None
-            and v.price_minor != (v.attributes or {})["provider_price_minor"]
-        )
-        if drifted:
-            items.append(
+
+# Catalog findings per kind that one response carries (newest first); the rest is
+# summarized in a `queue_truncated` item so a long tail is never silently dropped.
+MAX_CATALOG_ITEMS_PER_KIND = 200
+
+
+async def _catalog_money_items(db: AsyncSession) -> list[ReviewItem]:
+    """Scan EVERY product for two money signals, paging through the catalog:
+
+    - price_drift: retail differs from the provider's price (sync records
+      provider_price_minor but never moves retail unless sync.manage_price is set).
+    - below_cost: retail is at or under the provider's production cost, so each
+      sale loses money.
+    """
+    from domains.catalog import repository as catalog_repo
+    from domains.catalog import rules
+    from domains.catalog.models import ProductStatus
+
+    drift: list[ReviewItem] = []
+    below: list[ReviewItem] = []
+    async for page in catalog_repo.iter_products(db):
+        for product in page:
+            if product.status == ProductStatus.ARCHIVED:
+                continue
+            sync = (product.metafields or {}).get("sync", {}) or {}
+            if not sync.get("manage_price"):
+                drifted = sum(
+                    1
+                    for v in product.variants
+                    if (v.attributes or {}).get("provider_price_minor") is not None
+                    and v.price_minor != (v.attributes or {})["provider_price_minor"]
+                )
+                if drifted:
+                    drift.append(
+                        ReviewItem(
+                            kind="price_drift",
+                            product_id=product.id,
+                            detail=f"{drifted} variant(s) priced off provider",
+                            created_at=product.updated_at,
+                        )
+                    )
+            loss = sum(1 for v in product.variants if rules.is_listed(v) and rules.is_below_cost(v))
+            if loss:
+                below.append(
+                    ReviewItem(
+                        kind="below_cost",
+                        product_id=product.id,
+                        detail=f"{loss} variant(s) priced at or below production cost",
+                        created_at=product.updated_at,
+                    )
+                )
+
+    out: list[ReviewItem] = []
+    for kind, found in (("price_drift", drift), ("below_cost", below)):
+        found.sort(key=lambda item: item.created_at, reverse=True)
+        out.extend(found[:MAX_CATALOG_ITEMS_PER_KIND])
+        if len(found) > MAX_CATALOG_ITEMS_PER_KIND:
+            hidden = len(found) - MAX_CATALOG_ITEMS_PER_KIND
+            out.append(
                 ReviewItem(
-                    kind="price_drift",
-                    product_id=product.id,
-                    detail=f"{drifted} variant(s) priced off provider",
-                    created_at=product.updated_at,
+                    kind="queue_truncated",
+                    detail=f"{hidden} more {kind} item(s) not shown; fix the newest first",
+                    created_at=datetime.now(UTC),
                 )
             )
-    return items
+    return out
 
 
 async def override_total(
