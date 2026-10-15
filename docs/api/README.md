@@ -35,11 +35,17 @@ address, so callers cannot forge it).
 **Where rate-limit counters live.** By default in each process's memory. That is
 exact on one long-lived server but only approximate on serverless, where every
 instance counts on its own and instances come and go (a caller spread across
-instances is barely limited). Set `RATE_LIMIT_STORAGE_URI` to a Redis URL and the
-sensitive surfaces (`auth`, `checkout`, `card`, `webhooks`) count in Redis, shared
-by every instance. For Upstash use the `rediss://default:<password>@<host>:6379`
-connection string from the database page, **not** the REST URL or REST token. It
-can be the same database as `TASK_BROKER_URL`; keys are prefixed `paintacles-rl`.
+instances is barely limited). Point the app at Redis and the sensitive surfaces
+(`auth`, `checkout`, `card`, `webhooks`) count in Redis, shared by every instance.
+
+**One setting is enough:** set `TASK_BROKER_URL` to your Upstash connection string
+(`rediss://default:<password>@<host>:6379` from the database page, **not** the REST
+URL or REST token) and the rate limits use it too. `RATE_LIMIT_STORAGE_URI` is only
+for pointing the limits at a *different* Redis, or `memory://` to force per-process
+counters; when set, it wins. A `TASK_BROKER_URL` that points at localhost (the
+`.env.example` default) is ignored for this, since local memory is already exact.
+Keys are prefixed `paintacles-rl`, so sharing the queue's database is safe. The app
+logs which variable it used (never the URL) at startup.
 
 - The high-volume `default` surface (storefront reads) stays in memory on purpose:
   it blunts abuse and does not need to be exact, and a Redis round trip on every
@@ -51,8 +57,8 @@ can be the same database as `TASK_BROKER_URL`; keys are prefixed `paintacles-rl`
   near 32s).
 - Pick the Upstash region closest to your Vercel functions: each limited request
   waits for one Redis round trip.
-- With the variable unset nothing changes (all counters in memory). In production
-  the app logs a warning at startup saying so.
+- With no non-local Redis configured nothing changes (all counters in memory). In
+  production the app logs a warning at startup saying so.
 
 **Storage.** `R2_ENDPOINT`, `R2_BUCKET`, `R2_ACCESS_KEY`, `R2_SECRET_KEY` and
 `R2_PUBLIC_BASE`. Add a lifecycle rule expiring the `uploads/` prefix (for

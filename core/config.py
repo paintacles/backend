@@ -37,6 +37,34 @@ ENV = getenv("ENV", "local")
 # scoped to USD. Widening this requires per-currency pricing first.
 SUPPORTED_CURRENCIES: frozenset[str] = frozenset({"USD"})
 
+# --- Rate limiting ------------------------------------------------------------
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "0.0.0.0"})
+
+
+def rate_limit_storage() -> tuple[str, str]:
+    """Where rate-limit counters live: (uri, source). An empty uri means memory.
+
+    One Redis setting is enough. RATE_LIMIT_STORAGE_URI wins when set (use
+    `memory://` to force per-process counters). Otherwise the counters share the
+    task queue's Redis, TASK_BROKER_URL, when that is a redis:// or rediss:// URL
+    to a real host. A loopback broker (the .env.example default) is not shared
+    storage for anything but one machine, where memory is exact, so it is ignored.
+    `source` names the variable used, never its value (URLs carry passwords).
+    """
+    from urllib.parse import urlsplit
+
+    explicit = getenv("RATE_LIMIT_STORAGE_URI").strip()
+    if explicit:
+        return explicit, "RATE_LIMIT_STORAGE_URI"
+    broker = getenv("TASK_BROKER_URL").strip()
+    if broker:
+        parts = urlsplit(broker)
+        host = (parts.hostname or "").lower()
+        if parts.scheme in ("redis", "rediss") and host and host not in _LOOPBACK_HOSTS:
+            return broker, "TASK_BROKER_URL"
+    return "", "memory"
+
+
 # --- Payment provider ---------------------------------------------------------
 PAYMENT_PROVIDER = getenv("PAYMENT_PROVIDER", "test")  # test | flutterwave
 
