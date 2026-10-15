@@ -28,7 +28,31 @@ hop, `TRUSTED_PROXY_HOPS` to the number of trusted proxies in front of the app
 (default 1). The address is read that many entries from the right, so entries a
 client prepended are ignored. It is **off by default** because trusting a
 header nobody sets would let any caller choose their own bucket; an unset,
-empty or unparseable header falls back to the socket address.
+empty or unparseable header falls back to the socket address. On Vercel set
+`TRUSTED_PROXY_HEADER=X-Forwarded-For` (Vercel overwrites it with the real client
+address, so callers cannot forge it).
+
+**Where rate-limit counters live.** By default in each process's memory. That is
+exact on one long-lived server but only approximate on serverless, where every
+instance counts on its own and instances come and go (a caller spread across
+instances is barely limited). Set `RATE_LIMIT_STORAGE_URI` to a Redis URL and the
+sensitive surfaces (`auth`, `checkout`, `card`, `webhooks`) count in Redis, shared
+by every instance. For Upstash use the `rediss://default:<password>@<host>:6379`
+connection string from the database page, **not** the REST URL or REST token. It
+can be the same database as `TASK_BROKER_URL`; keys are prefixed `paintacles-rl`.
+
+- The high-volume `default` surface (storefront reads) stays in memory on purpose:
+  it blunts abuse and does not need to be exact, and a Redis round trip on every
+  read is not worth it. Each limited request on a shared surface costs a few
+  Redis commands, which matters for Upstash's command-based pricing.
+- Redis trouble does not take the shop down. Connections time out after one
+  second, the limiter falls back to per-instance memory, and it goes back to Redis
+  by itself once it answers again (it re-probes on a 1s, 2s, 4s ... backoff, capped
+  near 32s).
+- Pick the Upstash region closest to your Vercel functions: each limited request
+  waits for one Redis round trip.
+- With the variable unset nothing changes (all counters in memory). In production
+  the app logs a warning at startup saying so.
 
 **Storage.** `R2_ENDPOINT`, `R2_BUCKET`, `R2_ACCESS_KEY`, `R2_SECRET_KEY` and
 `R2_PUBLIC_BASE`. Add a lifecycle rule expiring the `uploads/` prefix (for
