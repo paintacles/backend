@@ -7,9 +7,11 @@ limit string is echoed in `meta` so operators can see which ceiling fired.
 Where the counters live. By default in this process's memory, which is exact on
 one long-lived server but only approximate on serverless: every instance counts
 on its own, and instances come and go, so a caller spread across instances is
-barely limited. Set RATE_LIMIT_STORAGE_URI to a Redis URL (for Upstash, the
-`rediss://` connection string, not the REST URL) and the sensitive surfaces (see
-SHARED_SURFACES) count in Redis, shared by every instance. The high-volume
+barely limited. Point it at Redis (for Upstash, the `rediss://` connection string,
+not the REST URL) and the sensitive surfaces (see SHARED_SURFACES) count in Redis,
+shared by every instance. The URL comes from RATE_LIMIT_STORAGE_URI, or, when that
+is unset, from TASK_BROKER_URL (see core.config.rate_limit_storage), so one Redis
+setting is enough. The high-volume
 "default" surface stays in memory on purpose: it exists to blunt abuse, not to be
 exact, and a Redis round trip on every storefront read is not worth that.
 
@@ -29,6 +31,7 @@ from slowapi.util import get_remote_address
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
+from core.config import rate_limit_storage
 from core.errors import ErrorDetail, ErrorResponse
 from core.security import InvalidTokenError, verify_token
 
@@ -92,7 +95,8 @@ def build_limiters(storage_uri: str) -> tuple[Limiter, Limiter]:
     return local, shared
 
 
-limiter, shared_limiter = build_limiters(os.getenv("RATE_LIMIT_STORAGE_URI", ""))
+_storage_uri, STORAGE_SOURCE = rate_limit_storage()  # which variable supplied it (never its value)
+limiter, shared_limiter = build_limiters(_storage_uri)
 
 
 def _customer_or_ip(request: Request) -> str:
