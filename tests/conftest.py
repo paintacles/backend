@@ -164,20 +164,22 @@ async def scripted(_fresh_payment_provider):
 async def _rate_limits_off():
     """Rate limits are in-process and keyed by IP; tests that fire many requests would
     trip them. Tests of the limits themselves re-enable via the `rate_limits_on` fixture."""
-    from core.rate_limit import limiter
+    from core.rate_limit import limiter, shared_limiter
 
-    previous = limiter.enabled
-    limiter.enabled = False
+    previous = limiter.enabled, shared_limiter.enabled
+    limiter.enabled = shared_limiter.enabled = False
     yield
-    limiter.enabled = previous
+    limiter.enabled, shared_limiter.enabled = previous
 
 
 @pytest_asyncio.fixture
 async def rate_limits_on():
-    from core.rate_limit import limiter
+    from core.rate_limit import limiter, shared_limiter
 
-    limiter.enabled = True
+    limiter.enabled = shared_limiter.enabled = True
     limiter.reset()
+    shared_limiter.reset()
     yield
     limiter.reset()
-    limiter.enabled = False
+    shared_limiter.reset()
+    limiter.enabled = shared_limiter.enabled = False

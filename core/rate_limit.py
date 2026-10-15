@@ -3,6 +3,19 @@ that could silently throttle checkout or webhooks.
 
 429s use the uniform error envelope (code `rate_limited`); the offending
 limit string is echoed in `meta` so operators can see which ceiling fired.
+
+Where the counters live. By default in this process's memory, which is exact on
+one long-lived server but only approximate on serverless: every instance counts
+on its own, and instances come and go, so a caller spread across instances is
+barely limited. Set RATE_LIMIT_STORAGE_URI to a Redis URL (for Upstash, the
+`rediss://` connection string, not the REST URL) and the sensitive surfaces (see
+SHARED_SURFACES) count in Redis, shared by every instance. The high-volume
+"default" surface stays in memory on purpose: it exists to blunt abuse, not to be
+exact, and a Redis round trip on every storefront read is not worth that.
+
+If Redis is slow or down the limiter does not take the shop with it: connections
+time out after a second, the limiter falls back to per-instance memory, and it
+switches back when Redis answers again.
 """
 
 import ipaddress
@@ -51,7 +64,35 @@ def client_ip(request: Request) -> str:
     return get_remote_address(request)
 
 
-limiter = Limiter(key_func=client_ip)
+# Surfaces whose limits protect money or accounts (credential stuffing, card
+# testing, checkout abuse, webhook floods). These are the ones worth sharing.
+SHARED_SURFACES = frozenset({"auth", "checkout", "card", "webhooks"})
+KEY_PREFIX = "paintacles-rl"  # keeps our keys apart from anything else in the same Redis
+REDIS_TIMEOUT_SECONDS = 1
+
+
+def build_limiters(storage_uri: str) -> tuple[Limiter, Limiter]:
+    """(local, shared) limiters. Without a storage URI both are the same in-memory
+    limiter, so nothing changes until Redis is configured."""
+    local = Limiter(key_func=client_ip)
+    uri = storage_uri.strip()
+    if not uri or uri.startswith("memory:"):
+        return local, local
+    shared = Limiter(
+        key_func=client_ip,
+        storage_uri=uri,
+        storage_options={
+            # A hung Redis must not hang requests: fail fast, then fall back.
+            "socket_connect_timeout": REDIS_TIMEOUT_SECONDS,
+            "socket_timeout": REDIS_TIMEOUT_SECONDS,
+        },
+        in_memory_fallback_enabled=True,
+        key_prefix=KEY_PREFIX,
+    )
+    return local, shared
+
+
+limiter, shared_limiter = build_limiters(os.getenv("RATE_LIMIT_STORAGE_URI", ""))
 
 
 def _customer_or_ip(request: Request) -> str:
@@ -81,7 +122,8 @@ _KEY_FUNCS: dict[str, Callable[[Request], str]] = {"card": _customer_or_ip}
 
 
 def limit(surface: str) -> Callable[..., Any]:
-    return limiter.limit(LIMITS[surface], key_func=_KEY_FUNCS.get(surface))
+    chosen = shared_limiter if surface in SHARED_SURFACES else limiter
+    return chosen.limit(LIMITS[surface], key_func=_KEY_FUNCS.get(surface))
 
 
 def _retry_after_seconds(exc: RateLimitExceeded) -> str:

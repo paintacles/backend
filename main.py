@@ -22,7 +22,7 @@ from core.headers import SecureHeadersMiddleware
 from core.logging import configure as configure_logging
 from core.logging import get_logger
 from core.middleware import RequestIDMiddleware
-from core.rate_limit import limiter, rate_limit_handler
+from core.rate_limit import limiter, rate_limit_handler, shared_limiter
 from core.sentry import scrub_event
 from domains.admin.router import router as admin_router
 from domains.billing.router import router as billing_router
@@ -60,6 +60,13 @@ else:
 app = FastAPI(title="Paintacles API", version="0.1.0")
 
 app.state.limiter = limiter
+if shared_limiter is not limiter:
+    log.info("rate limits for auth, checkout, card and webhooks are shared through Redis")
+elif ENV == "production":
+    log.warning(
+        "RATE_LIMIT_STORAGE_URI is unset: rate limits count per process, which on "
+        "serverless means per instance (approximate, not a hard ceiling)"
+    )
 app.add_exception_handler(RateLimitExceeded, rate_limit_handler)  # type: ignore[arg-type]
 app.add_exception_handler(AppError, app_error_handler)
 app.add_exception_handler(RequestValidationError, validation_error_handler)  # type: ignore[arg-type]
