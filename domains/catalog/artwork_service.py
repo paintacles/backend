@@ -328,7 +328,7 @@ async def freeze_for_order(
     """Freeze everything fulfillment will print for an order, per (order_item_id,
     variant_id): the latest variant artwork (best effort: lines without artwork get
     none) and a copy of the provider mapping for `provider`, the provider variant
-    id and print-file URLs, so editing the mapping later cannot change a sold
+    id, print-file URLs and provider refs, so editing the mapping later cannot change a sold
     order. Every line gets a mapping snapshot, even when the mapping is missing
     (empty), so a missing or empty mapping at purchase stays missing and routing
     refuses it instead of quietly using whatever was added afterwards."""
@@ -350,6 +350,7 @@ async def freeze_for_order(
                 urls=[str(u) for u in (mapping.print_files or {}).get("urls", [])]
                 if mapping
                 else [],
+                provider_refs=dict(mapping.provider_refs or {}) if mapping else {},
             )
         )
         asset = await latest_for_variant(db, variant_id)

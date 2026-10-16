@@ -49,6 +49,16 @@ class ProviderAuthError(ProviderError):
     pass
 
 
+class ProviderLineUnmapped(ProviderError):
+    """An order line lacks the provider references the adapter needs to build a
+    valid request. Raised before any network call, so nothing was sent."""
+
+    def __init__(self, sku: str, reason: str) -> None:
+        super().__init__(f"cannot build provider line for {sku}: {reason}")
+        self.sku = sku
+        self.reason = reason
+
+
 class Recipient(BaseModel):
     name: str
     address1: str
@@ -66,6 +76,9 @@ class FulfillmentLine(BaseModel):
     quantity: int = Field(..., ge=1)
     provider_variant_id: str
     files: list[str] = Field(default_factory=list)
+    # Adapter-specific ids frozen with the order (Printify: product_id,
+    # blueprint_id, print_provider_id, print_positions). Core never reads them.
+    provider_refs: dict = Field(default_factory=dict)
 
 
 class CreateOrder(BaseModel):

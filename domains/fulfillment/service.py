@@ -20,6 +20,7 @@ from domains.fulfillment.errors import (
     FulfillmentNotFoundError,
     IllegalFulfillmentTransitionError,
     MissingPrintFilesError,
+    MissingProviderRefsError,
     MissingVariantMapError,
 )
 from domains.fulfillment.models import Fulfillment, FulfillmentStatus
@@ -27,7 +28,7 @@ from domains.orders import service as orders_service
 from domains.orders.errors import OrderNotFoundError
 from domains.orders.models import Order, OrderStatus
 from domains.payments import service as payments_service
-from shared.providers import CreateOrder, FulfillmentLine, Recipient
+from shared.providers import CreateOrder, FulfillmentLine, ProviderLineUnmapped, Recipient
 
 _TRANSITIONS: dict[FulfillmentStatus, set[FulfillmentStatus]] = {
     FulfillmentStatus.CREATED: {FulfillmentStatus.ROUTED, FulfillmentStatus.CANCELLED},
@@ -79,8 +80,9 @@ async def route(db: AsyncSession, order_id: UUID, actor: str) -> Fulfillment:
         frozen = await artwork_service.frozen_print_file(db, item.id)
         provider_variant_id = frozen.provider_variant_id if frozen else None
         mapped_files = [str(u) for u in frozen.urls] if frozen else []
+        refs = dict(frozen.provider_refs or {}) if frozen else {}
         mapped_source = "map_snapshot" if frozen else "map_legacy"
-        if not provider_variant_id or not mapped_files:
+        if not provider_variant_id or not mapped_files or not refs:
             # Something was missing when the order was placed (or the order predates
             # snapshots). An operator mapping it afterwards is the repair for a paid
             # order that cannot otherwise be fulfilled, so the live mapping may supply
@@ -88,6 +90,9 @@ async def route(db: AsyncSession, order_id: UUID, actor: str) -> Fulfillment:
             live = await repository.get_map(db, item.variant_id, order.provider)
             if live is not None:
                 completed = False
+                if not refs and live.provider_refs:
+                    refs = dict(live.provider_refs)
+                    completed = True
                 if not provider_variant_id:
                     provider_variant_id = live.provider_variant_id
                     completed = True
@@ -111,6 +116,7 @@ async def route(db: AsyncSession, order_id: UUID, actor: str) -> Fulfillment:
                 quantity=item.quantity,
                 provider_variant_id=provider_variant_id,
                 files=files,
+                provider_refs=refs,
             )
         )
 
@@ -118,24 +124,29 @@ async def route(db: AsyncSession, order_id: UUID, actor: str) -> Fulfillment:
     # Shipping method is standard (1) until checkout offers express/economy;
     # per-variant eligibility lives in variant attributes (express_eligible,
     # economy_eligible) for that future choice. Recorded for audit.
-    created = await adapter.create_order(
-        CreateOrder(
-            external_id=str(order.id),
-            recipient=Recipient(
-                name=f"{addr.get('first_name', '')} {addr.get('last_name', '')}".strip()
-                or "Customer",
-                address1=addr.get("line1", ""),
-                address2=addr.get("line2"),
-                city=addr.get("city", ""),
-                province=addr.get("province"),
-                postal_code=addr.get("postal_code", ""),
-                country=addr.get("country", "US"),
-                phone=addr.get("phone"),
+    try:
+        created = await adapter.create_order(
+            CreateOrder(
+                external_id=str(order.id),
+                recipient=Recipient(
+                    name=f"{addr.get('first_name', '')} {addr.get('last_name', '')}".strip()
+                    or "Customer",
+                    address1=addr.get("line1", ""),
+                    address2=addr.get("line2"),
+                    city=addr.get("city", ""),
+                    province=addr.get("province"),
+                    postal_code=addr.get("postal_code", ""),
+                    country=addr.get("country", "US"),
+                    phone=addr.get("phone"),
+                ),
+                lines=lines,
             ),
-            lines=lines,
-        ),
-        **({"shipping_method": 1} if adapter.name == "printify" else {}),
-    )
+            **({"shipping_method": 1} if adapter.name == "printify" else {}),
+        )
+    except ProviderLineUnmapped as exc:
+        # Raised before any request was sent: the order stays paid and unrouted, and the
+        # operator sees exactly which line lacks which provider reference.
+        raise MissingProviderRefsError(exc.sku, order.provider, exc.reason) from exc
     fulfillment = Fulfillment(
         order_id=order.id,
         provider=order.provider,
@@ -274,6 +285,13 @@ async def get_for_customer(db: AsyncSession, customer_id: UUID, order_id: UUID) 
 
 
 async def upsert_variant_map(
-    db: AsyncSession, variant_id: UUID, provider: str, provider_variant_id: str, print_files: dict
+    db: AsyncSession,
+    variant_id: UUID,
+    provider: str,
+    provider_variant_id: str,
+    print_files: dict,
+    provider_refs: dict | None = None,
 ):
-    return await repository.upsert_map(db, variant_id, provider, provider_variant_id, print_files)
+    return await repository.upsert_map(
+        db, variant_id, provider, provider_variant_id, print_files, provider_refs
+    )

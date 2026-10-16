@@ -19,6 +19,7 @@ from domains.fulfillment.errors import (
     FulfillmentNotFoundError,
     IllegalFulfillmentTransitionError,
     MissingPrintFilesError,
+    MissingProviderRefsError,
     MissingVariantMapError,
 )
 from domains.fulfillment.schemas import (
@@ -49,7 +50,7 @@ async def route_order(
         raise AppError(status.HTTP_409_CONFLICT, "route_not_allowed", str(exc)) from exc
     except OrderNotPayableError as exc:
         raise AppError(status.HTTP_409_CONFLICT, "order_not_paid", str(exc)) from exc
-    except (MissingVariantMapError, MissingPrintFilesError) as exc:
+    except (MissingVariantMapError, MissingPrintFilesError, MissingProviderRefsError) as exc:
         raise AppError(status.HTTP_409_CONFLICT, "unroutable", str(exc)) from exc
 
 
@@ -98,5 +99,10 @@ async def upsert_variant_map(
     _ = request
     _ = payload
     return await service.upsert_variant_map(
-        db, body.variant_id, body.provider, body.provider_variant_id, body.print_files
+        db,
+        body.variant_id,
+        body.provider,
+        body.provider_variant_id,
+        body.print_files,
+        body.provider_refs,
     )

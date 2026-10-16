@@ -292,20 +292,19 @@ class _Capture:
         return TestAdapter().map_status(status_raw, has_tracking=has_tracking)
 
 
-async def _map_all(client, admin, vid, urls):
+async def _map_all(client, admin, vid, urls, refs=None, pv="pv-1"):
     for provider in ("printify", "printful", "test"):
-        r = await client.put(
-            "/api/v1/fulfillment/variant-map",
-            json={
-                "variant_id": vid, "provider": provider, "provider_variant_id": "pv-1",
-                "print_files": {"urls": urls},
-            },
-            headers=admin,
-        )  # fmt: skip
+        body = {
+            "variant_id": vid, "provider": provider, "provider_variant_id": pv,
+            "print_files": {"urls": urls},
+        }  # fmt: skip
+        if refs is not None:
+            body["provider_refs"] = refs
+        r = await client.put("/api/v1/fulfillment/variant-map", json=body, headers=admin)
         assert r.status_code == 200, r.text[:200]
 
 
-async def _paid_order(client, admin, db, *, artwork: bytes | None, map_urls):
+async def _paid_order(client, admin, db, *, artwork: bytes | None, map_urls, refs=None, pv="pv-1"):
     slug = f"frz-{uuid.uuid4().hex[:8]}"
     created = await client.post(
         f"{P}/products",
@@ -317,7 +316,7 @@ async def _paid_order(client, admin, db, *, artwork: bytes | None, map_urls):
         headers=admin,
     )
     pid, vid = created.json()["id"], created.json()["variants"][0]["id"]
-    await _map_all(client, admin, vid, map_urls)
+    await _map_all(client, admin, vid, map_urls, refs, pv)
     assert (await client.post(f"{P}/products/{pid}/publish", headers=admin)).status_code == 200
     if artwork is not None:
         up = await client.post(
@@ -488,3 +487,82 @@ async def test_mapping_missing_at_purchase_and_still_missing_is_refused(
     with pytest.raises(MissingVariantMapError):
         await fulfillment_service.route(db, UUID(order["id"]), "admin:pytest")
     assert _Capture.orders == []
+
+
+_REFS = {
+    "product_id": "5bfd0b66a342bcc9b5563216",
+    "blueprint_id": 9,
+    "print_provider_id": 5,
+    "print_positions": ["front"],
+}
+
+
+async def test_provider_refs_are_frozen_with_the_order_and_sent_to_the_adapter(
+    client, admin_headers, db, storage, monkeypatch
+):
+    order, vid, _ = await _paid_order(
+        client,
+        admin_headers,
+        db,
+        artwork=None,
+        map_urls=["https://files.example/a.png"],
+        refs=_REFS,
+    )
+    # After the sale the mapping's refs are repointed: the sold order keeps the old ones.
+    await _map_all(
+        client, admin_headers, vid, ["https://files.example/a.png"], {"product_id": "NEW"}
+    )
+    _Capture.orders = []
+    monkeypatch.setattr(registry, "get", lambda name: _Capture())
+    await fulfillment_service.route(db, UUID(order["id"]), "admin:pytest")
+    assert _Capture.orders[0].lines[0].provider_refs == _REFS
+
+
+async def test_admin_edit_of_print_files_keeps_the_synced_refs(client, admin_headers, db, storage):
+    _, vid, _ = await _paid_order(
+        client,
+        admin_headers,
+        db,
+        artwork=None,
+        map_urls=["https://files.example/a.png"],
+        refs=_REFS,
+    )
+    r = await client.put(
+        "/api/v1/fulfillment/variant-map",
+        json={
+            "variant_id": vid, "provider": "printify", "provider_variant_id": "pv-1",
+            "print_files": {"urls": ["https://files.example/b.png"]},
+        },
+        headers=admin_headers,
+    )  # fmt: skip
+    assert r.status_code == 200
+    assert r.json()["provider_refs"] == _REFS
+
+
+async def test_printify_line_without_refs_stays_paid_and_unrouted(
+    client, admin_headers, db, storage, monkeypatch
+):
+    from domains.fulfillment.adapters.printify import PrintifyAdapter
+    from domains.fulfillment.errors import MissingProviderRefsError
+    from domains.fulfillment.models import Fulfillment
+
+    class _PrintifyShape(_Capture):
+        async def create_order(self, payload):
+            PrintifyAdapter.build_line_items(payload.lines)  # the real line builder
+            return await super().create_order(payload)
+
+    order, _, _ = await _paid_order(
+        client,
+        admin_headers,
+        db,
+        artwork=None,
+        map_urls=["https://files.example/a.png"],
+        pv="17887",
+    )
+    _Capture.orders = []
+    monkeypatch.setattr(registry, "get", lambda name: _PrintifyShape())
+    with pytest.raises(MissingProviderRefsError) as caught:
+        await fulfillment_service.route(db, UUID(order["id"]), "admin:pytest")
+    assert "missing print_provider_id or blueprint_id" in str(caught.value)
+    assert _Capture.orders == []
+    assert (await db.execute(select(Fulfillment))).scalars().all() == []

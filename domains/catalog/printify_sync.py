@@ -86,6 +86,27 @@ def normalize_options(raw_options: list[dict]) -> tuple[list[dict], dict[int, tu
     return public, by_value
 
 
+def print_positions_by_variant(raw: dict) -> dict[str, list[str]]:
+    """variant id -> the print positions (front, back, ...) the product prints on.
+
+    Printify groups variants per print area; a variant's positions are the
+    placeholder positions of the first group that lists it. Order is preserved
+    because an order maps its files onto these positions in sequence.
+    """
+    out: dict[str, list[str]] = {}
+    for area in raw.get("print_areas", []) or []:
+        if not isinstance(area, dict):
+            continue
+        positions: list[str] = []
+        for placeholder in area.get("placeholders", []) or []:
+            pos = placeholder.get("position") if isinstance(placeholder, dict) else None
+            if isinstance(pos, str) and pos and pos not in positions:
+                positions.append(pos)
+        for vid in area.get("variant_ids", []) or []:
+            out.setdefault(str(vid), positions)
+    return out
+
+
 def normalize_product(raw: dict, size_guide: dict | None) -> dict:
     """Pure: Printify product JSON → normalized plan (no DB touched)."""
     options, by_value = normalize_options(raw.get("options", []) or [])
@@ -152,6 +173,7 @@ def normalize_product(raw: dict, size_guide: dict | None) -> dict:
         "size_guide": size_guide,
         "variants": variants,
         "images": images,
+        "print_positions": print_positions_by_variant(raw),
         "updated_at": str(raw.get("updated_at", "") or ""),
     }
 
@@ -172,6 +194,8 @@ def _hashable_norm(norm: dict) -> dict:
         "is_locked": norm["is_locked"],
         "print_provider_id": norm["print_provider_id"],
         "blueprint_id": norm["blueprint_id"],
+        # Refreshes write these onto the variant mappings (see _ensure_maps).
+        "print_positions": norm["print_positions"],
     }
 
 
@@ -443,7 +467,7 @@ async def import_printify_product(
     product.metafields = meta
     await catalog_repo.save(db, product)
     await db.refresh(product, attribute_names=["variants", "images"])
-    await _ensure_maps(db, product)
+    await _ensure_maps(db, product, norm)
     report = {
         "unchanged": False,
         "variants_imported": len(ordered),
@@ -455,9 +479,22 @@ async def import_printify_product(
     return product, report
 
 
-async def _ensure_maps(db: AsyncSession, product: Product) -> int:
-    """Create empty ProviderVariantMap rows for mapped variants (artwork
-    flow owns `print_files`; never overwrite existing rows)."""
+def _variant_refs(norm: dict, provider_variant_id: str) -> dict:
+    """The Printify ids an order line needs, from the product as Printify reports it."""
+    refs: dict = {"product_id": norm["printify_product_id"]}
+    for key in ("blueprint_id", "print_provider_id"):
+        if isinstance(norm.get(key), int):
+            refs[key] = norm[key]
+    positions = norm["print_positions"].get(str(provider_variant_id))
+    if positions:
+        refs["print_positions"] = positions
+    return refs
+
+
+async def _ensure_maps(db: AsyncSession, product: Product, norm: dict) -> int:
+    """Create empty ProviderVariantMap rows for mapped variants and keep their
+    provider refs current. The artwork flow owns `print_files`: existing rows
+    never have them overwritten, only `provider_refs` is refreshed."""
     from domains.fulfillment import repository as fulfillment_repo
 
     created = 0
@@ -465,12 +502,15 @@ async def _ensure_maps(db: AsyncSession, product: Product) -> int:
         attrs = variant.attributes or {}
         if attrs.get("provider") != "printify" or not attrs.get("provider_variant_id"):
             continue
+        refs = _variant_refs(norm, attrs["provider_variant_id"])
         existing = await fulfillment_repo.get_map(db, variant.id, "printify")
         if existing is None:
             await fulfillment_repo.upsert_map(
-                db, variant.id, "printify", attrs["provider_variant_id"], {"urls": []}
+                db, variant.id, "printify", attrs["provider_variant_id"], {"urls": []}, refs
             )
             created += 1
+        else:
+            await fulfillment_repo.set_refs(db, existing, refs)
     return created
 
 
@@ -618,7 +658,7 @@ async def apply_content_sync(
     product.metafields = meta
     await catalog_repo.save(db, product)
     await db.refresh(product, attribute_names=["variants", "images"])
-    await _ensure_maps(db, product)
+    await _ensure_maps(db, product, norm)
     return {
         "unchanged": False,
         "variants_updated": updated,

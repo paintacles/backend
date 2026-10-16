@@ -55,3 +55,7 @@ class ProviderVariantMap(IdMixin, TimestampMixin, Base):
     provider: Mapped[str] = mapped_column(String(32), nullable=False)
     provider_variant_id: Mapped[str] = mapped_column(String(255), nullable=False)
     print_files: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default="{}")
+    # Adapter-owned ids the provider needs to build a valid order line (Printify:
+    # product_id, blueprint_id, print_provider_id, print_positions). Written by the
+    # provider sync; frozen onto each order line at checkout like print_files.
+    provider_refs: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default="{}")

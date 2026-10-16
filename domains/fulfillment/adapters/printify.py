@@ -23,6 +23,8 @@ import httpx2
 from domains.fulfillment.adapters.http import request as call
 from shared.providers import (
     CreateOrder,
+    FulfillmentLine,
+    ProviderLineUnmapped,
     ProviderOrder,
     ProviderWebhookEvent,
 )
@@ -79,6 +81,59 @@ class PrintifyAdapter:
 
     def _base(self) -> str:
         return f"/shops/{self._shop_id}/orders.json"
+
+    @staticmethod
+    def build_line_items(lines: list[FulfillmentLine]) -> list[dict]:
+        """Order lines in the shapes Printify documents for POST orders.json.
+
+        With print files: "create a product with an order" (print_provider_id +
+        blueprint_id + variant_id + print_areas{position: url}), positions taken
+        in order from the refs frozen at checkout. Without files: "order an
+        existing product" (product_id + variant_id). Anything we cannot express
+        exactly raises ProviderLineUnmapped, so a paid order is held for review
+        instead of being sent in a shape the provider would reject or misprint.
+        """
+        items: list[dict] = []
+        for line in lines:
+            refs = line.provider_refs or {}
+            try:
+                variant_id = int(line.provider_variant_id)
+            except ValueError:
+                raise ProviderLineUnmapped(line.sku, "provider variant id is not numeric") from None
+            if line.files:
+                provider_id = refs.get("print_provider_id")
+                blueprint_id = refs.get("blueprint_id")
+                positions = refs.get("print_positions") or []
+                if not isinstance(provider_id, int) or not isinstance(blueprint_id, int):
+                    raise ProviderLineUnmapped(
+                        line.sku, "missing print_provider_id or blueprint_id"
+                    )
+                if not positions or len(line.files) > len(positions):
+                    raise ProviderLineUnmapped(
+                        line.sku,
+                        f"{len(line.files)} print file(s) for {len(positions)} print position(s)",
+                    )
+                items.append(
+                    {
+                        "print_provider_id": provider_id,
+                        "blueprint_id": blueprint_id,
+                        "variant_id": variant_id,
+                        "quantity": line.quantity,
+                        "print_areas": dict(zip(positions, line.files, strict=False)),
+                    }
+                )
+            else:
+                product_id = refs.get("product_id")
+                if not product_id:
+                    raise ProviderLineUnmapped(line.sku, "no print files and no product_id")
+                items.append(
+                    {
+                        "product_id": str(product_id),
+                        "variant_id": variant_id,
+                        "quantity": line.quantity,
+                    }
+                )
+        return items
 
     @staticmethod
     def _tracking(data: dict) -> tuple[str | None, str | None, str | None]:
@@ -155,14 +210,7 @@ class PrintifyAdapter:
             "send_shipping_notification": False,  # ours (task 18), never theirs
             "shipping_method": shipping_method,
             "address_to": address_to,
-            "line_items": [
-                {
-                    "variant_id": int(line.provider_variant_id),
-                    "quantity": line.quantity,
-                    "print_files": [{"url": url} for url in line.files],
-                }
-                for line in payload.lines
-            ],
+            "line_items": self.build_line_items(payload.lines),
         }
         response = await call(self._client, "POST", self._base(), json=body)
         data = response.json()

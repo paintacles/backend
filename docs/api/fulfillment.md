@@ -9,7 +9,7 @@ Provider quirks live in adapters; core only speaks the port.
 | POST | `/orders/{id}/route` | admin | — | 201 fulfillment (reconciled immediately) | 404 `order_not_found`, 409 `route_not_allowed`/`order_not_paid`/`unroutable` |
 | POST | `/orders/{id}/cancel` | admin | — | 200 cancelled (pre-ship only) | 404 `fulfillment_not_found`, 409 `cancel_not_allowed`, 409 `provider_cancel_failed` |
 | GET | `/orders/{id}` | customer (owner) | — | 200 fulfillment + tracking | 404 |
-| PUT | `/variant-map` | admin | `{variant_id, provider, provider_variant_id, print_files}` | 200 mapping (upsert) | 403 |
+| PUT | `/variant-map` | admin | `{variant_id, provider, provider_variant_id, print_files, provider_refs?}` | 200 mapping (upsert; `provider_refs` is kept unless sent) | 403 |
 
 Fulfillment machine: `created → routed → fulfilled → shipped → delivered`
 (`cancelled` terminal). Provider reports only move along the allow-list;
@@ -36,3 +36,20 @@ as it was at checkout), `map_completed` (frozen, with a missing part supplied
 later) or `map_legacy` (an order placed before snapshots existed, which can only
 use the live mapping). A variant must have a mapping with print files (or the
 `test` provider) before its product can be published; see catalog.md.
+
+## Provider refs (Printify order lines)
+
+Printify accepts an order line only in a documented shape: with print files,
+`print_provider_id` + `blueprint_id` + `variant_id` + `print_areas{position: url}`;
+without them, `product_id` + `variant_id`. The mapping therefore carries
+`provider_refs` (`product_id`, `blueprint_id`, `print_provider_id`, `print_positions`).
+The Printify sync writes them on import and on every refresh (never touching
+`print_files`), checkout freezes them onto each order line with the print files, and
+the files map onto `print_positions` in order. A line whose refs are missing or do not
+fit its files is refused before any request is sent (409 `unroutable`, the message
+names the line and what is missing) and the order stays paid.
+
+Changelog: orders sent to Printify before this change used a line shape Printify does
+not document (`print_files`). Mappings created before it have empty `provider_refs`
+until their product is refreshed (`POST /admin/sync/printify/products/{id}/refresh`);
+until then routing them is refused with 409 `unroutable`.
