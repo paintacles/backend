@@ -6,17 +6,16 @@ diffable, and identical in every environment.
 """
 
 import asyncio
-import os
 
 from taskiq import TaskiqScheduler
 from taskiq_redis import ListRedisScheduleSource
 
-from workers.taskiq_app import broker
+from workers.taskiq_app import BROKER_URL, broker
 from workers.tasks import notify, relay, sync
 
 _ = (notify, relay, sync)
 
-source = ListRedisScheduleSource(url=os.getenv("TASK_BROKER_URL", "redis://localhost:6379/0"))
+source = ListRedisScheduleSource(url=BROKER_URL)
 scheduler = TaskiqScheduler(broker=broker, sources=[source])
 
 

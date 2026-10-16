@@ -37,31 +37,65 @@ ENV = getenv("ENV", "local")
 # scoped to USD. Widening this requires per-currency pricing first.
 SUPPORTED_CURRENCIES: frozenset[str] = frozenset({"USD"})
 
-# --- Rate limiting ------------------------------------------------------------
+# --- Redis (task queue and rate limits) -----------------------------------------
+# One Redis serves both. TASK_BROKER_URL is the single setting: the task queue uses
+# it, and the rate limiter reuses it (rate_limit_storage). Everything that needs the
+# URL asks this module, so the default and the parsing live in exactly one place.
+DEFAULT_BROKER_URL = "redis://localhost:6379/0"
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "0.0.0.0"})
+_REDIS_SCHEMES = ("redis", "rediss")
+
+
+def broker_url() -> str:
+    """The task queue's Redis URL (local default when unset)."""
+    return getenv("TASK_BROKER_URL").strip() or DEFAULT_BROKER_URL
+
+
+def _redis_identity(url: str) -> tuple | None:
+    """What makes two Redis URLs the same server: scheme (TLS or not), credentials,
+    host, port and database number. Spelling differences (host case, a trailing
+    slash, an omitted default port or `/0`) do not matter. None if not a Redis URL."""
+    from urllib.parse import unquote, urlsplit
+
+    parts = urlsplit(url.strip())
+    if parts.scheme not in _REDIS_SCHEMES or not parts.hostname:
+        return None
+    return (
+        parts.scheme,
+        unquote(parts.username or ""),
+        unquote(parts.password or ""),
+        parts.hostname.lower(),
+        parts.port or 6379,
+        (parts.path.strip("/") or "0"),
+    )
+
+
+def _is_shared_redis(url: str) -> bool:
+    """A Redis URL to a real host. A loopback one (the .env.example default) cannot
+    be shared by separate serverless instances, and on one machine memory is exact."""
+    identity = _redis_identity(url)
+    return identity is not None and identity[3] not in _LOOPBACK_HOSTS
 
 
 def rate_limit_storage() -> tuple[str, str]:
     """Where rate-limit counters live: (uri, source). An empty uri means memory.
 
-    One Redis setting is enough. RATE_LIMIT_STORAGE_URI wins when set (use
-    `memory://` to force per-process counters). Otherwise the counters share the
-    task queue's Redis, TASK_BROKER_URL, when that is a redis:// or rediss:// URL
-    to a real host. A loopback broker (the .env.example default) is not shared
-    storage for anything but one machine, where memory is exact, so it is ignored.
+    Setting TASK_BROKER_URL alone is enough: the counters share the task queue's
+    Redis when it is a redis:// or rediss:// URL to a real host (see _is_shared_redis).
+    RATE_LIMIT_STORAGE_URI is only for a *different* Redis (it wins when it differs)
+    or `memory://` to force per-process counters. If it names the same Redis as the
+    broker, in any spelling, the two settings are one and the broker is the source.
     `source` names the variable used, never its value (URLs carry passwords).
     """
-    from urllib.parse import urlsplit
-
     explicit = getenv("RATE_LIMIT_STORAGE_URI").strip()
-    if explicit:
-        return explicit, "RATE_LIMIT_STORAGE_URI"
     broker = getenv("TASK_BROKER_URL").strip()
-    if broker:
-        parts = urlsplit(broker)
-        host = (parts.hostname or "").lower()
-        if parts.scheme in ("redis", "rediss") and host and host not in _LOOPBACK_HOSTS:
+    broker_usable = bool(broker) and _is_shared_redis(broker)
+    if explicit:
+        if broker_usable and _redis_identity(explicit) == _redis_identity(broker):
             return broker, "TASK_BROKER_URL"
+        return explicit, "RATE_LIMIT_STORAGE_URI"
+    if broker_usable:
+        return broker, "TASK_BROKER_URL"
     return "", "memory"
 
 
