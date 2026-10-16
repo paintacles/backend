@@ -106,3 +106,4 @@ class OrderPrintFile(IdMixin, TimestampMixin, Base):
     provider: Mapped[str] = mapped_column(String(32), nullable=False)
     provider_variant_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     urls: Mapped[list] = mapped_column(JSONB, nullable=False, server_default="[]")
+    provider_refs: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default="{}")

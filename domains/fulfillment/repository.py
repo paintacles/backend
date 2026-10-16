@@ -53,8 +53,15 @@ async def list_maps(db: AsyncSession, variant_ids: list[UUID]) -> list[ProviderV
 
 
 async def upsert_map(
-    db: AsyncSession, variant_id: UUID, provider: str, provider_variant_id: str, print_files: dict
+    db: AsyncSession,
+    variant_id: UUID,
+    provider: str,
+    provider_variant_id: str,
+    print_files: dict,
+    provider_refs: dict | None = None,
 ) -> ProviderVariantMap:
+    """Create or update a mapping. `provider_refs` is only written when given, so an
+    admin editing print files never wipes what the provider sync recorded."""
     existing = await get_map(db, variant_id, provider)
     if existing is None:
         row = ProviderVariantMap(
@@ -62,10 +69,23 @@ async def upsert_map(
             provider=provider,
             provider_variant_id=provider_variant_id,
             print_files=print_files,
+            provider_refs=provider_refs or {},
         )
         await save(db, row)
         return row
     existing.provider_variant_id = provider_variant_id
     existing.print_files = print_files
+    if provider_refs is not None:
+        existing.provider_refs = provider_refs
     await save(db, existing)
     return existing
+
+
+async def set_refs(db: AsyncSession, row: ProviderVariantMap, provider_refs: dict) -> bool:
+    """Record provider refs on an existing mapping without touching print files.
+    Returns whether anything changed (a no-op write is skipped)."""
+    if (row.provider_refs or {}) == provider_refs:
+        return False
+    row.provider_refs = provider_refs
+    await save(db, row)
+    return True

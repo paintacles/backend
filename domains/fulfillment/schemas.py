@@ -26,6 +26,9 @@ class VariantMapUpsert(BaseModel):
     provider: str = Field(..., pattern=r"^(printify|printful|test)$")
     provider_variant_id: str = Field(..., min_length=1, max_length=255)
     print_files: dict = Field(default_factory=dict)
+    provider_refs: dict | None = Field(
+        None, description="Adapter ids; omit to keep what the provider sync recorded"
+    )
 
 
 class VariantMapResponse(BaseModel):
@@ -34,6 +37,7 @@ class VariantMapResponse(BaseModel):
     provider: str
     provider_variant_id: str
     print_files: dict
+    provider_refs: dict
     created_at: datetime
     updated_at: datetime
 

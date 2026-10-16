@@ -22,6 +22,14 @@ class MissingVariantMapError(Exception):
         self.provider = provider
 
 
+class MissingProviderRefsError(Exception):
+    def __init__(self, sku: str, provider: str, reason: str) -> None:
+        super().__init__(f"cannot build a {provider} order line for {sku}: {reason}")
+        self.sku = sku
+        self.provider = provider
+        self.reason = reason
+
+
 class MissingPrintFilesError(Exception):
     def __init__(self, variant_id: UUID) -> None:
         super().__init__(f"no print files for variant: {variant_id} (artwork not frozen)")
