@@ -42,8 +42,13 @@ instances is barely limited). Point the app at Redis and the sensitive surfaces
 (`rediss://default:<password>@<host>:6379` from the database page, **not** the REST
 URL or REST token) and the rate limits use it too. `RATE_LIMIT_STORAGE_URI` is only
 for pointing the limits at a *different* Redis, or `memory://` to force per-process
-counters; when set, it wins. A `TASK_BROKER_URL` that points at localhost (the
-`.env.example` default) is ignored for this, since local memory is already exact.
+counters; when set to a *different* Redis it wins. If it names the same Redis as
+`TASK_BROKER_URL` (spelling differences such as host case, a trailing slash or an
+omitted `:6379` and `/0` do not count) the two are treated as one. A
+`TASK_BROKER_URL` that points at localhost (the `.env.example` default) is ignored
+for this, since local memory is already exact. The queue and the limiter still open
+their own connections to that Redis (one is async, one is sync, so they cannot share
+a pool); that costs an idle connection, not extra commands.
 Keys are prefixed `paintacles-rl`, so sharing the queue's database is safe. The app
 logs which variable it used (never the URL) at startup.
 
