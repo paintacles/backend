@@ -5,6 +5,8 @@ the service owns transaction boundaries, `get_db` commits.
 """
 
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
+from decimal import Decimal
 from uuid import UUID
 
 from sqlalchemy import func, select
@@ -14,11 +16,14 @@ from sqlalchemy.orm import selectinload
 from domains.catalog.models import (
     Collection,
     CollectionMember,
+    CurrencyRate,
+    CurrencyRateChange,
     Product,
     ProductStatus,
     Variant,
     VariantPriceChange,
 )
+from shared.fx import FxRate
 
 _DETAIL = (selectinload(Product.variants), selectinload(Product.images))
 
@@ -238,3 +243,71 @@ async def delete_member(db: AsyncSession, collection_id: UUID, product_id: UUID)
     await db.delete(member)
     await db.flush()
     return True
+
+
+def _fx(row: CurrencyRate) -> FxRate:
+    return FxRate(
+        currency=row.currency,
+        per_usd=Decimal(str(row.per_usd)),
+        round_step_minor=row.round_step_minor,
+        set_at=row.updated_at,
+    )
+
+
+async def get_rate(db: AsyncSession, currency: str) -> FxRate | None:
+    row = (
+        await db.execute(select(CurrencyRate).where(CurrencyRate.currency == currency))
+    ).scalar_one_or_none()
+    return _fx(row) if row else None
+
+
+async def list_rates(db: AsyncSession) -> dict[str, FxRate]:
+    rows = (await db.execute(select(CurrencyRate).order_by(CurrencyRate.currency))).scalars()
+    return {row.currency: _fx(row) for row in rows}
+
+
+async def upsert_rate(
+    db: AsyncSession,
+    currency: str,
+    per_usd: Decimal,
+    round_step_minor: int,
+    actor: str,
+    reason: str,
+) -> FxRate:
+    """Write the rate and its trail row together (same flush)."""
+    row = (
+        await db.execute(select(CurrencyRate).where(CurrencyRate.currency == currency))
+    ).scalar_one_or_none()
+    db.add(
+        CurrencyRateChange(
+            currency=currency,
+            old_per_usd=Decimal(str(row.per_usd)) if row else None,
+            new_per_usd=per_usd,
+            old_step=row.round_step_minor if row else None,
+            new_step=round_step_minor,
+            actor=actor,
+            reason=reason,
+            # Python clock, not now(): edits in one transaction must still order.
+            created_at=datetime.now(UTC),
+        )
+    )
+    if row is None:
+        row = CurrencyRate(
+            currency=currency, per_usd=per_usd, round_step_minor=round_step_minor, updated_by=actor
+        )
+        db.add(row)
+    else:
+        row.per_usd = per_usd
+        row.round_step_minor = round_step_minor
+        row.updated_by = actor
+        row.updated_at = datetime.now(UTC)
+    await db.flush()
+    await db.refresh(row)
+    return _fx(row)
+
+
+async def recent_rate_changes(db: AsyncSession, limit: int = 20) -> list[CurrencyRateChange]:
+    rows = await db.execute(
+        select(CurrencyRateChange).order_by(CurrencyRateChange.created_at.desc()).limit(limit)
+    )
+    return list(rows.scalars())

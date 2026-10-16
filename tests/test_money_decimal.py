@@ -50,8 +50,8 @@ def test_rejects_float_and_sub_cent(bad):
 
 def test_rejects_unknown_currency_and_non_int_minor():
     with pytest.raises(ValueError):
-        to_major_decimal(100, "EUR")
+        to_major_decimal(100, "JPY")
     with pytest.raises(ValueError):
-        to_minor_from_decimal("1.00", "NGN")
+        to_minor_from_decimal("1.00", "JPY")
     with pytest.raises(TypeError):
         to_major_decimal(1.5, "USD")  # type: ignore[arg-type]

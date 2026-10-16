@@ -7,6 +7,7 @@ import base64
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
 
 
 def getenv(name: str, default: str = "") -> str:
@@ -32,10 +33,10 @@ if "sslmode=" in DATABASE_URL or "channel_binding=" in DATABASE_URL:
 API_V1_PREFIX = getenv("API_V1_PREFIX", "/api/v1")
 ENV = getenv("ENV", "local")
 
-# Currencies the storefront can charge. USD only: pricing tables in
-# domains/orders/pricing.py are USD-scale integers and the PSP integration is
-# scoped to USD. Widening this requires per-currency pricing first.
-SUPPORTED_CURRENCIES: frozenset[str] = frozenset({"USD"})
+# Currencies the storefront can charge. USD is the base: catalog prices and provider
+# costs are USD. The others are derived from the USD price with an admin-set rate
+# (shared/fx.py) and are only offered while that rate is fresh.
+SUPPORTED_CURRENCIES: frozenset[str] = frozenset({"USD", "EUR", "GBP", "NGN"})
 
 # --- Redis (task queue and rate limits) -----------------------------------------
 # One Redis serves both. TASK_BROKER_URL is the single setting: the task queue uses
@@ -206,3 +207,104 @@ def assert_payment_provider_safe(environ: Mapping[str, str] | None = None) -> No
     if provider != "flutterwave":
         raise ConfigError("PAYMENT_PROVIDER must be 'test' or 'flutterwave'")
     load_flutterwave_settings(env_map)
+
+
+# --- Order hold, FX, shipping, PII keys ------------------------------------------------
+# Each setting is parsed on demand and fails closed: an unparseable value raises
+# ConfigError instead of silently becoming a default that moves money.
+
+
+def _env_int(name: str, default: int, low: int, high: int) -> int:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        raise ConfigError(f"{name} must be an integer") from None
+    if not low <= value <= high:
+        raise ConfigError(f"{name} must be between {low} and {high}")
+    return value
+
+
+def _env_decimal(name: str, default: str, low: str, high: str) -> Decimal:
+    raw = os.environ.get(name, "").strip() or default
+    try:
+        value = Decimal(raw)
+    except InvalidOperation:
+        raise ConfigError(f"{name} must be a number") from None
+    if not value.is_finite() or not Decimal(low) <= value <= Decimal(high):
+        raise ConfigError(f"{name} must be between {low} and {high}")
+    return value
+
+
+def order_hold_minutes() -> int:
+    """How long a paid order waits before it goes to print (0 = no hold)."""
+    return _env_int("ORDER_HOLD_MINUTES", 60, 0, 1440)
+
+
+def fx_max_age_hours() -> int:
+    """A rate older than this makes its currency unavailable (never a stale price)."""
+    return _env_int("FX_MAX_AGE_HOURS", 72, 1, 24 * 30)
+
+
+def shipping_max_age_hours() -> int:
+    """Saved Printify shipping rates older than this are not used as a fallback."""
+    return _env_int("SHIPPING_MAX_AGE_HOURS", 72, 1, 24 * 30)
+
+
+def shipping_markup_percent() -> Decimal:
+    """Percentage added to the provider's shipping price (default 20)."""
+    return _env_decimal("SHIPPING_MARKUP_PERCENT", "20", "0", "100")
+
+
+def shipping_quote_timeout_seconds() -> Decimal:
+    return _env_decimal("SHIPPING_QUOTE_TIMEOUT_SECONDS", "3", "0.5", "10")
+
+
+def shipping_quote_cache_seconds() -> int:
+    return _env_int("SHIPPING_QUOTE_CACHE_SECONDS", 300, 0, 900)
+
+
+def free_shipping_at_usd_minor() -> int:
+    """USD subtotal (minor units) at or above which shipping is free; 0 = never."""
+    return _env_int("FREE_SHIPPING_AT_USD_MINOR", 0, 0, 100_000_000)
+
+
+_DEV_PII_KEY = base64.b64encode(b"paintacles-dev-only-pii-key-0001").decode()
+
+
+def pii_encryption_keys(environ: Mapping[str, str] | None = None) -> tuple[tuple[str, bytes], ...]:
+    """Ordered (key_id, key) pairs from PII_ENCRYPTION_KEYS ("id:base64,id2:base64").
+
+    The first key encrypts; every key decrypts, so keys rotate without downtime. In
+    local and test environments an unset variable falls back to a fixed development
+    key; anywhere else it is a startup error (see assert_pii_key_safe).
+    """
+    env_map = os.environ if environ is None else environ
+    raw = (env_map.get("PII_ENCRYPTION_KEYS") or "").strip()
+    app_env = (env_map.get("ENV") or "local").lower()
+    if not raw:
+        if app_env in ("local", "test"):
+            return (("dev", base64.b64decode(_DEV_PII_KEY)),)
+        raise ConfigError("PII_ENCRYPTION_KEYS is required when ENV is not local or test")
+    keys: list[tuple[str, bytes]] = []
+    for part in raw.split(","):
+        key_id, sep, encoded = part.strip().partition(":")
+        if not sep or not key_id or not encoded:
+            raise ConfigError("PII_ENCRYPTION_KEYS entries must look like id:base64key")
+        try:
+            key = base64.b64decode(encoded, validate=True)
+        except ValueError:
+            raise ConfigError("PII_ENCRYPTION_KEYS keys must be base64") from None
+        if len(key) != 32:
+            raise ConfigError("PII_ENCRYPTION_KEYS keys must decode to 32 bytes")
+        if any(key_id == existing for existing, _ in keys):
+            raise ConfigError("PII_ENCRYPTION_KEYS key ids must be unique")
+        keys.append((key_id, key))
+    return tuple(keys)
+
+
+def assert_pii_key_safe(environ: Mapping[str, str] | None = None) -> None:
+    """Startup guard: refuse to boot outside local/test without valid PII keys."""
+    pii_encryption_keys(environ)

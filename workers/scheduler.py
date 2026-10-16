@@ -27,6 +27,12 @@ async def main() -> None:
     # Printify availability sweep: flags + inventory levels every 15 min.
     # Serverless mirror: POST /internal/sync/printify-availability.
     await sync.printify_availability.schedule_by_cron(source, "*/15 * * * *")
+    # Printify shipping rates (fallback for live quotes): refreshed daily, a few pairs a run.
+    # Serverless mirror: POST /internal/sync/printify-shipping.
+    await sync.printify_shipping.schedule_by_cron(source, "0 3 * * *")
+    # Backstop for the per-order release task (primary path: the outbox row written when
+    # payment is confirmed). Serverless mirror: POST /internal/sync/release-held-orders.
+    await sync.release_held_orders.schedule_by_cron(source, "*/15 * * * *")
     # Payment/refund reconcile: webhook-miss backstop every 10 min.
     # Serverless mirror: POST /internal/sync/reconcile-payments.
     await sync.reconcile_payments.schedule_by_cron(source, "*/10 * * * *")

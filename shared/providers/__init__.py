@@ -49,6 +49,16 @@ class ProviderAuthError(ProviderError):
     pass
 
 
+class ShippingUnreachable(ProviderError):
+    """The provider could not answer a shipping question in time (timeout, transport
+    error, 5xx, 429, unreadable body). Callers may fall back to saved rates."""
+
+
+class ShippingDestinationRejected(ProviderError):
+    """The provider understood the shipping question and refused it (a 4xx): it does not
+    serve that destination for those items, or the request is invalid. No fallback."""
+
+
 class ProviderLineUnmapped(ProviderError):
     """An order line lacks the provider references the adapter needs to build a
     valid request. Raised before any network call, so nothing was sent."""
@@ -94,6 +104,31 @@ class ProviderOrder(BaseModel):
     tracking_url: str | None = None
     carrier: str | None = None
     raw: dict = Field(default_factory=dict)
+
+
+class ShippingQuote(BaseModel):
+    """What the provider would charge to ship these lines to this recipient (USD)."""
+
+    method: str = "standard"
+    amount_minor: int = Field(..., ge=0)
+    currency: str = "USD"
+    raw: dict = Field(default_factory=dict)
+
+
+class ShippingProfile(BaseModel):
+    """One published shipping rate: flat cost for the first item and for each additional
+    item, for a set of provider variants and destination countries."""
+
+    variant_ids: list[int]
+    countries: list[str]
+    first_item_minor: int = Field(..., ge=0)
+    additional_item_minor: int = Field(..., ge=0)
+    currency: str = "USD"
+
+
+class ShippingProfiles(BaseModel):
+    handling_days: int | None = None
+    profiles: list[ShippingProfile] = Field(default_factory=list)
 
 
 class ProviderWebhookEvent(BaseModel):

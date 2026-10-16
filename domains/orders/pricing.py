@@ -11,18 +11,14 @@ without changing this function's shape.
 
 from pydantic import BaseModel, Field
 
+from core.config import free_shipping_at_usd_minor
+from shared.fx import FxRate, convert_usd_minor
+
 # --- Configurable tables (defaults; finance-owned) ---------------------------
 
-# Flat shipping fee per destination country (minor units). "DEFAULT" catches
-# every country not listed. Free shipping at or above FREE_SHIPPING_AT.
-SHIPPING_FEES: dict[str, int] = {
-    "GH": 1500,
-    "NG": 1700,
-    "US": 800,
-    "GB": 900,
-    "DEFAULT": 2500,
-}
-FREE_SHIPPING_AT = 20_000
+# Shipping is not a table here: it is the provider's own price (a live quote, or its saved
+# rates when the provider cannot be asked), resolved in domains/fulfillment/shipping.py and
+# passed in. Free shipping is off unless FREE_SHIPPING_AT_USD_MINOR is set.
 
 # Tax rate per destination country as a fraction (0.15 = 15%).
 TAX_RATES: dict[str, float] = {
@@ -57,6 +53,11 @@ class PriceBreakdown(BaseModel):
     total_minor: int
     provider: str
     provider_rationale: str
+    currency: str = "USD"
+    # The rate the amounts above were derived with (None for USD): an order explains its price.
+    fx: dict | None = None
+    # Internal only (stripped from customer views): where the shipping price came from.
+    shipping_quote: dict | None = None
 
 
 class PricedLine(BaseModel):
@@ -92,28 +93,39 @@ def price(
     lines: list[PricedLine],
     country: str,
     availability: dict[str, dict[str, int]],
+    shipping_usd_minor: int,
+    fx: FxRate | None = None,
     discount_minor: int = 0,
     discount_reason: str | None = None,
+    shipping_rule: str = "provider quote",
 ) -> PriceBreakdown:
-    if discount_minor < 0:
-        raise ValueError("discount_minor must be >= 0")
+    """Lines and shipping arrive in USD; with `fx` every amount is converted by the single
+    conversion function (unit prices first, so a line total is quantity times the displayed
+    unit, then shipping), tax is computed on the converted taxable amount, and the total is
+    the sum of the converted parts. The free-shipping threshold is compared in USD so
+    rounding in another currency can never flip eligibility."""
+    if discount_minor < 0 or shipping_usd_minor < 0:
+        raise ValueError("discount_minor and shipping_usd_minor must be >= 0")
+    ordered = sorted(lines, key=lambda line: line.sku)
     priced = [
         PriceLine(
             sku=line.sku,
             quantity=line.quantity,
-            unit_minor=line.unit_minor,
-            line_total_minor=line.quantity * line.unit_minor,
+            unit_minor=convert_usd_minor(line.unit_minor, fx),
+            line_total_minor=line.quantity * convert_usd_minor(line.unit_minor, fx),
         )
-        for line in sorted(lines, key=lambda line: line.sku)
+        for line in ordered
     ]
     subtotal = sum(line.line_total_minor for line in priced)
     discount = min(discount_minor, subtotal)
+    usd_subtotal = sum(line.quantity * line.unit_minor for line in ordered)
+    usd_discount = discount if fx is None else 0
 
-    if subtotal - discount >= FREE_SHIPPING_AT:
-        shipping, shipping_rule = 0, f"free at >= {FREE_SHIPPING_AT}"
+    threshold = free_shipping_at_usd_minor()
+    if threshold and usd_subtotal - usd_discount >= threshold:
+        shipping, rule = 0, f"free at >= {threshold} USD minor units"
     else:
-        shipping = SHIPPING_FEES.get(country, SHIPPING_FEES["DEFAULT"])
-        shipping_rule = f"flat {country}" if country in SHIPPING_FEES else "flat DEFAULT"
+        shipping, rule = convert_usd_minor(shipping_usd_minor, fx), shipping_rule
 
     rate = TAX_RATES.get(country, TAX_RATES["DEFAULT"])
     taxable = subtotal - discount
@@ -127,10 +139,12 @@ def price(
         discount_minor=discount,
         discount_reason=discount_reason,
         shipping_minor=shipping,
-        shipping_rule=shipping_rule,
+        shipping_rule=rule,
         tax_minor=tax,
         tax_rule=tax_rule,
         total_minor=subtotal - discount + shipping + tax,
         provider=provider,
         provider_rationale=rationale,
+        currency=fx.currency if fx else "USD",
+        fx=fx.snapshot() if fx else None,
     )

@@ -24,9 +24,16 @@ from domains.fulfillment.adapters.http import request as call
 from shared.providers import (
     CreateOrder,
     FulfillmentLine,
+    ProviderError,
     ProviderLineUnmapped,
     ProviderOrder,
     ProviderWebhookEvent,
+    Recipient,
+    ShippingDestinationRejected,
+    ShippingProfile,
+    ShippingProfiles,
+    ShippingQuote,
+    ShippingUnreachable,
 )
 
 BASE_URL = "https://api.printify.com/v1"
@@ -81,6 +88,125 @@ class PrintifyAdapter:
 
     def _base(self) -> str:
         return f"/shops/{self._shop_id}/orders.json"
+
+    @staticmethod
+    def build_address(recipient: Recipient) -> dict[str, str]:
+        """`address_to` exactly as orders and shipping quotes both send it, so a quote and
+        the order that follows it cannot disagree about where the parcel goes."""
+        parts = recipient.name.split(" ", 1)
+        first_name, last_name = parts[0], (parts[1] if len(parts) > 1 else "")
+        address_to: dict[str, str] = {
+            "first_name": first_name,
+            "last_name": last_name,
+            "country": recipient.country,
+            "region": recipient.province or "",
+            "address1": recipient.address1,
+            "address2": recipient.address2 or "",
+            "city": recipient.city,
+            "zip": recipient.postal_code,
+        }
+        # Omit empty contact fields: Printify validates email/phone when
+        # present, and "" fails validation.
+        if recipient.email:
+            address_to["email"] = recipient.email
+        if recipient.phone:
+            address_to["phone"] = recipient.phone
+        return address_to
+
+    @staticmethod
+    def build_quote_line_items(lines: list[FulfillmentLine]) -> list[dict]:
+        """Shipping-quote lines: existing product (`product_id` + `variant_id`)."""
+        items: list[dict] = []
+        for line in lines:
+            product_id = (line.provider_refs or {}).get("product_id")
+            try:
+                variant_id = int(line.provider_variant_id)
+            except ValueError:
+                raise ProviderLineUnmapped(line.sku, "provider variant id is not numeric") from None
+            if not product_id:
+                raise ProviderLineUnmapped(line.sku, "no product_id to quote shipping")
+            items.append(
+                {"product_id": str(product_id), "variant_id": variant_id, "quantity": line.quantity}
+            )
+        return items
+
+    async def quote_shipping(
+        self, lines: list[FulfillmentLine], recipient: Recipient, timeout: float
+    ) -> ShippingQuote:
+        """Live shipping price for a cart: `POST /shops/{shop}/orders/shipping.json`.
+
+        Returns the `standard` method (the one orders are placed with) in USD cents.
+        Timeouts, transport errors, 5xx and 429 raise ShippingUnreachable (the caller may
+        use saved rates); any other 4xx raises ShippingDestinationRejected (it must not).
+        """
+        body = {
+            "line_items": self.build_quote_line_items(lines),
+            "address_to": self.build_address(recipient),
+        }
+        try:
+            response = await self._client.post(
+                f"/shops/{self._shop_id}/orders/shipping.json",
+                json=body,
+                timeout=httpx2.Timeout(timeout, connect=min(timeout, 2.0)),
+            )
+        except httpx2.HTTPError as exc:
+            raise ShippingUnreachable(f"printify shipping quote: {type(exc).__name__}") from exc
+        if response.status_code in (401, 403, 429) or response.status_code >= 500:
+            raise ShippingUnreachable(f"printify shipping quote: HTTP {response.status_code}")
+        if response.status_code >= 400:
+            raise ShippingDestinationRejected(
+                f"printify shipping quote rejected: HTTP {response.status_code}"
+            )
+        try:
+            data = response.json()
+            amount = data["standard"]
+        except ValueError, KeyError, TypeError:
+            raise ShippingUnreachable("printify shipping quote: unreadable response") from None
+        if isinstance(amount, bool) or not isinstance(amount, int) or amount < 0:
+            raise ShippingUnreachable("printify shipping quote: bad amount")
+        return ShippingQuote(method="standard", amount_minor=amount, currency="USD", raw=data)
+
+    async def fetch_shipping_profiles(
+        self, blueprint_id: int, print_provider_id: int
+    ) -> ShippingProfiles:
+        """Published shipping rates for one blueprint at one print provider (catalog API)."""
+        response = await call(
+            self._client,
+            "GET",
+            f"/catalog/blueprints/{blueprint_id}/print_providers/{print_provider_id}/shipping.json",
+        )
+        return self.parse_shipping_profiles(response.json())
+
+    @staticmethod
+    def parse_shipping_profiles(data: object) -> ShippingProfiles:
+        if not isinstance(data, dict) or not isinstance(data.get("profiles"), list):
+            raise ProviderError("printify shipping profiles: unexpected response shape")
+        profiles = []
+        for raw in data["profiles"]:
+            try:
+                first, additional = raw["first_item"], raw["additional_items"]
+                if first.get("currency") != "USD" or additional.get("currency") != "USD":
+                    raise ProviderError("printify shipping profiles: non-USD currency")
+                profiles.append(
+                    ShippingProfile(
+                        variant_ids=[int(v) for v in raw["variant_ids"]],
+                        countries=[str(c) for c in raw["countries"]],
+                        first_item_minor=int(first["cost"]),
+                        additional_item_minor=int(additional["cost"]),
+                    )
+                )
+            except (KeyError, TypeError, ValueError, AttributeError) as exc:
+                raise ProviderError("printify shipping profiles: malformed profile") from exc
+        handling = data.get("handling_time")
+        days = None
+        if isinstance(handling, dict) and isinstance(handling.get("value"), int):
+            unit = handling.get("unit")
+            days = (
+                handling["value"] * (7 if unit == "week" else 1)
+                if unit in ("day", "week")
+                else None
+            )
+        return ShippingProfiles(handling_days=days, profiles=profiles)
 
     @staticmethod
     def build_line_items(lines: list[FulfillmentLine]) -> list[dict]:
@@ -187,24 +313,7 @@ class PrintifyAdapter:
     async def create_order(self, payload: CreateOrder, shipping_method: int = 1) -> ProviderOrder:
         if shipping_method not in (1, 2, 3, 4):
             raise ValueError(f"unknown Printify shipping_method: {shipping_method}")
-        parts = payload.recipient.name.split(" ", 1)
-        first_name, last_name = parts[0], (parts[1] if len(parts) > 1 else "")
-        address_to: dict[str, str] = {
-            "first_name": first_name,
-            "last_name": last_name,
-            "country": payload.recipient.country,
-            "region": payload.recipient.province or "",
-            "address1": payload.recipient.address1,
-            "address2": payload.recipient.address2 or "",
-            "city": payload.recipient.city,
-            "zip": payload.recipient.postal_code,
-        }
-        # Omit empty contact fields: Printify validates email/phone when
-        # present, and "" fails validation.
-        if payload.recipient.email:
-            address_to["email"] = payload.recipient.email
-        if payload.recipient.phone:
-            address_to["phone"] = payload.recipient.phone
+        address_to = self.build_address(payload.recipient)
         body = {
             "external_id": payload.external_id,
             "send_shipping_notification": False,  # ours (task 18), never theirs

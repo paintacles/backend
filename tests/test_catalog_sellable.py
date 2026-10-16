@@ -395,7 +395,7 @@ async def test_every_new_order_line_gets_a_frozen_mapping_row(client, admin_head
     )
     rows = (await db.execute(select(OrderPrintFile))).scalars().all()
     assert len(rows) == 1
-    assert rows[0].provider == order["provider"]
+    assert rows[0].provider == "printify"
     assert rows[0].provider_variant_id == "pv-1"
     assert rows[0].urls == ["https://files.example/a.png"]
 

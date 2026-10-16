@@ -9,7 +9,17 @@ import enum
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, Enum, ForeignKey, Integer, String, UniqueConstraint, func
+from sqlalchemy import (
+    DateTime,
+    Enum,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    UniqueConstraint,
+    func,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -44,6 +54,17 @@ class OrderEventKind(str, enum.Enum):
 
 class Cart(IdMixin, TimestampMixin, Base):
     __tablename__ = "carts"
+    # One active cart per customer: creating a cart returns the existing one. Enum labels
+    # are the member names (see the orders migration), hence 'ACTIVE'.
+    __table_args__ = (
+        Index(
+            "uq_cart_one_active_per_customer",
+            "customer_id",
+            unique=True,
+            postgresql_where=text("status = 'ACTIVE'"),
+            sqlite_where=text("status = 'ACTIVE'"),
+        ),
+    )
 
     customer_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("customers.id", ondelete="CASCADE"), nullable=False, index=True
@@ -91,6 +112,11 @@ class Order(IdMixin, TimestampMixin, Base):
     provider: Mapped[str] = mapped_column(String(32), nullable=False)
     shipping_address: Mapped[dict] = mapped_column(JSONB, nullable=False)
     price_breakdown: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    # Set once when payment is confirmed. The order may go to print at this time and not
+    # before; NULL means no automatic hold applies (orders paid before holds existed).
+    fulfillment_release_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, index=True
+    )
 
     items: Mapped[list[OrderItem]] = relationship(
         back_populates="order", cascade="all, delete-orphan", order_by="OrderItem.created_at"
@@ -113,6 +139,10 @@ class OrderItem(IdMixin, TimestampMixin, Base):
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     quantity: Mapped[int] = mapped_column(Integer, nullable=False)
     unit_minor: Mapped[int] = mapped_column(Integer, nullable=False)
+    # What the provider charged us for this line at sale time (USD), when known: lets margin be
+    # reported later without trusting a catalog that may have changed.
+    cost_minor: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    cost_currency: Mapped[str | None] = mapped_column(String(3), nullable=True)
 
     order: Mapped[Order] = relationship(back_populates="items")
 

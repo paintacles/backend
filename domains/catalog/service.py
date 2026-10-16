@@ -161,6 +161,11 @@ async def update(db: AsyncSession, product_id: UUID, data: ProductUpdate) -> Pro
     return product
 
 
+def _utc(moment: datetime) -> datetime:
+    """Rows read back from SQLite are naive while in-session ones are aware; compare in UTC."""
+    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
+
+
 async def _readiness_reasons(db: AsyncSession, variants: list[Variant]) -> list[str]:
     """Why these variants must not be sold yet (empty list: ready).
 
@@ -329,7 +334,7 @@ async def collection_products(
     found: list[Product] = []
     async for chunk in repository.iter_products(db):
         found.extend(p for p in chunk if (status is None or p.status == status) and matches(p))
-    found.sort(key=lambda p: (p.created_at, p.id), reverse=True)
+    found.sort(key=lambda p: (_utc(p.created_at), p.id), reverse=True)
     start = (page - 1) * page_size
     return found[start : start + page_size], len(found)
 

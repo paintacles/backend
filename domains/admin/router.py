@@ -10,12 +10,23 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from core.db import get_db
 from core.dependencies import require_admin
 from core.errors import AppError
+from core.pagination import PaginatedResponse, PaginationParams, pagination
 from core.rate_limit import limit
 from core.security import TokenPayload
 from domains.admin import service
-from domains.admin.errors import OverrideNotAllowedError, UnconfirmedError
+from domains.admin.errors import (
+    OverrideNotAllowedError,
+    RateChangeTooLargeError,
+    UnconfirmedError,
+    UnsupportedRateCurrencyError,
+)
 from domains.admin.schemas import (
+    AdminCustomerDetail,
+    AdminCustomerSummary,
     CancelAfterRouteRequest,
+    CurrencyRateRequest,
+    CurrencyRateResponse,
+    CurrencyRatesResponse,
     ForceFulfillRequest,
     OverrideTotalRequest,
     PrintifyImportRequest,
@@ -234,3 +245,86 @@ async def printify_availability(
             status.HTTP_503_SERVICE_UNAVAILABLE, "provider_unconfigured", str(exc)
         ) from exc
     return _sync_report(product.id, product.slug, report)
+
+
+@router.put("/currency-rates/{currency}", response_model=CurrencyRateResponse)
+@limit("default")
+async def set_currency_rate(
+    request: Request,
+    currency: str,
+    body: CurrencyRateRequest,
+    payload: TokenPayload = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> CurrencyRateResponse:
+    """Set the rate that derives a currency's prices from USD (units per 1 USD)."""
+    _ = request
+    try:
+        return await service.set_currency_rate(
+            db,
+            currency.upper(),
+            body.per_usd,
+            body.round_step_minor,
+            body.reason,
+            body.confirmed,
+            body.allow_large_change,
+            actor=f"admin:{payload.sub}",
+        )
+    except UnsupportedRateCurrencyError as exc:
+        raise AppError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "unsupported_currency",
+            str(exc),
+            field="currency",
+        ) from exc
+    except RateChangeTooLargeError as exc:
+        raise AppError(status.HTTP_409_CONFLICT, "rate_change_too_large", str(exc)) from exc
+    except UnconfirmedError as exc:
+        raise AppError(status.HTTP_422_UNPROCESSABLE_CONTENT, "unconfirmed", str(exc)) from exc
+
+
+@router.get("/currency-rates", response_model=CurrencyRatesResponse)
+@limit("default")
+async def list_currency_rates(
+    request: Request,
+    payload: TokenPayload = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> CurrencyRatesResponse:
+    _ = request
+    _ = payload
+    return await service.list_currency_rates(db)
+
+
+@router.get("/customers", response_model=PaginatedResponse[AdminCustomerSummary])
+@limit("default")
+async def list_customers(
+    request: Request,
+    email: str | None = None,
+    params: PaginationParams = Depends(pagination),
+    payload: TokenPayload = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> PaginatedResponse[AdminCustomerSummary]:
+    """Find customers by email prefix. Phones are masked here; open one to see it in full."""
+    _ = request
+    _ = payload
+    items, total = await service.list_customers(db, email, params.page, params.page_size)
+    return PaginatedResponse.build(items, total, params)
+
+
+@router.get("/customers/{customer_id}", response_model=AdminCustomerDetail)
+@limit("default")
+async def get_customer(
+    request: Request,
+    customer_id: UUID,
+    payload: TokenPayload = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> AdminCustomerDetail:
+    """The customer with the phone in full. Every call writes an access-log row."""
+    _ = request
+    from domains.customers.errors import InvalidCredentialsError
+
+    try:
+        return await service.get_customer_for_admin(db, customer_id, f"admin:{payload.sub}")
+    except InvalidCredentialsError:
+        raise AppError(
+            status.HTTP_404_NOT_FOUND, "customer_not_found", "Customer not found"
+        ) from None

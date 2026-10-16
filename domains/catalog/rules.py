@@ -6,7 +6,11 @@ it (principle: no split-brain across surfaces). Pure functions over a loaded
 Variant: no IO, no HTTP.
 """
 
-from domains.catalog.models import Variant
+from datetime import UTC, datetime
+
+from core.config import fx_max_age_hours
+from domains.catalog.models import ProductStatus, Variant
+from shared.fx import FxRate, convert_usd_minor
 
 
 def is_listed(variant: Variant) -> bool:
@@ -17,15 +21,55 @@ def is_listed(variant: Variant) -> bool:
     return bool(attrs.get("provider_enabled", True)) and bool(attrs.get("listed", True))
 
 
-def is_sellable(variant: Variant) -> bool:
-    """Purchasable now: listed, the provider reports it available, and priced
-    above zero (a zero price would sell the print for free)."""
+def unavailable_reason(
+    variant: Variant,
+    product_status: ProductStatus | None = None,
+    rate: FxRate | None = None,
+    *,
+    currency: str = "USD",
+    now: datetime | None = None,
+) -> str | None:
+    """Why this variant cannot be bought right now, or None when it can.
+
+    Reasons: not_active (product not live), not_listed, retired (provider stopped
+    offering it), out_of_stock (provider reports it unavailable), not_priced (USD base
+    price below 1, which would sell it free), currency_unavailable (a non-USD currency was
+    asked for and its rate is missing or stale). One definition for every surface.
+    """
     attrs = variant.attributes or {}
-    return (
-        is_listed(variant)
-        and bool(attrs.get("provider_available", True))
-        and variant.price_minor >= 1
-    )
+    if product_status is not None and product_status != ProductStatus.ACTIVE:
+        return "not_active"
+    if not bool(attrs.get("listed", True)):
+        return "not_listed"
+    if not bool(attrs.get("provider_enabled", True)):
+        return "retired"
+    if not bool(attrs.get("provider_available", True)):
+        return "out_of_stock"
+    if variant.price_minor < 1:
+        return "not_priced"
+    if currency != "USD" and (
+        rate is None
+        or rate.currency != currency
+        or not rate.is_fresh(now or datetime.now(UTC), fx_max_age_hours())
+    ):
+        return "currency_unavailable"
+    return None
+
+
+def is_sellable(variant: Variant, rate: FxRate | None = None, *, currency: str = "USD") -> bool:
+    """Purchasable now (product status is judged separately by the caller)."""
+    return unavailable_reason(variant, None, rate, currency=currency) is None
+
+
+def price_for(variant: Variant, rate: FxRate | None) -> int:
+    """The variant's price in the rate's currency (USD when rate is None)."""
+    return convert_usd_minor(variant.price_minor, rate)
+
+
+def compare_at_for(variant: Variant, rate: FxRate | None) -> int | None:
+    if variant.compare_at_minor is None:
+        return None
+    return convert_usd_minor(variant.compare_at_minor, rate)
 
 
 def cost_minor(variant: Variant) -> int | None:

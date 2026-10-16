@@ -4,6 +4,7 @@ an audit-trailed order event. There is no quiet admin path by design.
 """
 
 from datetime import datetime
+from decimal import Decimal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -56,3 +57,73 @@ class SyncReport(BaseModel):
     product_id: str
     slug: str
     report: dict
+
+
+class CurrencyRateRequest(ReasonedRequest):
+    per_usd: Decimal = Field(..., gt=0, max_digits=18, decimal_places=8)
+    round_step_minor: int = Field(..., ge=1, le=10_000_000)
+    allow_large_change: bool = False
+
+
+class CurrencyRateChangeResponse(BaseModel):
+    currency: str
+    old_per_usd: Decimal | None
+    new_per_usd: Decimal
+    actor: str
+    reason: str
+    created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class CurrencyRateResponse(BaseModel):
+    currency: str
+    per_usd: Decimal
+    round_step_minor: int
+    set_at: datetime
+    age_hours: float
+    fresh: bool
+
+
+class CurrencyRatesResponse(BaseModel):
+    rates: list[CurrencyRateResponse]
+    missing: list[str]
+    recent_changes: list[CurrencyRateChangeResponse]
+
+
+class AdminCustomerSummary(BaseModel):
+    id: UUID
+    email: str
+    first_name: str | None
+    last_name: str | None
+    phone_masked: str | None
+    preferred_currency: str
+    created_at: datetime
+
+
+class AdminCustomerAddress(BaseModel):
+    id: UUID
+    label: str | None
+    first_name: str
+    last_name: str
+    line1: str
+    line2: str | None
+    city: str
+    province: str | None
+    postal_code: str
+    country: str
+    phone: str | None
+    is_default: bool
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class AdminCustomerDetail(BaseModel):
+    id: UUID
+    email: str
+    first_name: str | None
+    last_name: str | None
+    phone: str | None
+    preferred_currency: str
+    created_at: datetime
+    addresses: list[AdminCustomerAddress]

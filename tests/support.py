@@ -30,7 +30,12 @@ async def register(client, prefix: str = "u") -> dict:
     email = f"{prefix}-{uuid.uuid4().hex[:8]}@example.com"
     r = await client.post(
         "/api/v1/customers/register",
-        json={"email": email, "password": "correct-horse-12", "first_name": "Ada"},
+        json={
+            "email": email,
+            "password": "correct-horse-12",
+            "first_name": "Ada",
+            "phone": "+14155550100",
+        },
     )
     assert r.status_code == 201, r.text[:200]
     return {"Authorization": f"Bearer {r.json()['token']}"}

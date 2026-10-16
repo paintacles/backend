@@ -31,6 +31,12 @@ _SENSITIVE_KEYS = frozenset(
         "x-task-secret",
         "flutterwave-signature",
         "x-pfy-signature",
+        "phone",
+        "phone_enc",
+        "line1",
+        "line2",
+        "postal_code",
+        "shipping_address",
     }
 )
 

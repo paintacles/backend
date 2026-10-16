@@ -6,25 +6,40 @@ totals are not an input anywhere. Idempotency is checked before any write.
 """
 
 import uuid
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from decimal import ROUND_CEILING, Decimal
 from uuid import UUID
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from core.config import SUPPORTED_CURRENCIES
+from core.config import SUPPORTED_CURRENCIES, order_hold_minutes, shipping_markup_percent
+from core.crypto import encrypt_field
 from domains.catalog import repository as catalog_repo
 from domains.catalog import rules
-from domains.catalog.models import ProductStatus
 from domains.customers import repository as customers_repo
-from domains.customers.errors import AddressNotFoundError
+from domains.customers import service as customers_service
+from domains.customers.errors import AddressNotFoundError, PhoneRequiredError
+from domains.customers.models import Customer
+from domains.fulfillment import repository as fulfillment_repo
+from domains.fulfillment import shipping as shipping_service
+from domains.fulfillment.adapters import registry as adapter_registry
+from domains.fulfillment.errors import ShippingUnavailableError
+from domains.fulfillment.shipping import ShippingCost
 from domains.inventory import repository as inventory_repo
+from domains.ops import service as ops_service
 from domains.orders import repository
 from domains.orders.errors import (
     CartConvertedError,
     CartEmptyError,
+    CartItemNotFoundError,
     CartNotFoundError,
     IllegalOrderTransitionError,
+    OrderInProductionError,
     OrderNotFoundError,
+    PriceChangedError,
     UnsupportedCurrencyError,
     VariantUnavailableError,
 )
@@ -37,8 +52,15 @@ from domains.orders.models import (
     OrderItem,
     OrderStatus,
 )
-from domains.orders.pricing import PricedLine, price
-from domains.orders.schemas import CartItemAdd, CheckoutRequest
+from domains.orders.pricing import PriceBreakdown, PricedLine, choose_provider, price
+from domains.orders.schemas import (
+    CartItemAdd,
+    CartItemResponse,
+    CartResponse,
+    CheckoutRequest,
+)
+from shared.fx import FxRate
+from shared.providers import FulfillmentLine, Recipient
 
 # Internal transitions live here; routers expose only cancel. Payments and
 # fulfillment call mark_* directly (same process, explicit actor strings).
@@ -63,13 +85,57 @@ async def _generate_order_number(db: AsyncSession) -> str:
 
 
 async def create_cart(db: AsyncSession, customer_id: UUID) -> Cart:
-    cart = Cart(customer_id=customer_id)
-    await repository.save(db, cart)
+    """The customer's active cart, created if they have none. Never a second one."""
+    existing = await repository.get_active_cart(db, customer_id)
+    if existing is not None:
+        return existing
+    try:
+        async with db.begin_nested():
+            cart = Cart(customer_id=customer_id)
+            await repository.save(db, cart)
+    except IntegrityError:
+        # Lost a race with another request: the unique index guarantees the winner exists.
+        winner = await repository.get_active_cart(db, customer_id)
+        if winner is None:
+            raise
+        return winner
     await db.refresh(cart, attribute_names=["items"])
     return cart
 
 
-async def add_item(db: AsyncSession, customer_id: UUID, cart_id: UUID, data: CartItemAdd) -> Cart:
+async def get_cart(db: AsyncSession, customer_id: UUID, cart_id: UUID) -> Cart:
+    cart = await repository.get_cart(db, customer_id, cart_id)
+    if cart is None:
+        raise CartNotFoundError(cart_id)
+    return cart
+
+
+async def get_active_cart(db: AsyncSession, customer_id: UUID) -> Cart:
+    cart = await repository.get_active_cart(db, customer_id)
+    if cart is None:
+        raise CartNotFoundError(customer_id)
+    return cart
+
+
+async def resolve_currency(db: AsyncSession, customer_id: UUID, requested: str | None) -> str:
+    """The currency to price in: what was asked for, else the customer's preference."""
+    if requested:
+        code = requested.upper()
+    else:
+        customer = await customers_repo.get_customer(db, customer_id)
+        code = customer.preferred_currency if customer is not None else "USD"
+    if code not in SUPPORTED_CURRENCIES:
+        raise UnsupportedCurrencyError(code)
+    return code
+
+
+async def _rate_for(db: AsyncSession, currency: str) -> FxRate | None:
+    return None if currency == "USD" else await catalog_repo.get_rate(db, currency)
+
+
+async def add_item(
+    db: AsyncSession, customer_id: UUID, cart_id: UUID, data: CartItemAdd, currency: str = "USD"
+) -> Cart:
     cart = await repository.get_cart(db, customer_id, cart_id)
     if cart is None:
         raise CartNotFoundError(cart_id)
@@ -80,8 +146,15 @@ async def add_item(db: AsyncSession, customer_id: UUID, cart_id: UUID, data: Car
     found = (await catalog_repo.get_variants_with_status(db, [data.variant_id])).get(
         data.variant_id
     )
-    if found is None or found[1] != ProductStatus.ACTIVE or not rules.is_sellable(found[0]):
-        raise VariantUnavailableError(data.variant_id)
+    reason = (
+        "retired"
+        if found is None
+        else rules.unavailable_reason(
+            found[0], found[1], await _rate_for(db, currency), currency=currency
+        )
+    )
+    if reason is not None:
+        raise VariantUnavailableError(data.variant_id, reason)
     existing = await repository.get_cart_item(db, cart.id, data.variant_id)
     if existing is None:
         db.add(CartItem(cart_id=cart.id, variant_id=data.variant_id, quantity=data.quantity))
@@ -92,6 +165,330 @@ async def add_item(db: AsyncSession, customer_id: UUID, cart_id: UUID, data: Car
     return cart
 
 
+async def set_item_quantity(
+    db: AsyncSession,
+    customer_id: UUID,
+    cart_id: UUID,
+    item_id: UUID,
+    quantity: int,
+    currency: str = "USD",
+) -> Cart:
+    cart = await repository.get_cart(db, customer_id, cart_id)
+    if cart is None:
+        raise CartNotFoundError(cart_id)
+    if cart.status != CartStatus.ACTIVE:
+        raise CartConvertedError(cart_id)
+    item = await repository.get_cart_item_by_id(db, cart.id, item_id)
+    if item is None:
+        raise CartItemNotFoundError(item_id)
+    if quantity > item.quantity:  # buying more of something no longer sellable is refused
+        found = (await catalog_repo.get_variants_with_status(db, [item.variant_id])).get(
+            item.variant_id
+        )
+        reason = (
+            "retired"
+            if found is None
+            else rules.unavailable_reason(
+                found[0], found[1], await _rate_for(db, currency), currency=currency
+            )
+        )
+        if reason is not None:
+            raise VariantUnavailableError(item.variant_id, reason)
+    item.quantity = quantity
+    await repository.save(db, cart)
+    await db.refresh(cart, attribute_names=["items"])
+    return cart
+
+
+async def remove_item(db: AsyncSession, customer_id: UUID, cart_id: UUID, item_id: UUID) -> Cart:
+    cart = await repository.get_cart(db, customer_id, cart_id)
+    if cart is None:
+        raise CartNotFoundError(cart_id)
+    if cart.status != CartStatus.ACTIVE:
+        raise CartConvertedError(cart_id)
+    item = await repository.get_cart_item_by_id(db, cart.id, item_id)
+    if item is None:
+        raise CartItemNotFoundError(item_id)
+    await db.delete(item)
+    await db.flush()
+    await db.refresh(cart, attribute_names=["items"])
+    return cart
+
+
+async def cart_view(db: AsyncSession, cart: Cart, currency: str) -> CartResponse:
+    """The cart as the customer should see it: each line priced and judged by the same
+    rules checkout applies, in the chosen currency, so nothing surprising waits at checkout."""
+    rate = await _rate_for(db, currency)
+    now = datetime.now(UTC)
+    variants = await catalog_repo.get_variants_with_status(db, [i.variant_id for i in cart.items])
+    items: list[CartItemResponse] = []
+    subtotal = 0
+    for item in cart.items:
+        found = variants.get(item.variant_id)
+        base = CartItemResponse.model_validate(item)
+        if found is None:
+            items.append(
+                base.model_copy(update={"available": False, "unavailable_reason": "retired"})
+            )
+            continue
+        variant, status = found
+        reason = rules.unavailable_reason(variant, status, rate, currency=currency, now=now)
+        unit = rules.price_for(variant, rate) if reason != "currency_unavailable" else None
+        line = unit * item.quantity if unit is not None else None
+        if reason is None and line is not None:
+            subtotal += line
+        items.append(
+            base.model_copy(
+                update={
+                    "sku": variant.sku,
+                    "title": variant.title,
+                    "unit_minor": unit,
+                    "line_total_minor": line,
+                    "available": reason is None,
+                    "unavailable_reason": reason,
+                }
+            )
+        )
+    return CartResponse(
+        id=cart.id,
+        customer_id=cart.customer_id,
+        status=cart.status.value,
+        currency=currency,
+        items=items,
+        has_unavailable=any(not i.available for i in items),
+        subtotal_minor=subtotal,
+        created_at=cart.created_at,
+        updated_at=cart.updated_at,
+    )
+
+
+# -- destination, quote, checkout -----------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Destination:
+    """Where an order ships. A quote may know only the country; names and street are then
+    neutral placeholders (they never reach an order)."""
+
+    country: str
+    postal_code: str = ""
+    province: str | None = None
+    first_name: str = "Customer"
+    last_name: str = "-"
+    line1: str = "Address"
+    line2: str | None = None
+    city: str = "City"
+    phone: str | None = None
+
+    def recipient(self) -> Recipient:
+        return Recipient(
+            name=f"{self.first_name} {self.last_name}".strip(),
+            address1=self.line1,
+            address2=self.line2,
+            city=self.city,
+            province=self.province,
+            postal_code=self.postal_code,
+            country=self.country,
+            phone=self.phone,
+        )
+
+    def snapshot(self) -> dict:
+        """The order's frozen address. The phone is stored encrypted."""
+        return {
+            "first_name": self.first_name,
+            "last_name": self.last_name,
+            "line1": self.line1,
+            "line2": self.line2,
+            "city": self.city,
+            "province": self.province,
+            "postal_code": self.postal_code,
+            "country": self.country,
+            "phone_enc": encrypt_field(self.phone, "order.shipping_phone") if self.phone else None,
+        }
+
+
+@dataclass
+class Quote:
+    currency: str
+    rate: FxRate | None
+    breakdown: PriceBreakdown
+    shipping: ShippingCost | None
+    # (variant_id, sku, title, quantity, unit_minor in the order currency, USD provider cost)
+    lines: list[tuple[UUID, str, str, int, int, int | None]] = field(default_factory=list)
+    unavailable: list[tuple[UUID, str]] = field(default_factory=list)
+    production_days: int | None = None
+
+
+def customer_shipping_usd(provider_usd_minor: int) -> int:
+    """The provider's shipping price plus the configured percentage, rounded up."""
+    percent = shipping_markup_percent()
+    marked = Decimal(provider_usd_minor) * (Decimal(100) + percent) / Decimal(100)
+    return int(marked.to_integral_value(rounding=ROUND_CEILING))
+
+
+async def build_quote(
+    db: AsyncSession,
+    cart: Cart,
+    dest: Destination,
+    currency: str,
+    *,
+    strict: bool,
+) -> Quote:
+    """Price a cart for a destination: the single function behind both the preview and the
+    order, so they cannot disagree. `strict` (checkout) refuses on the first unavailable
+    line; otherwise unavailable lines are reported and left out of the totals."""
+    now = datetime.now(UTC)
+    rate = await _rate_for(db, currency)
+    variants = await catalog_repo.get_variants_with_status(db, [i.variant_id for i in cart.items])
+    quote_lines: list[tuple[UUID, str, str, int, int, int | None]] = []
+    priced: list[PricedLine] = []
+    unavailable: list[tuple[UUID, str]] = []
+    for item in cart.items:
+        found = variants.get(item.variant_id)
+        # The cart may predate a retirement or an availability flip: re-judge now.
+        reason = (
+            "retired"
+            if found is None
+            else rules.unavailable_reason(found[0], found[1], rate, currency=currency, now=now)
+        )
+        if reason is not None or found is None:
+            if strict:
+                raise VariantUnavailableError(item.variant_id, reason or "retired")
+            unavailable.append((item.variant_id, reason or "retired"))
+            continue
+        variant = found[0]
+        priced.append(
+            PricedLine(sku=variant.sku, quantity=item.quantity, unit_minor=variant.price_minor)
+        )
+        quote_lines.append(
+            (
+                variant.id,
+                variant.sku,
+                variant.title,
+                item.quantity,
+                rules.price_for(variant, rate),
+                rules.cost_minor(variant),
+            )
+        )
+
+    availability: dict[str, dict[str, int]] = {}
+    for _, sku, _, _, _, _ in quote_lines:
+        for provider, qty, _ in await inventory_repo.levels_for_sku(db, sku):
+            availability.setdefault(provider.value, {})[sku] = qty
+
+    shipping: ShippingCost | None = None
+    shipping_usd = 0
+    provider, _ = choose_provider([line.sku for line in priced], availability)
+    if priced:
+        shipping = await _shipping_for(db, provider, quote_lines, dest, now)
+        shipping_usd = customer_shipping_usd(shipping.usd_minor)
+
+    breakdown = price(
+        priced,
+        dest.country,
+        availability,
+        shipping_usd,
+        rate,
+        shipping_rule=f"Standard shipping to {dest.country}",
+    )
+    if shipping is not None:
+        breakdown = breakdown.model_copy(
+            update={
+                "shipping_quote": {
+                    "source": shipping.source,
+                    "rule": shipping.rule,
+                    "provider_usd_minor": shipping.usd_minor,
+                    "markup_percent": str(shipping_markup_percent()),
+                    "charged_usd_minor": shipping_usd,
+                    "quoted_at": shipping.quoted_at.isoformat(),
+                }
+            }
+        )
+    return Quote(
+        currency=currency,
+        rate=rate,
+        breakdown=breakdown,
+        shipping=shipping,
+        lines=quote_lines,
+        unavailable=unavailable,
+        production_days=shipping.production_days if shipping else None,
+    )
+
+
+async def _shipping_for(
+    db: AsyncSession,
+    provider: str,
+    lines: list[tuple[UUID, str, str, int, int, int | None]],
+    dest: Destination,
+    now: datetime,
+) -> ShippingCost:
+    maps = {
+        m.variant_id: m
+        for m in await fulfillment_repo.list_maps(db, [line[0] for line in lines])
+        if m.provider == provider
+    }
+    provider_lines = [
+        FulfillmentLine(
+            sku=sku,
+            quantity=quantity,
+            provider_variant_id=maps[vid].provider_variant_id if vid in maps else "",
+            provider_refs=dict(maps[vid].provider_refs or {}) if vid in maps else {},
+        )
+        for vid, sku, _title, quantity, _unit, _cost in lines
+    ]
+    try:
+        adapter = adapter_registry.get(provider)
+    except (RuntimeError, ValueError) as exc:
+        raise ShippingUnavailableError(f"{provider} is not configured") from exc
+    return await shipping_service.resolve_shipping_usd(
+        db, adapter, provider_lines, dest.recipient(), now
+    )
+
+
+async def _destination(db: AsyncSession, customer: Customer, data: CheckoutRequest) -> Destination:
+    """The saved address, or the inline one (saved too when asked). The phone is the
+    address's own, else the account's; checkout refuses without either."""
+    if data.address_id is not None:
+        address = await customers_repo.get_address(db, customer.id, data.address_id)
+        if address is None:
+            raise AddressNotFoundError(data.address_id)
+        phone = address.phone or customer.phone
+        values = {
+            k: getattr(address, k)
+            for k in (
+                "first_name",
+                "last_name",
+                "line1",
+                "line2",
+                "city",
+                "province",
+                "postal_code",
+                "country",
+            )
+        }
+    else:
+        inline = data.shipping_address
+        assert inline is not None
+        phone = inline.phone or customer.phone
+        values = inline.model_dump(
+            include={
+                "first_name",
+                "last_name",
+                "line1",
+                "line2",
+                "city",
+                "province",
+                "postal_code",
+                "country",
+            }
+        )
+        if data.save_address and phone:
+            await customers_service.create_address(db, customer.id, inline)
+    if not phone:
+        raise PhoneRequiredError()
+    return Destination(phone=phone, **values)
+
+
 async def checkout(
     db: AsyncSession,
     customer_id: UUID,
@@ -100,8 +497,12 @@ async def checkout(
     actor: str,
 ) -> tuple[Order, bool]:
     """Returns (order, created). Idempotent: same key returns the same order."""
-    if data.currency not in SUPPORTED_CURRENCIES:
-        raise UnsupportedCurrencyError(data.currency)  # before any write
+    customer = await customers_repo.get_customer(db, customer_id)
+    if customer is None:
+        raise CartNotFoundError(data.cart_id)
+    currency = (data.currency or customer.preferred_currency).upper()
+    if currency not in SUPPORTED_CURRENCIES:
+        raise UnsupportedCurrencyError(currency)  # before any write
     existing = await repository.get_order_by_key(db, customer_id, idempotency_key)
     if existing is not None:
         return existing, False
@@ -114,34 +515,11 @@ async def checkout(
     if not cart.items:
         raise CartEmptyError(cart.id)
 
-    address = await customers_repo.get_address(db, customer_id, data.address_id)
-    if address is None:
-        raise AddressNotFoundError(data.address_id)
-
-    variants = await catalog_repo.get_variants_with_status(
-        db, [item.variant_id for item in cart.items]
-    )
-    lines: list[PricedLine] = []
-    frozen: list[tuple[UUID | None, str, str, int, int]] = []
-    for item in cart.items:
-        found = variants.get(item.variant_id)
-        if found is None:
-            raise VariantUnavailableError(item.variant_id)
-        variant, status = found
-        # The cart may predate a retirement or an availability flip: re-judge now.
-        if status != ProductStatus.ACTIVE or not rules.is_sellable(variant):
-            raise VariantUnavailableError(item.variant_id)
-        lines.append(
-            PricedLine(sku=variant.sku, quantity=item.quantity, unit_minor=variant.price_minor)
-        )
-        frozen.append((variant.id, variant.sku, variant.title, item.quantity, variant.price_minor))
-
-    availability: dict[str, dict[str, int]] = {}
-    for _, sku, _, _, _ in frozen:
-        for provider, qty, _ in await inventory_repo.levels_for_sku(db, sku):
-            availability.setdefault(provider.value, {})[sku] = qty
-
-    breakdown = price(lines, address.country, availability)
+    dest = await _destination(db, customer, data)
+    quote = await build_quote(db, cart, dest, currency, strict=True)
+    breakdown = quote.breakdown
+    if data.expected_total_minor is not None and data.expected_total_minor != breakdown.total_minor:
+        raise PriceChangedError(breakdown.total_minor, currency)
 
     order = Order(
         order_number=await _generate_order_number(db),
@@ -149,23 +527,21 @@ async def checkout(
         status=OrderStatus.PENDING_PAYMENT,
         idempotency_key=idempotency_key,
         total_minor=breakdown.total_minor,
-        currency=data.currency,
+        currency=currency,
         provider=breakdown.provider,
-        shipping_address={
-            "first_name": address.first_name,
-            "last_name": address.last_name,
-            "line1": address.line1,
-            "line2": address.line2,
-            "city": address.city,
-            "province": address.province,
-            "postal_code": address.postal_code,
-            "country": address.country,
-            "phone": address.phone,
-        },
+        shipping_address=dest.snapshot(),
         price_breakdown=breakdown.model_dump(),
         items=[
-            OrderItem(variant_id=vid, sku=sku, title=title, quantity=qty, unit_minor=unit)
-            for vid, sku, title, qty, unit in frozen
+            OrderItem(
+                variant_id=vid,
+                sku=sku,
+                title=title,
+                quantity=qty,
+                unit_minor=unit,
+                cost_minor=cost,
+                cost_currency="USD" if cost is not None else None,
+            )
+            for vid, sku, title, qty, unit, cost in quote.lines
         ],
     )
     cart.status = CartStatus.CONVERTED
@@ -180,23 +556,33 @@ async def checkout(
         [(item.id, item.variant_id) for item in order.items if item.variant_id is not None],
         order.provider,
     )
-    # Outbox (atomic with the order): worker mode relays to Redis, route
-    # mode executes on pull. Never kiq() pre-commit — a rolled-back order
-    # must not notify.
-    customer = await customers_repo.get_customer(db, customer_id)
-    if customer is not None:
-        from workers import dispatch as _dispatch
-
-        await _dispatch.enqueue_order_confirmation(
-            db,
-            order_id=order.id,
-            order_number=order.order_number,
-            total_minor=order.total_minor,
-            to_email=customer.email,
-            to_name=customer.first_name or "there",
-        )
     await db.refresh(order, attribute_names=["items", "events"])
     return order, True
+
+
+async def quote_for_customer(
+    db: AsyncSession, customer_id: UUID, cart: Cart, body, currency: str
+) -> Quote:
+    """The preview: same pricing path as checkout, but unavailable lines are reported
+    instead of refused, and nothing is written."""
+    if body.address_id is not None:
+        address = await customers_repo.get_address(db, customer_id, body.address_id)
+        if address is None:
+            raise AddressNotFoundError(body.address_id)
+        dest = Destination(
+            country=address.country,
+            postal_code=address.postal_code,
+            province=address.province,
+            first_name=address.first_name,
+            last_name=address.last_name,
+            line1=address.line1,
+            line2=address.line2,
+            city=address.city,
+        )
+    else:
+        d = body.destination
+        dest = Destination(country=d.country, postal_code=d.postal_code, province=d.province)
+    return await build_quote(db, cart, dest, currency, strict=False)
 
 
 async def _transition(
@@ -216,8 +602,55 @@ async def _transition(
     return order
 
 
+async def customer_contact(db: AsyncSession, customer_id: UUID) -> tuple[str, str] | None:
+    """(email, display name) to write to, or None for an account that no longer exists."""
+    customer = await customers_repo.get_customer(db, customer_id)
+    if customer is None:
+        return None
+    return customer.email, customer.first_name or "there"
+
+
 async def mark_paid(db: AsyncSession, order_id: UUID, actor: str, amount: int) -> Order:
-    return await _transition(db, order_id, OrderStatus.PAID, actor, amount)
+    """Paid: the order now waits out the production hold before it may go to print.
+
+    The release time is set here, once (a replayed confirmation cannot reach this: the
+    transition from PAID is illegal), and the release is scheduled in the same transaction
+    so a rolled-back payment schedules nothing.
+    """
+    order = await _transition(db, order_id, OrderStatus.PAID, actor, amount)
+    release_at = datetime.now(UTC) + timedelta(minutes=order_hold_minutes())
+    order.fulfillment_release_at = release_at
+    await repository.save(db, order)
+    await repository.record_event(
+        db,
+        order,
+        OrderEventKind.ADJUSTMENT,
+        actor,
+        meta={"production_hold_until": release_at.isoformat()},
+    )
+    await ops_service.enqueue_once(
+        db,
+        "fulfillment.release_order",
+        {"order_id": str(order.id)},
+        dedupe_key=f"order:{order.id}:release",
+    )
+    contact = await customer_contact(db, order.customer_id)
+    if contact is not None:
+        from workers import dispatch
+
+        await dispatch.enqueue_order_confirmation(
+            db,
+            order_id=order.id,
+            order_number=order.order_number,
+            total_minor=order.total_minor,
+            currency=order.currency,
+            release_at=release_at,
+            hold_minutes=order_hold_minutes(),
+            to_email=contact[0],
+            to_name=contact[1],
+        )
+    await db.refresh(order, attribute_names=["items", "events"])
+    return order
 
 
 async def record_failure(db: AsyncSession, order_id: UUID, actor: str) -> Order:
@@ -239,23 +672,46 @@ async def mark_fulfilled(db: AsyncSession, order_id: UUID, actor: str) -> Order:
 
 
 async def cancel(db: AsyncSession, customer_id: UUID, order_id: UUID, actor: str) -> Order:
-    order = await repository.get_order(db, customer_id, order_id)
+    """Cancel until the order goes to print. A paid order is refunded in full automatically.
+
+    The order row is locked and its status re-read, so a cancel and the release to print
+    cannot both win: whichever takes the lock first decides, and the other sees the result.
+    """
+    order = await repository.lock_order(db, customer_id, order_id)
     if order is None:
         raise OrderNotFoundError(order_id)
+    if order.status in (OrderStatus.ROUTED, OrderStatus.FULFILLED):
+        raise OrderInProductionError(order.id, order.status.value)
     was_paid = order.status == OrderStatus.PAID
     cancelled = await _transition(db, order.id, OrderStatus.CANCELLED, actor)
     if was_paid:
-        # Money was captured for an order that will not ship: open a refund REQUEST (an
-        # admin still approves; nothing is refunded automatically). Lazy import keeps the
-        # orders -> payments edge out of module load (payments imports orders).
+        # Nothing was produced (status was PAID under the lock): refund automatically.
+        # Lazy import keeps the orders -> payments edge out of module load.
         from domains.payments import service as payments_service
+        from domains.payments.errors import PaymentProviderUnavailableError
 
-        await payments_service.request_refund_for_cancellation(
-            db, cancelled.id, actor, "Order cancelled by the customer"
-        )
+        try:
+            await payments_service.auto_refund_for_cancellation(db, cancelled.id)
+        except PaymentProviderUnavailableError:
+            # The cancel and the refund intent are committed; the sweep finishes the refund.
+            await record_adjustment(
+                db, cancelled.id, "system:hold-cancel", {"refund_pending_provider": True}
+            )
         # The payment locks re-read the order row, which unloads its collections; the
         # response serializes them, so load them again (new events included).
         await db.refresh(cancelled, attribute_names=["items", "events"])
+    contact = await customer_contact(db, cancelled.customer_id)
+    if contact is not None:
+        from workers import dispatch
+
+        await dispatch.enqueue_order_cancelled(
+            db,
+            order_id=cancelled.id,
+            order_number=cancelled.order_number,
+            to_email=contact[0],
+            to_name=contact[1],
+            refunded=was_paid,
+        )
     return cancelled
 
 

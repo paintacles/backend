@@ -12,6 +12,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.config import SUPPORTED_CURRENCIES, fx_max_age_hours
 from domains.admin.errors import OverrideNotAllowedError, UnconfirmedError
 from domains.admin.schemas import ReviewItem
 from domains.catalog.models import Product
@@ -57,19 +58,68 @@ async def review_queue(db: AsyncSession) -> list[ReviewItem]:
             select(Order).where(Order.status == OrderStatus.PAID).order_by(Order.created_at)
         )
     ).scalars()
+    now = datetime.now(UTC)
     for order in paid_unrouted:
         from domains.fulfillment import repository as fulfillment_repo
 
         routed = await fulfillment_repo.get_for_order(db, order.id)
-        if routed is None:
+        if routed is not None:
+            continue
+        release_at = order.fulfillment_release_at
+        if release_at is not None:
+            release_at = release_at if release_at.tzinfo else release_at.replace(tzinfo=UTC)
+        if release_at is not None and release_at > now:
+            # Inside its production hold: expected, not a problem. Shown so staff can see it.
             items.append(
                 ReviewItem(
-                    kind="paid_unrouted",
+                    kind="held",
                     order_id=order.id,
-                    detail="paid but never routed",
+                    detail=f"on hold until {release_at.isoformat()}",
                     created_at=order.created_at,
                 )
             )
+            continue
+        items.append(
+            ReviewItem(
+                kind="paid_unrouted",
+                order_id=order.id,
+                detail="paid but never routed"
+                + ("" if release_at is not None else " (no automatic release: route it by hand)"),
+                created_at=order.created_at,
+            )
+        )
+
+    from domains.ops.models import DeadLetter
+
+    failed = (
+        await db.execute(
+            select(DeadLetter)
+            .where(
+                DeadLetter.task_name.in_(
+                    (
+                        "fulfillment.auto_release",
+                        "fulfillment.auto_release_ambiguous",
+                        "shipping.underquoted",
+                    )
+                )
+            )
+            .order_by(DeadLetter.updated_at.desc())
+            .limit(100)
+        )
+    ).scalars()
+    for letter in failed:
+        try:
+            order_ref = UUID(letter.dedupe_key)
+        except ValueError:
+            order_ref = None
+        items.append(
+            ReviewItem(
+                kind=letter.task_name.replace("fulfillment.", "").replace("shipping.", "shipping_"),
+                order_id=order_ref,
+                detail=f"{letter.last_error} (attempts: {letter.attempts})",
+                created_at=letter.updated_at,
+            )
+        )
 
     pending_refunds, _ = await payments_repo.list_refund_requests_admin(
         db, RefundRequestStatus.REQUESTED, 100, 0
@@ -359,3 +409,116 @@ async def _availability_pass(db: AsyncSession, product: object, raw: dict) -> di
 
     assert isinstance(product, Product)
     return await printify_sync.apply_availability_sync(db, product, raw)
+
+
+MAX_RATE_MOVE_PERCENT = 25.0
+
+
+def _rate_view(rate, now: datetime):
+    from domains.admin.schemas import CurrencyRateResponse
+    from shared.fx import FxRate
+
+    assert isinstance(rate, FxRate)
+    set_at = rate.set_at if rate.set_at.tzinfo else rate.set_at.replace(tzinfo=UTC)
+    return CurrencyRateResponse(
+        currency=rate.currency,
+        per_usd=rate.per_usd,
+        round_step_minor=rate.round_step_minor,
+        set_at=set_at,
+        age_hours=round((now - set_at).total_seconds() / 3600, 2),
+        fresh=rate.is_fresh(now, fx_max_age_hours()),
+    )
+
+
+async def set_currency_rate(
+    db: AsyncSession,
+    currency: str,
+    per_usd,
+    round_step_minor: int,
+    reason: str,
+    confirmed: bool,
+    allow_large_change: bool,
+    actor: str,
+):
+    """Set the rate that derives a currency's prices from USD. Moves every price in that
+    currency, so it needs the same reason and confirmation as a price edit, and a move above
+    25% needs a second flag (a mistyped rate would otherwise reprice the whole catalog)."""
+    from domains.admin.errors import RateChangeTooLargeError, UnsupportedRateCurrencyError
+    from domains.catalog import repository as catalog_repo
+
+    _need_confirmation(confirmed)
+    if currency == "USD" or currency not in SUPPORTED_CURRENCIES:
+        raise UnsupportedRateCurrencyError(currency)
+    current = await catalog_repo.get_rate(db, currency)
+    if current is not None and not allow_large_change:
+        move = abs(float(per_usd / current.per_usd) - 1) * 100
+        if move > MAX_RATE_MOVE_PERCENT:
+            raise RateChangeTooLargeError(currency, move)
+    rate = await catalog_repo.upsert_rate(db, currency, per_usd, round_step_minor, actor, reason)
+    return _rate_view(rate, datetime.now(UTC))
+
+
+async def list_currency_rates(db: AsyncSession):
+    from domains.admin.schemas import CurrencyRatesResponse
+    from domains.catalog import repository as catalog_repo
+
+    now = datetime.now(UTC)
+    rates = await catalog_repo.list_rates(db)
+    changes = await catalog_repo.recent_rate_changes(db)
+    return CurrencyRatesResponse(
+        rates=[_rate_view(rate, now) for rate in rates.values()],
+        missing=sorted(c for c in SUPPORTED_CURRENCIES if c != "USD" and c not in rates),
+        recent_changes=changes,  # type: ignore[arg-type]
+    )
+
+
+def mask_phone(phone: str | None) -> str | None:
+    """+14155550100 -> +*******0100: enough to recognise, not enough to call."""
+    if not phone:
+        return None
+    return phone[:1] + "*" * max(len(phone) - 5, 0) + phone[-4:]
+
+
+async def list_customers(db: AsyncSession, email_prefix: str | None, page: int, page_size: int):
+    from domains.admin.schemas import AdminCustomerSummary
+    from domains.customers import repository as customers_repo
+
+    rows, total = await customers_repo.search_customers(
+        db, email_prefix, page_size, (page - 1) * page_size
+    )
+    return [
+        AdminCustomerSummary(
+            id=c.id,
+            email=c.email,
+            first_name=c.first_name,
+            last_name=c.last_name,
+            phone_masked=mask_phone(c.phone),
+            preferred_currency=c.preferred_currency,
+            created_at=c.created_at,
+        )
+        for c in rows
+    ], total
+
+
+async def get_customer_for_admin(db: AsyncSession, customer_id: UUID, actor: str):
+    """Full customer including decrypted phone. The disclosure is logged first, in the same
+    transaction, so no read of personal data can happen without a trace."""
+    from domains.admin.schemas import AdminCustomerDetail
+    from domains.customers import repository as customers_repo
+    from domains.customers.errors import InvalidCredentialsError
+
+    customer = await customers_repo.get_customer(db, customer_id)
+    if customer is None:
+        raise InvalidCredentialsError()
+    await customers_repo.log_access(db, customer.id, actor, "phone")
+    addresses, _ = await customers_repo.list_addresses(db, customer.id, 100, 0)
+    return AdminCustomerDetail(
+        id=customer.id,
+        email=customer.email,
+        first_name=customer.first_name,
+        last_name=customer.last_name,
+        phone=customer.phone,
+        preferred_currency=customer.preferred_currency,
+        created_at=customer.created_at,
+        addresses=addresses,  # type: ignore[arg-type]
+    )

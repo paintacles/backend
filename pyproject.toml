@@ -30,6 +30,7 @@ dev = [
     "pytest-asyncio==1.4.0",
     "aiosqlite==0.22.1",
     "ruff==0.17.0",
+    "pycountry==26.2.16",  # only for scripts/build_country_table.py, not a runtime dependency
 ]
 
 # An application, not a library: no package discovery (the flat top-level layout made

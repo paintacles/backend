@@ -119,7 +119,7 @@ async def customer_headers(client):
     email = f"t-{uuid.uuid4().hex[:8]}@example.com"
     r = await client.post(
         "/api/v1/customers/register",
-        json={"email": email, "password": "correct-horse-12"},
+        json={"email": email, "password": "correct-horse-12", "phone": "+14155550100"},
     )
     assert r.status_code == 201, r.text[:200]
     return {"Authorization": f"Bearer {r.json()['token']}"}
@@ -158,6 +158,26 @@ async def scripted(_fresh_payment_provider):
     provider = ScriptedProvider()
     registry.set_provider(provider)
     return provider
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _fulfillment_adapters(monkeypatch):
+    """No test reaches a real provider: every name resolves to the in-memory TestAdapter
+    (tests that need another adapter patch `registry.get` themselves), and the shipping
+    quote cache and the adapter's knobs start clean."""
+    from domains.fulfillment import shipping
+    from domains.fulfillment.adapters import registry
+    from domains.fulfillment.adapters.test_adapter import TestAdapter
+
+    monkeypatch.setattr(registry, "get", lambda name: TestAdapter())
+    # No production hold by default, so tests that route an order can do so at once; the
+    # hold's own tests set ORDER_HOLD_MINUTES themselves.
+    monkeypatch.setenv("ORDER_HOLD_MINUTES", "0")
+    shipping.clear_cache()
+    TestAdapter.reset_shipping()
+    yield
+    shipping.clear_cache()
+    TestAdapter.reset_shipping()
 
 
 @pytest_asyncio.fixture(autouse=True)

@@ -236,14 +236,19 @@ async def test_publish_succeeded_enqueues_refresh(db, monkeypatch, raw):
     )
     assert (applied, note) == (True, "applied")
     rows = (await db.execute(select(TaskOutbox))).scalars().all()
-    assert len(rows) == 1 and rows[0].task_name == "sync.printify_refresh"
+    rows = [r for r in rows if r.task_name == "sync.printify_refresh"]
+    assert len(rows) == 1
     assert rows[0].payload == {"product_id": str(product.id)}
 
     applied, _ = await webhooks_service.ingest(
         db, "printify", _publish_body("product:publish:started"), actor="test"
     )
     assert applied is True
-    n = await db.scalar(select(func.count()).select_from(TaskOutbox))
+    n = await db.scalar(
+        select(func.count())
+        .select_from(TaskOutbox)
+        .where(TaskOutbox.task_name == "sync.printify_refresh")
+    )
     assert n == 1  # started records only, enqueues nothing
 
 

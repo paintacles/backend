@@ -87,3 +87,34 @@ async def pull_reconcile_payments(
     from workers.tasks.sync import run_reconcile_payments
 
     return await run_reconcile_payments(db)
+
+
+@router.post("/sync/printify-shipping", response_model=dict)
+@limit("default")
+async def pull_printify_shipping(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    x_task_secret: str | None = Header(None, alias="X-Task-Secret"),
+) -> dict:
+    """Serverless mirror of the daily worker cron: refresh the saved Printify shipping rates."""
+    _ = request
+    _require_pull_secret(x_task_secret)
+    from workers.tasks.sync import run_printify_shipping_sync
+
+    return await run_printify_shipping_sync(db)
+
+
+@router.post("/sync/release-held-orders", response_model=dict)
+@limit("default")
+async def pull_release_held_orders(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    x_task_secret: str | None = Header(None, alias="X-Task-Secret"),
+) -> dict:
+    """Serverless mirror of the */15 backstop: release any held order whose time has come.
+    The per-order release rides /internal/tasks/pull, which must run at least once a minute."""
+    _ = request
+    _require_pull_secret(x_task_secret)
+    from workers.tasks.sync import run_release_held_orders
+
+    return await run_release_held_orders(db)

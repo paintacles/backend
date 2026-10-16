@@ -66,3 +66,46 @@ async def clear_default(db: AsyncSession, customer_id: UUID) -> None:
 async def delete(db: AsyncSession, instance: object) -> None:
     await db.delete(instance)
     await db.flush()
+
+
+async def count_addresses(db: AsyncSession, customer_id: UUID) -> int:
+    return (
+        await db.scalar(
+            select(func.count()).select_from(Address).where(Address.customer_id == customer_id)
+        )
+        or 0
+    )
+
+
+async def get_default_address(db: AsyncSession, customer_id: UUID) -> Address | None:
+    result = await db.execute(
+        select(Address)
+        .where(Address.customer_id == customer_id)
+        .order_by(Address.is_default.desc(), Address.created_at, Address.id)
+        .limit(1)
+    )
+    return result.scalar_one_or_none()
+
+
+async def search_customers(
+    db: AsyncSession, email_prefix: str | None, limit: int, offset: int
+) -> tuple[list[Customer], int]:
+    query = select(Customer)
+    count = select(func.count()).select_from(Customer)
+    if email_prefix:
+        like = (
+            email_prefix.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        )
+        query = query.where(Customer.email.like(like, escape="\\"))
+        count = count.where(Customer.email.like(like, escape="\\"))
+    rows = await db.execute(
+        query.order_by(Customer.created_at.desc(), Customer.id).limit(limit).offset(offset)
+    )
+    return list(rows.scalars()), await db.scalar(count) or 0
+
+
+async def log_access(db: AsyncSession, customer_id: UUID, admin_actor: str, field: str) -> None:
+    from domains.customers.models import CustomerAccessLog
+
+    db.add(CustomerAccessLog(customer_id=customer_id, admin_actor=admin_actor, field=field))
+    await db.flush()

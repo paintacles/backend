@@ -6,7 +6,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from domains.orders.models import Cart, CartItem, Order, OrderEvent
+from domains.orders.models import Cart, CartItem, CartStatus, Order, OrderEvent
 from shared.audit import check_actor
 
 _ORDER_DETAIL = (
@@ -27,6 +27,36 @@ async def get_cart(db: AsyncSession, customer_id: UUID, cart_id: UUID) -> Cart |
         select(Cart)
         .options(selectinload(Cart.items))
         .where(Cart.id == cart_id, Cart.customer_id == customer_id)
+    )
+    return result.scalar_one_or_none()
+
+
+async def get_active_cart(db: AsyncSession, customer_id: UUID) -> Cart | None:
+    result = await db.execute(
+        select(Cart)
+        .options(selectinload(Cart.items))
+        .where(Cart.customer_id == customer_id, Cart.status == CartStatus.ACTIVE)
+        .order_by(Cart.created_at.desc(), Cart.id)
+        .limit(1)
+    )
+    return result.scalar_one_or_none()
+
+
+async def get_cart_item_by_id(db: AsyncSession, cart_id: UUID, item_id: UUID) -> CartItem | None:
+    result = await db.execute(
+        select(CartItem).where(CartItem.cart_id == cart_id, CartItem.id == item_id)
+    )
+    return result.scalar_one_or_none()
+
+
+async def lock_order(db: AsyncSession, customer_id: UUID, order_id: UUID) -> Order | None:
+    """The customer's order with its row locked (and freshly read) until the transaction
+    ends: cancel and the release to print must not interleave."""
+    result = await db.execute(
+        select(Order)
+        .where(Order.id == order_id, Order.customer_id == customer_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
     return result.scalar_one_or_none()
 

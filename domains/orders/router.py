@@ -1,5 +1,9 @@
 """Order routes. Checkout requires Idempotency-Key; without it the route
 refuses (400) rather than risking a double order on retry.
+
+Flow: carts (one active cart per customer) -> quote (the price before an order exists)
+-> checkout (the order, with the total the customer saw as a guard) -> pay -> a short hold
+during which the customer can still cancel for an automatic full refund -> print.
 """
 
 from uuid import UUID
@@ -7,43 +11,140 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Header, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.config import order_hold_minutes
 from core.db import get_db
 from core.dependencies import require_customer
 from core.errors import AppError
 from core.pagination import PaginatedResponse, PaginationParams
 from core.rate_limit import limit
 from core.security import TokenPayload
-from domains.customers.errors import AddressNotFoundError
+from domains.customers.errors import AddressNotFoundError, PhoneRequiredError
+from domains.fulfillment import repository as fulfillment_repo
+from domains.fulfillment.errors import DestinationNotServedError, ShippingUnavailableError
 from domains.orders import service
 from domains.orders.errors import (
     CartConvertedError,
     CartEmptyError,
+    CartItemNotFoundError,
     CartNotFoundError,
     IllegalOrderTransitionError,
+    OrderInProductionError,
     OrderNotFoundError,
+    PriceChangedError,
     UnsupportedCurrencyError,
     VariantUnavailableError,
 )
 from domains.orders.schemas import (
     CartItemAdd,
+    CartItemSet,
     CartResponse,
     CheckoutRequest,
+    FulfillmentSummary,
     OrderResponse,
+    QuoteLineResponse,
+    QuoteRequest,
+    QuoteResponse,
+    UnavailableLine,
     customer_view,
 )
 
 router = APIRouter(prefix="/orders", tags=["orders"])
 
 
+def _unsupported(exc: UnsupportedCurrencyError) -> AppError:
+    return AppError(
+        status.HTTP_422_UNPROCESSABLE_CONTENT,
+        "unsupported_currency",
+        str(exc),
+        field="currency",
+    )
+
+
+def _unavailable(exc: VariantUnavailableError) -> AppError:
+    return AppError(
+        status.HTTP_409_CONFLICT,
+        "currency_unavailable" if exc.reason == "currency_unavailable" else "variant_unavailable",
+        str(exc),
+        meta={"variant_id": str(exc.variant_id), "reason": exc.reason},
+    )
+
+
+def _shipping_errors(exc: Exception, field: str) -> AppError | None:
+    if isinstance(exc, ShippingUnavailableError):
+        return AppError(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "shipping_unavailable",
+            "We cannot price shipping right now. Please try again in a moment.",
+        )
+    if isinstance(exc, DestinationNotServedError):
+        return AppError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "destination_not_served",
+            "We cannot ship these items to that country.",
+            field=field,
+        )
+    return None
+
+
+async def _cart_response(
+    db: AsyncSession, customer_id: UUID, cart, requested_currency: str | None
+) -> CartResponse:
+    try:
+        currency = await service.resolve_currency(db, customer_id, requested_currency)
+    except UnsupportedCurrencyError as exc:
+        raise _unsupported(exc) from exc
+    return await service.cart_view(db, cart, currency)
+
+
 @router.post("/carts", response_model=CartResponse, status_code=201)
 @limit("default")
 async def create_cart(
     request: Request,
+    currency: str | None = None,
+    payload: TokenPayload = Depends(require_customer),
+    db: AsyncSession = Depends(get_db),
+) -> CartResponse:
+    """The active cart, created when there is none (never a second one)."""
+    _ = request
+    customer_id = UUID(payload.sub)
+    return await _cart_response(
+        db, customer_id, await service.create_cart(db, customer_id), currency
+    )
+
+
+@router.get("/carts/active", response_model=CartResponse)
+@limit("default")
+async def get_active_cart(
+    request: Request,
+    currency: str | None = None,
     payload: TokenPayload = Depends(require_customer),
     db: AsyncSession = Depends(get_db),
 ) -> CartResponse:
     _ = request
-    return await service.create_cart(db, UUID(payload.sub))
+    customer_id = UUID(payload.sub)
+    try:
+        cart = await service.get_active_cart(db, customer_id)
+    except CartNotFoundError as exc:
+        raise AppError(status.HTTP_404_NOT_FOUND, "cart_not_found", "No active cart") from exc
+    return await _cart_response(db, customer_id, cart, currency)
+
+
+@router.get("/carts/{cart_id}", response_model=CartResponse)
+@limit("default")
+async def get_cart(
+    request: Request,
+    cart_id: UUID,
+    currency: str | None = None,
+    payload: TokenPayload = Depends(require_customer),
+    db: AsyncSession = Depends(get_db),
+) -> CartResponse:
+    _ = request
+    customer_id = UUID(payload.sub)
+    try:
+        cart = await service.get_cart(db, customer_id, cart_id)
+    except CartNotFoundError as exc:
+        raise AppError(status.HTTP_404_NOT_FOUND, "cart_not_found", str(exc)) from exc
+    return await _cart_response(db, customer_id, cart, currency)
 
 
 @router.post("/carts/{cart_id}/items", response_model=CartResponse)
@@ -52,18 +153,130 @@ async def add_item(
     request: Request,
     cart_id: UUID,
     body: CartItemAdd,
+    currency: str | None = None,
     payload: TokenPayload = Depends(require_customer),
     db: AsyncSession = Depends(get_db),
 ) -> CartResponse:
     _ = request
+    customer_id = UUID(payload.sub)
     try:
-        return await service.add_item(db, UUID(payload.sub), cart_id, body)
+        code = await service.resolve_currency(db, customer_id, currency)
+        cart = await service.add_item(db, customer_id, cart_id, body, code)
+    except UnsupportedCurrencyError as exc:
+        raise _unsupported(exc) from exc
     except CartNotFoundError as exc:
         raise AppError(status.HTTP_404_NOT_FOUND, "cart_not_found", str(exc)) from exc
     except CartConvertedError as exc:
         raise AppError(status.HTTP_409_CONFLICT, "cart_converted", str(exc)) from exc
     except VariantUnavailableError as exc:
-        raise AppError(status.HTTP_409_CONFLICT, "variant_unavailable", str(exc)) from exc
+        raise _unavailable(exc) from exc
+    return await service.cart_view(db, cart, code)
+
+
+@router.patch("/carts/{cart_id}/items/{item_id}", response_model=CartResponse)
+@limit("default")
+async def set_item_quantity(
+    request: Request,
+    cart_id: UUID,
+    item_id: UUID,
+    body: CartItemSet,
+    currency: str | None = None,
+    payload: TokenPayload = Depends(require_customer),
+    db: AsyncSession = Depends(get_db),
+) -> CartResponse:
+    _ = request
+    customer_id = UUID(payload.sub)
+    try:
+        code = await service.resolve_currency(db, customer_id, currency)
+        cart = await service.set_item_quantity(
+            db, customer_id, cart_id, item_id, body.quantity, code
+        )
+    except UnsupportedCurrencyError as exc:
+        raise _unsupported(exc) from exc
+    except CartNotFoundError as exc:
+        raise AppError(status.HTTP_404_NOT_FOUND, "cart_not_found", str(exc)) from exc
+    except CartItemNotFoundError as exc:
+        raise AppError(status.HTTP_404_NOT_FOUND, "cart_item_not_found", str(exc)) from exc
+    except CartConvertedError as exc:
+        raise AppError(status.HTTP_409_CONFLICT, "cart_converted", str(exc)) from exc
+    except VariantUnavailableError as exc:
+        raise _unavailable(exc) from exc
+    return await service.cart_view(db, cart, code)
+
+
+@router.delete("/carts/{cart_id}/items/{item_id}", response_model=CartResponse)
+@limit("default")
+async def remove_item(
+    request: Request,
+    cart_id: UUID,
+    item_id: UUID,
+    currency: str | None = None,
+    payload: TokenPayload = Depends(require_customer),
+    db: AsyncSession = Depends(get_db),
+) -> CartResponse:
+    """Remove a line; returns the cart as it now stands."""
+    _ = request
+    customer_id = UUID(payload.sub)
+    try:
+        cart = await service.remove_item(db, customer_id, cart_id, item_id)
+    except CartNotFoundError as exc:
+        raise AppError(status.HTTP_404_NOT_FOUND, "cart_not_found", str(exc)) from exc
+    except CartItemNotFoundError as exc:
+        raise AppError(status.HTTP_404_NOT_FOUND, "cart_item_not_found", str(exc)) from exc
+    except CartConvertedError as exc:
+        raise AppError(status.HTTP_409_CONFLICT, "cart_converted", str(exc)) from exc
+    return await _cart_response(db, customer_id, cart, currency)
+
+
+@router.post("/quote", response_model=QuoteResponse)
+@limit("default")
+async def quote(
+    request: Request,
+    body: QuoteRequest,
+    payload: TokenPayload = Depends(require_customer),
+    db: AsyncSession = Depends(get_db),
+) -> QuoteResponse:
+    """The price of this cart for this destination, before an order exists. Writes nothing."""
+    _ = request
+    customer_id = UUID(payload.sub)
+    try:
+        code = await service.resolve_currency(db, customer_id, body.currency)
+        cart = await service.get_cart(db, customer_id, body.cart_id)
+        result = await service.quote_for_customer(db, customer_id, cart, body, code)
+    except UnsupportedCurrencyError as exc:
+        raise _unsupported(exc) from exc
+    except CartNotFoundError as exc:
+        raise AppError(status.HTTP_404_NOT_FOUND, "cart_not_found", str(exc)) from exc
+    except AddressNotFoundError as exc:
+        raise AppError(status.HTTP_404_NOT_FOUND, "address_not_found", str(exc)) from exc
+    except (ShippingUnavailableError, DestinationNotServedError) as exc:
+        mapped = _shipping_errors(exc, "destination.country")
+        assert mapped is not None
+        raise mapped from exc
+    b = result.breakdown
+    return QuoteResponse(
+        currency=code,
+        lines=[
+            QuoteLineResponse(
+                variant_id=vid,
+                sku=sku,
+                title=title,
+                quantity=qty,
+                unit_minor=unit,
+                line_total_minor=unit * qty,
+            )
+            for vid, sku, title, qty, unit, _cost in result.lines
+        ],
+        subtotal_minor=b.subtotal_minor,
+        shipping_minor=b.shipping_minor,
+        shipping_label=b.shipping_rule,
+        tax_minor=b.tax_minor,
+        total_minor=b.total_minor,
+        production_days=result.production_days,
+        hold_minutes=order_hold_minutes(),
+        fx=({"per_usd": b.fx["per_usd"]} if b.fx else None),
+        unavailable=[UnavailableLine(variant_id=v, reason=r) for v, r in result.unavailable],
+    )
 
 
 @router.post("/checkout", response_model=OrderResponse, status_code=201)
@@ -93,16 +306,37 @@ async def checkout(
         raise AppError(status.HTTP_409_CONFLICT, "cart_unusable", str(exc)) from exc
     except AddressNotFoundError as exc:
         raise AppError(status.HTTP_404_NOT_FOUND, "address_not_found", str(exc)) from exc
+    except PhoneRequiredError as exc:
+        raise AppError(status.HTTP_409_CONFLICT, "phone_required", str(exc), field="phone") from exc
     except VariantUnavailableError as exc:
-        raise AppError(status.HTTP_409_CONFLICT, "variant_unavailable", str(exc)) from exc
+        raise _unavailable(exc) from exc
     except UnsupportedCurrencyError as exc:
+        raise _unsupported(exc) from exc
+    except PriceChangedError as exc:
         raise AppError(
-            status.HTTP_422_UNPROCESSABLE_CONTENT,
-            "unsupported_currency",
-            str(exc),
-            field="currency",
+            status.HTTP_409_CONFLICT,
+            "price_changed",
+            "The price changed since it was shown. Review the new total.",
+            meta={"total_minor": exc.total_minor, "currency": exc.currency},
         ) from exc
+    except (ShippingUnavailableError, DestinationNotServedError) as exc:
+        mapped = _shipping_errors(exc, "shipping_address.country")
+        assert mapped is not None
+        raise mapped from exc
     return customer_view(order)
+
+
+async def _summaries(db: AsyncSession, orders: list) -> dict[UUID, FulfillmentSummary]:
+    found = await fulfillment_repo.list_for_orders(db, [o.id for o in orders])
+    return {
+        oid: FulfillmentSummary(
+            status=f.status.value,
+            carrier=f.carrier,
+            tracking_number=f.tracking_number,
+            tracking_url=f.tracking_url,
+        )
+        for oid, f in found.items()
+    }
 
 
 @router.get("", response_model=PaginatedResponse[OrderResponse])
@@ -117,7 +351,10 @@ async def list_orders(
     _ = request
     params = PaginationParams(page=page, page_size=page_size)
     items, total = await service.list_orders(db, UUID(payload.sub), params.page, params.page_size)
-    return PaginatedResponse.build([customer_view(o) for o in items], total, params)
+    summaries = await _summaries(db, items)
+    return PaginatedResponse.build(
+        [customer_view(o, summaries.get(o.id)) for o in items], total, params
+    )
 
 
 @router.get("/{order_id}", response_model=OrderResponse)
@@ -130,9 +367,10 @@ async def get_order(
 ) -> OrderResponse:
     _ = request
     try:
-        return customer_view(await service.get_order(db, UUID(payload.sub), order_id))
+        order = await service.get_order(db, UUID(payload.sub), order_id)
     except OrderNotFoundError as exc:
         raise AppError(status.HTTP_404_NOT_FOUND, "order_not_found", str(exc)) from exc
+    return customer_view(order, (await _summaries(db, [order])).get(order.id))
 
 
 @router.post("/{order_id}/cancel", response_model=OrderResponse)
@@ -143,6 +381,7 @@ async def cancel_order(
     payload: TokenPayload = Depends(require_customer),
     db: AsyncSession = Depends(get_db),
 ) -> OrderResponse:
+    """Cancel until the order goes to print. A paid order is refunded in full automatically."""
     _ = request
     customer_id = UUID(payload.sub)
     try:
@@ -151,5 +390,12 @@ async def cancel_order(
         )
     except OrderNotFoundError as exc:
         raise AppError(status.HTTP_404_NOT_FOUND, "order_not_found", str(exc)) from exc
+    except OrderInProductionError as exc:
+        raise AppError(
+            status.HTTP_409_CONFLICT,
+            "order_in_production",
+            "This order has already gone to print and can no longer be cancelled.",
+            meta={"status": exc.status},
+        ) from exc
     except IllegalOrderTransitionError as exc:
         raise AppError(status.HTTP_409_CONFLICT, "illegal_transition", str(exc)) from exc
