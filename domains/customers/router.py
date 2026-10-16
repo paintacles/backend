@@ -16,23 +16,67 @@ from core.rate_limit import limit
 from core.security import TokenPayload
 from domains.customers import service
 from domains.customers.errors import (
+    AddressInvalidError,
     AddressNotFoundError,
     EmailTakenError,
     InvalidCredentialsError,
+    PhoneRequiredError,
 )
+from domains.customers.models import Customer
 from domains.customers.schemas import (
     AddressCreate,
     AddressResponse,
     AddressUpdate,
     AuthResponse,
-    CustomerResponse,
+    CustomerProfileResponse,
     CustomerUpdate,
     LoginRequest,
+    OnboardingRequest,
     PasswordChange,
     RegisterRequest,
 )
+from shared.validation import message_for
 
 router = APIRouter(prefix="/customers", tags=["customers"])
+
+
+async def _profile(db: AsyncSession, customer: Customer) -> CustomerProfileResponse:
+    """The account plus where its setup stands (phone and first address)."""
+    base = CustomerProfileResponse.model_validate(
+        {
+            **{
+                k: getattr(customer, k)
+                for k in (
+                    "id",
+                    "email",
+                    "first_name",
+                    "last_name",
+                    "phone",
+                    "preferred_currency",
+                    "created_at",
+                    "updated_at",
+                )
+            },
+            "onboarding": await service.onboarding_status(db, customer),
+        }
+    )
+    return base
+
+
+def _address_error(exc: AddressInvalidError) -> AppError:
+    prefix = {"postal_code": "postal_code", "province": "province"}[exc.field]
+    return AppError(
+        status.HTTP_422_UNPROCESSABLE_CONTENT, exc.code, message_for(exc.code), field=prefix
+    )
+
+
+def _phone_required() -> AppError:
+    return AppError(
+        status.HTTP_409_CONFLICT,
+        "phone_required",
+        "Add a phone number to your account first",
+        field="phone",
+    )
 
 
 @router.post("/register", response_model=AuthResponse, status_code=201)
@@ -49,7 +93,7 @@ async def register(
         raise AppError(
             status.HTTP_409_CONFLICT, "email_taken", "Email already registered"
         ) from None
-    return AuthResponse(customer=customer, token=token)
+    return AuthResponse(customer=await _profile(db, customer), token=token)
 
 
 @router.post("/login", response_model=AuthResponse)
@@ -66,36 +110,36 @@ async def login(
         raise AppError(
             status.HTTP_401_UNAUTHORIZED, "invalid_credentials", "Invalid email or password"
         ) from None
-    return AuthResponse(customer=customer, token=token)
+    return AuthResponse(customer=await _profile(db, customer), token=token)
 
 
-@router.get("/me", response_model=CustomerResponse)
+@router.get("/me", response_model=CustomerProfileResponse)
 @limit("default")
 async def get_me(
     request: Request,
     payload: TokenPayload = Depends(require_customer),
     db: AsyncSession = Depends(get_db),
-) -> CustomerResponse:
+) -> CustomerProfileResponse:
     _ = request
     try:
-        return await service.get_profile(db, UUID(payload.sub))
+        return await _profile(db, await service.get_profile(db, UUID(payload.sub)))
     except InvalidCredentialsError:
         raise AppError(
             status.HTTP_401_UNAUTHORIZED, "account_gone", "Account no longer exists"
         ) from None
 
 
-@router.patch("/me", response_model=CustomerResponse)
+@router.patch("/me", response_model=CustomerProfileResponse)
 @limit("default")
 async def update_me(
     request: Request,
     body: CustomerUpdate,
     payload: TokenPayload = Depends(require_customer),
     db: AsyncSession = Depends(get_db),
-) -> CustomerResponse:
+) -> CustomerProfileResponse:
     _ = request
     try:
-        return await service.update_profile(db, UUID(payload.sub), body)
+        return await _profile(db, await service.update_profile(db, UUID(payload.sub), body))
     except EmailTakenError:
         raise AppError(
             status.HTTP_409_CONFLICT, "email_taken", "Email already registered"
@@ -123,6 +167,25 @@ async def change_password(
         ) from None
 
 
+@router.post("/me/onboarding", response_model=CustomerProfileResponse)
+@limit("default")
+async def complete_onboarding(
+    request: Request,
+    body: OnboardingRequest,
+    payload: TokenPayload = Depends(require_customer),
+    db: AsyncSession = Depends(get_db),
+) -> CustomerProfileResponse:
+    """Phone and first address in one call; safe to repeat."""
+    _ = request
+    try:
+        customer = await service.complete_onboarding(db, UUID(payload.sub), body)
+    except InvalidCredentialsError:
+        raise AppError(
+            status.HTTP_401_UNAUTHORIZED, "account_gone", "Account no longer exists"
+        ) from None
+    return await _profile(db, customer)
+
+
 @router.post("/me/addresses", response_model=AddressResponse, status_code=201)
 @limit("default")
 async def create_address(
@@ -132,7 +195,10 @@ async def create_address(
     db: AsyncSession = Depends(get_db),
 ) -> AddressResponse:
     _ = request
-    return await service.create_address(db, UUID(payload.sub), body)
+    try:
+        return await service.create_address(db, UUID(payload.sub), body)
+    except PhoneRequiredError:
+        raise _phone_required() from None
 
 
 @router.get("/me/addresses", response_model=PaginatedResponse[AddressResponse])
@@ -166,6 +232,8 @@ async def update_address(
         return await service.update_address(db, UUID(payload.sub), address_id, body)
     except AddressNotFoundError as exc:
         raise AppError(status.HTTP_404_NOT_FOUND, "address_not_found", str(exc)) from exc
+    except AddressInvalidError as exc:
+        raise _address_error(exc) from exc
 
 
 @router.delete("/me/addresses/{address_id}", status_code=204)

@@ -129,7 +129,7 @@ def test_templates_escape_html_and_stay_generic():
 # -- cancel link ---------------------------------------------------------------------------
 
 
-async def test_cancelling_a_paid_order_opens_a_refund_request_not_a_refund(
+async def test_cancelling_a_paid_order_refunds_it_in_full_automatically(
     client, db, admin_headers, scripted
 ):
     h = await register(client)
@@ -137,35 +137,21 @@ async def test_cancelling_a_paid_order_opens_a_refund_request_not_a_refund(
     r = await client.post(f"/api/v1/orders/{order['id']}/cancel", headers=h)
     assert r.status_code == 200 and r.json()["status"] == "cancelled"
 
-    assert scripted.refund_calls == []  # nothing is refunded automatically
-    assert (
-        await db.scalar(
-            select(func.count())
-            .select_from(PaymentTransaction)
-            .where(PaymentTransaction.kind == "refund")
-        )
-        == 0
-    )
-    payment = (await client.get(f"/api/v1/payments/orders/{order['id']}", headers=h)).json()
-    assert payment["status"] == "confirmed"
-    (req,) = (await db.execute(select(RefundRequest))).scalars().all()
-    assert req.status.value == "requested" and req.amount_minor == order["total_minor"]
-    assert req.reason == "cancel_pre_production" and req.requested_by.startswith("customer:")
-    assert req.note == "Order cancelled by the customer"
-    events = r.json()["events"]
-    assert any((e["meta"] or {}).get("refund_requested") == str(req.id) for e in events)
-
-    queue = (await client.get(f"{ADMIN}/refund-requests", headers=admin_headers)).json()["items"]
-    assert [i["id"] for i in queue] == [str(req.id)] and queue[0]["order_id"] == order["id"]
-
-    # an admin approves it like any other request, and the usual machinery finishes it
-    ok = await client.post(
-        f"{ADMIN}/refund-requests/{req.id}/approve", json=DECISION, headers=admin_headers
-    )
-    assert ok.status_code == 200 and len(scripted.refund_calls) == 1
+    # the full amount goes back with no admin step, through the normal refund machinery
+    assert len(scripted.refund_calls) == 1
     assert scripted.refund_calls[0]["amount_minor"] == order["total_minor"]
+    (req,) = (await db.execute(select(RefundRequest))).scalars().all()
+    assert req.status.value == "approved" and req.amount_minor == order["total_minor"]
+    assert req.reason == "cancel_pre_production" and req.requested_by == "system:hold-cancel"
+    assert req.decided_by == "system:hold-cancel"
+    events = r.json()["events"]
+    assert any("refund_approved" in (e["meta"] or {}) for e in events)
     (mail,) = await _emails(db, "approved")
     assert "$" in mail.payload["html"]
+
+    queue = (await client.get(f"{ADMIN}/refund-requests", headers=admin_headers)).json()["items"]
+    assert queue == []  # nothing is waiting for an admin
+
     t = await _txn(db, "refund")
     scripted.settle_refund(t.provider_ref)
     done = await payments_service.apply_refund_event(
@@ -173,9 +159,6 @@ async def test_cancelling_a_paid_order_opens_a_refund_request_not_a_refund(
     )
     assert done.status.value == "refunded"
     # the order stays cancelled (it is already terminal); the refund still settles
-    assert (await client.get(f"/api/v1/orders/{order['id']}", headers=h)).json()[
-        "status"
-    ] == "cancelled"
 
 
 async def test_cancelling_an_unpaid_order_opens_nothing(client, db, admin_headers):

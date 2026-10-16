@@ -80,6 +80,25 @@ async def enqueue(
     return row
 
 
+async def enqueue_once(
+    db: AsyncSession, task_name: str, payload: dict, dedupe_key: str
+) -> TaskOutbox | None:
+    """Enqueue unless an unfinished row with this dedupe key already exists (the outbox has
+    no unique constraint, so repeated triggers would otherwise queue duplicates)."""
+    pending = await db.scalar(
+        select(TaskOutbox.id)
+        .where(
+            TaskOutbox.task_name == task_name,
+            TaskOutbox.dedupe_key == dedupe_key,
+            TaskOutbox.status.in_((OutboxStatus.PENDING, OutboxStatus.CLAIMED)),
+        )
+        .limit(1)
+    )
+    if pending is not None:
+        return None
+    return await enqueue(db, task_name, payload, dedupe_key=dedupe_key)
+
+
 async def claim_due(db: AsyncSession, worker_id: str, limit: int = 10) -> list[TaskOutbox]:
     now = datetime.now(UTC)
     result = await db.execute(

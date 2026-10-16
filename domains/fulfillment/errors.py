@@ -48,3 +48,34 @@ class CancelNotAllowedError(Exception):
         super().__init__(f"cancel not allowed from {status}: {fulfillment_id}")
         self.fulfillment_id = fulfillment_id
         self.status = status
+
+
+class ShippingUnavailableError(Exception):
+    """Shipping cannot be priced right now: the provider could not be asked and no fresh
+    saved rates exist (or the provider cannot quote at all). Retryable; never guess a fee."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(f"shipping unavailable: {reason}")
+        self.reason = reason
+
+
+class DestinationNotServedError(Exception):
+    def __init__(self, country: str, reason: str = "not served") -> None:
+        super().__init__(f"cannot ship to {country}: {reason}")
+        self.country = country
+
+
+class HoldNotElapsedError(Exception):
+    """An automatic actor tried to route an order still inside its production hold."""
+
+    def __init__(self, release_at: object) -> None:
+        super().__init__(f"order is held until {release_at}")
+        self.release_at = release_at
+
+
+class HoldActiveError(Exception):
+    """An admin tried to route a held order without confirming the early release."""
+
+    def __init__(self, release_at: object) -> None:
+        super().__init__(f"order is held until {release_at}; confirm_early_release releases it now")
+        self.release_at = release_at

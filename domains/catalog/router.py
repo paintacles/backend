@@ -5,18 +5,20 @@ see every product in full; everyone else sees only active products, in the
 storefront view (no provider ids, cost, safety raw, or sync internals).
 """
 
+from typing import NamedTuple
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Request, Response, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.config import SUPPORTED_CURRENCIES
 from core.db import get_db
 from core.dependencies import require_admin, require_customer
 from core.errors import AppError
 from core.pagination import PaginatedResponse, PaginationParams, pagination
 from core.rate_limit import limit
 from core.security import Role, TokenPayload, verify_token
-from domains.catalog import artwork_service, service
+from domains.catalog import artwork_service, repository, service
 from domains.catalog.artwork_schemas import (
     ArtworkResponse,
     OrderArtworkResponse,
@@ -65,6 +67,7 @@ from domains.catalog.schemas import (
     VariantUpdate,
 )
 from domains.orders.errors import OrderNotFoundError
+from shared.fx import FxRate
 from shared.storage import r2
 
 router = APIRouter(prefix="/catalog", tags=["catalog"])
@@ -88,14 +91,35 @@ def _optional_admin(request: Request) -> TokenPayload | None:
     return payload if payload.role == Role.ADMIN else None
 
 
-def _view(product, is_admin: bool):
+class _Fx(NamedTuple):
+    currency: str
+    rate: FxRate | None
+
+
+async def storefront_currency(currency: str = "USD", db: AsyncSession = Depends(get_db)) -> _Fx:
+    """`?currency=` for storefront reads: validated, with its rate loaded (None for USD).
+    A supported currency without a rate is not an error: the page renders with every
+    variant unavailable (`currency_unavailable`), so the UI can say so."""
+    code = currency.strip().upper()
+    if code not in SUPPORTED_CURRENCIES:
+        raise AppError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "unsupported_currency",
+            f"unsupported currency: {currency[:8]}",
+            field="currency",
+        )
+    return _Fx(code, None if code == "USD" else await repository.get_rate(db, code))
+
+
+def _view(product, is_admin: bool, fx: _Fx | None = None):
     """Admins see the full product; everyone else gets the storefront view
     (no provider ids, cost, safety raw, or sync internals)."""
     if is_admin:
         return product
     from domains.catalog import printify_sync
 
-    return printify_sync.present_public(product)
+    fx = fx or _Fx("USD", None)
+    return printify_sync.present_public(product, fx.rate, fx.currency)
 
 
 def _require_visible(product, is_admin: bool, ref: object) -> None:
@@ -129,6 +153,7 @@ async def list_products(
     request: Request,
     params: PaginationParams = Depends(pagination),
     db: AsyncSession = Depends(get_db),
+    fx: _Fx = Depends(storefront_currency),
 ):
     # Resolved once: _optional_admin verifies a JWT, and the public view must
     # also exclude non-active products from the items AND the total.
@@ -136,7 +161,7 @@ async def list_products(
     items, total = await service.list_products(
         db, params.page, params.page_size, None if is_admin else ProductStatus.ACTIVE
     )
-    return PaginatedResponse.build([_view(p, is_admin) for p in items], total, params)
+    return PaginatedResponse.build([_view(p, is_admin, fx) for p in items], total, params)
 
 
 # NOTE: slug route precedes the UUID route — Starlette skips non-matching
@@ -147,6 +172,7 @@ async def get_product_by_slug(
     request: Request,
     slug: str,
     db: AsyncSession = Depends(get_db),
+    fx: _Fx = Depends(storefront_currency),
 ):
     is_admin = _optional_admin(request) is not None
     try:
@@ -154,7 +180,7 @@ async def get_product_by_slug(
     except ProductNotFoundError as exc:
         raise _error(status.HTTP_404_NOT_FOUND, "product_not_found", str(exc)) from exc
     _require_visible(product, is_admin, slug)
-    return _view(product, is_admin)
+    return _view(product, is_admin, fx)
 
 
 @router.get("/products/slug/{slug}/storefront", response_model=dict)
@@ -163,6 +189,7 @@ async def get_product_storefront(
     request: Request,
     slug: str,
     db: AsyncSession = Depends(get_db),
+    fx: _Fx = Depends(storefront_currency),
 ) -> dict:
     """Customer-safe view: options/size_guide/variants/images only.
 
@@ -178,7 +205,7 @@ async def get_product_storefront(
         raise _error(status.HTTP_404_NOT_FOUND, "product_not_found", str(exc)) from exc
     if product.status != ProductStatus.ACTIVE:
         raise _error(status.HTTP_404_NOT_FOUND, "product_not_found", slug)
-    return printify_sync.present_public(product)
+    return printify_sync.present_public(product, fx.rate, fx.currency)
 
 
 @router.get("/products/{product_id}", response_model=ProductResponse | dict)
@@ -187,6 +214,7 @@ async def get_product(
     request: Request,
     product_id: UUID,
     db: AsyncSession = Depends(get_db),
+    fx: _Fx = Depends(storefront_currency),
 ):
     is_admin = _optional_admin(request) is not None
     try:
@@ -194,7 +222,7 @@ async def get_product(
     except ProductNotFoundError as exc:
         raise _error(status.HTTP_404_NOT_FOUND, "product_not_found", str(exc)) from exc
     _require_visible(product, is_admin, product_id)
-    return _view(product, is_admin)
+    return _view(product, is_admin, fx)
 
 
 @router.patch("/products/{product_id}", response_model=ProductResponse)
@@ -527,6 +555,7 @@ async def list_collection_products(
     collection_id: UUID,
     params: PaginationParams = Depends(pagination),
     db: AsyncSession = Depends(get_db),
+    fx: _Fx = Depends(storefront_currency),
 ):
     """The collection's products. Like every product read: admins see all of them
     in full, everyone else only active products in the storefront view."""
@@ -538,7 +567,7 @@ async def list_collection_products(
     items, total = await service.collection_products(
         db, collection, params.page, params.page_size, None if is_admin else ProductStatus.ACTIVE
     )
-    return PaginatedResponse.build([_view(p, is_admin) for p in items], total, params)
+    return PaginatedResponse.build([_view(p, is_admin, fx) for p in items], total, params)
 
 
 @router.post(

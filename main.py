@@ -15,7 +15,7 @@ from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 from sqlalchemy import text
 
-from core.config import ENV, assert_payment_provider_safe
+from core.config import ENV, assert_payment_provider_safe, assert_pii_key_safe
 from core.db import engine
 from core.errors import AppError, app_error_handler, validation_error_handler
 from core.headers import SecureHeadersMiddleware
@@ -30,6 +30,7 @@ from domains.catalog.router import router as catalog_router
 from domains.customers.router import router as customers_router
 from domains.fulfillment.router import router as fulfillment_router
 from domains.inventory.router import router as inventory_router
+from domains.meta.router import router as meta_router
 from domains.ops.router import router as ops_router
 from domains.orders.router import router as orders_router
 from domains.payments.admin_router import router as payments_admin_router
@@ -41,6 +42,7 @@ log = get_logger("paintacles.main")
 
 # Fail closed at boot: no TestProvider in production, Flutterwave fully configured.
 assert_payment_provider_safe()
+assert_pii_key_safe()
 
 if dsn := os.getenv("SENTRY_DSN", ""):
     sentry_sdk.init(
@@ -108,6 +110,7 @@ async def ready(response: Response) -> dict[str, str]:
 app.include_router(catalog_router, prefix="/api/v1")
 app.include_router(admin_router, prefix="/api/v1")
 app.include_router(customers_router, prefix="/api/v1")
+app.include_router(meta_router, prefix="/api/v1")
 app.include_router(orders_router, prefix="/api/v1")
 # Admin first: the literal /payments/admin/... must win over /payments/{payment_id}/...
 app.include_router(payments_admin_router, prefix="/api/v1")

@@ -9,7 +9,6 @@ TEMPLATES = (
     "order_shipped",
     "order_delivered",
     "order_cancelled",
-    "order_refunded",
     "order_receipt",
     "credit_note_issued",
     "refund_approved",
@@ -202,6 +201,71 @@ def _render_refund_decision(template: str, ctx: dict) -> tuple[str, str, str]:
     return subject, page, text
 
 
+def _simple_page(
+    subject: str, heading: str, paragraphs: list[str], button: tuple[str, str] | None = None
+):
+    """One heading, a few paragraphs and an optional button, in the shared skeleton."""
+    body = f'<p style="margin:0; font-family:{_FONT}; font-size:20px; font-weight:bold; color:#111827;" class="dark-text">{heading}</p>'
+    for paragraph in paragraphs:
+        body += (
+            f'<p style="margin:12px 0 0 0; font-family:{_FONT}; font-size:14px; color:#111827;" '
+            f'class="dark-text">{paragraph}</p>'
+        )
+    if button:
+        label, href = button
+        body += (
+            f'<p style="margin:20px 0 0 0;"><a href="{href}" style="background:#111827; color:#ffffff; '
+            f"font-family:{_FONT}; font-size:14px; padding:12px 20px; text-decoration:none; "
+            f'display:inline-block;">{label}</a></p>'
+        )
+    rows = _row("&nbsp;", "12px 20px 0 20px") + _row(body, "16px 20px 24px 20px")
+    return _PAGE.format(title=subject, preheader=heading, rows=rows, font=_FONT)
+
+
+def _render_order_confirmation(ctx: dict) -> tuple[str, str, str]:
+    """Sent when payment is confirmed (not at checkout): says what happens next and when the
+    window to cancel for a full refund closes."""
+    e = {k: html.escape(str(v)) for k, v in ctx.items()}
+    subject = f"Payment received for order {e['order_number']}"
+    held = int(ctx.get("hold_minutes", 0) or 0) > 0
+    paragraphs = [
+        (
+            f"Thanks {e.get('name', 'there')}, we received your payment of {e['total']} "
+            f"for order {e['order_number']}."
+        ),
+    ]
+    if held:
+        paragraphs.append(
+            f"Your order is on hold for {e['hold_minutes']} minutes, until {e['release_at']}. "
+            "Until then you can cancel it from your account and we will refund you in full "
+            "automatically. After that it goes to print and can no longer be cancelled."
+        )
+    else:
+        paragraphs.append("Your order is going to print now.")
+    paragraphs.append("We will email you again when it ships, with tracking.")
+    page = _simple_page(subject, "Payment received", paragraphs)
+    text = "\n\n".join(p.replace("&nbsp;", " ") for p in [html.unescape(x) for x in paragraphs])
+    return subject, page, text + "\n"
+
+
+def _safe_url(url: object) -> str | None:
+    text = str(url or "")
+    return text if text.startswith(("https://", "http://")) else None
+
+
+def _render_order_shipped(ctx: dict) -> tuple[str, str, str]:
+    e = {k: html.escape(str(v)) for k, v in ctx.items()}
+    subject = f"Order {e['order_number']} has shipped"
+    carrier = f" with {e['carrier']}" if ctx.get("carrier") else ""
+    number = f" Tracking number: {e['tracking']}." if ctx.get("tracking") else ""
+    paragraphs = [f"Good news, order {e['order_number']} is on its way{carrier}.{number}"]
+    url = _safe_url(ctx.get("tracking_url"))
+    button = ("Track your parcel", html.escape(url, quote=True)) if url else None
+    page = _simple_page(subject, "Your order has shipped", paragraphs, button)
+    text = html.unescape(paragraphs[0]) + (f"\nTrack it: {url}" if url else "") + "\n"
+    return subject, page, text
+
+
 def _render_charge_returned(ctx: dict) -> tuple[str, str, str]:
     """Customer email: an unexpected charge on their card is being returned.
 
@@ -274,6 +338,10 @@ def render(template: str, context: dict) -> tuple[str, str, str]:
         raise ValueError(f"unknown template: {template}")
     if template == "order_receipt":
         return _render_receipt(context)
+    if template == "order_confirmation":
+        return _render_order_confirmation(context)
+    if template == "order_shipped":
+        return _render_order_shipped(context)
     if template == "credit_note_issued":
         return _render_credit_note(context)
     if template == "charge_returned":
@@ -282,21 +350,18 @@ def render(template: str, context: dict) -> tuple[str, str, str]:
         return _render_refund_decision(template, context)
     esc = {k: html.escape(str(v)) for k, v in context.items()}
     order_no = esc.get("order_number", "?")
-    if template == "order_confirmation":
-        subject = f"Order {order_no} confirmed"
-        body = f"Thanks {esc.get('name', 'there')} — order {order_no} for {esc.get('total', '?')} is confirmed and will route to print shortly."
-    elif template == "order_shipped":
-        subject = f"Order {order_no} shipped"
-        body = f"Good news — order {order_no} shipped. Tracking: {esc.get('tracking', 'pending')} ({esc.get('carrier', '')})."
-    elif template == "order_delivered":
-        subject = f"Order {order_no} delivered"
+    if template == "order_delivered":
+        subject = f"Order {order_no} was delivered"
         body = f"Order {order_no} was delivered. Something wrong? Reply within 30 days for defects."
-    elif template == "order_cancelled":
+    else:  # order_cancelled
         subject = f"Order {order_no} cancelled"
-        body = f"Order {order_no} was cancelled ({esc.get('reason', 'at your request')}). Refunds land within 5-10 days."
-    else:
-        subject = f"Order {order_no} refunded"
-        body = f"Order {order_no} was refunded ({esc.get('reason', 'see receipt')}). Refunds land within 5-10 days."
-    text = body
-    page = f"<html><body><p>{body}</p><p>— Paintacles</p></body></html>"
-    return subject, page, text
+        if context.get("refunded"):
+            body = (
+                f"Order {order_no} was cancelled. It had not gone to print, so your full payment "
+                "is being refunded automatically. Card refunds can take 3 to 15 days to appear, "
+                "depending on your bank."
+            )
+        else:
+            body = f"Order {order_no} was cancelled. You were not charged."
+    page = _simple_page(subject, subject, [body])
+    return subject, page, html.unescape(body) + "\n"

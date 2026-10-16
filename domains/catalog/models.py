@@ -9,8 +9,19 @@ money in minor-unit integers, JSONB for variant attributes.
 import enum
 import uuid
 from datetime import datetime
+from decimal import Decimal
 
-from sqlalchemy import DateTime, Enum, ForeignKey, Integer, String, Text, UniqueConstraint, func
+from sqlalchemy import (
+    DateTime,
+    Enum,
+    ForeignKey,
+    Integer,
+    Numeric,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -143,3 +154,36 @@ class CollectionMember(IdMixin, Base):
     position: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
     collection: Mapped[Collection] = relationship(back_populates="members")
+
+
+class CurrencyRate(IdMixin, TimestampMixin, Base):
+    """Admin-set rate that derives a currency's prices from the USD price.
+
+    `per_usd` is units of the currency per 1 USD. Derived prices round UP to a multiple of
+    `round_step_minor`. Used by shared/fx.py only; a missing or stale row makes the
+    currency unavailable rather than selling at a guessed price.
+    """
+
+    __tablename__ = "currency_rates"
+
+    currency: Mapped[str] = mapped_column(String(3), unique=True, nullable=False, index=True)
+    per_usd: Mapped[Decimal] = mapped_column(Numeric(18, 8), nullable=False)
+    round_step_minor: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    updated_by: Mapped[str] = mapped_column(String(255), nullable=False)
+
+
+class CurrencyRateChange(IdMixin, Base):
+    """Append-only trail of rate edits: who, why, from what to what."""
+
+    __tablename__ = "currency_rate_changes"
+
+    currency: Mapped[str] = mapped_column(String(3), nullable=False, index=True)
+    old_per_usd: Mapped[Decimal | None] = mapped_column(Numeric(18, 8), nullable=True)
+    new_per_usd: Mapped[Decimal] = mapped_column(Numeric(18, 8), nullable=False)
+    old_step: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    new_step: Mapped[int] = mapped_column(Integer, nullable=False)
+    actor: Mapped[str] = mapped_column(String(255), nullable=False)
+    reason: Mapped[str] = mapped_column(String(1000), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )

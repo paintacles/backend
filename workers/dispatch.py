@@ -5,26 +5,19 @@ the order — a rolled-back order never notifies). Worker mode relays outbox
 rows to Redis tasks on a schedule; route mode executes them inline on pull.
 """
 
+from datetime import UTC, datetime
+
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domains.ops import service as ops_service
+from shared.money import format_money
 from shared.notify_templates import render
 
 
-async def enqueue_order_confirmation(
-    db: AsyncSession,
-    *,
-    order_id: object,
-    order_number: str,
-    total_minor: int,
-    to_email: str,
-    to_name: str,
+async def _send(
+    db: AsyncSession, dedupe: str, template: str, to_email: str, to_name: str, context: dict
 ) -> None:
-    subject, html, text = render(
-        "order_confirmation",
-        {"order_number": order_number, "name": to_name, "total": str(total_minor)},
-    )
-    dedupe = f"order:{order_id}:confirmation"
+    subject, html, text = render(template, context)
     await ops_service.enqueue(
         db,
         "notify.send_email",
@@ -37,6 +30,94 @@ async def enqueue_order_confirmation(
             "text": text,
         },
         dedupe_key=dedupe,
+    )
+
+
+async def enqueue_order_confirmation(
+    db: AsyncSession,
+    *,
+    order_id: object,
+    order_number: str,
+    total_minor: int,
+    currency: str,
+    release_at: datetime,
+    hold_minutes: int,
+    to_email: str,
+    to_name: str,
+) -> None:
+    """ "Payment received": what happens next and until when the order can be cancelled.
+    Written with the payment confirmation, so a rolled-back payment sends nothing."""
+    await _send(
+        db,
+        f"order:{order_id}:confirmation",
+        "order_confirmation",
+        to_email,
+        to_name,
+        {
+            "order_number": order_number,
+            "name": to_name,
+            "total": format_money(total_minor, currency),
+            "hold_minutes": hold_minutes,
+            "release_at": release_at.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC"),
+        },
+    )
+
+
+async def enqueue_order_shipped(
+    db: AsyncSession,
+    *,
+    order_id: object,
+    order_number: str,
+    to_email: str,
+    to_name: str,
+    carrier: str | None,
+    tracking_number: str | None,
+    tracking_url: str | None,
+) -> None:
+    await _send(
+        db,
+        f"order:{order_id}:shipped",
+        "order_shipped",
+        to_email,
+        to_name,
+        {
+            "order_number": order_number,
+            "carrier": carrier or "",
+            "tracking": tracking_number or "",
+            "tracking_url": tracking_url or "",
+        },
+    )
+
+
+async def enqueue_order_delivered(
+    db: AsyncSession, *, order_id: object, order_number: str, to_email: str, to_name: str
+) -> None:
+    await _send(
+        db,
+        f"order:{order_id}:delivered",
+        "order_delivered",
+        to_email,
+        to_name,
+        {"order_number": order_number},
+    )
+
+
+async def enqueue_order_cancelled(
+    db: AsyncSession,
+    *,
+    order_id: object,
+    order_number: str,
+    to_email: str,
+    to_name: str,
+    refunded: bool,
+) -> None:
+    await _send(
+        db,
+        f"order:{order_id}:cancelled",
+        "order_cancelled",
+        to_email,
+        to_name,
+        {"order_number": order_number, "refunded": refunded},
     )
 
 

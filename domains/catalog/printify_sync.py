@@ -29,6 +29,7 @@ from domains.catalog import repository as catalog_repo
 from domains.catalog import rules
 from domains.catalog.errors import ProviderPayloadError, SkuConflictError
 from domains.catalog.models import Product, ProductImage, Variant
+from shared.fx import FxRate
 
 METAFIELDS_VERSION = 1
 MAX_SYNC_IMAGES = 30
@@ -297,27 +298,37 @@ def _variant_options(variant: Variant) -> dict:
     return opts if isinstance(opts, dict) else {}
 
 
-def present_public(product: Product) -> dict:
+def present_public(product: Product, rate: FxRate | None = None, currency: str = "USD") -> dict:
     """Storefront view: no provider ids, cost, sync internals, or safety raw.
 
     Requires `variants`/`images` preloaded (all repository getters do this);
-    never call with a bare `select()` row in async context.
+    never call with a bare `select()` row in async context. Prices are the USD price
+    converted with `rate` (None = USD) by the one conversion function every surface uses;
+    a currency without a fresh rate still renders, with every variant unavailable.
     """
     meta = product.metafields or {}
     options = meta.get("options", []) if isinstance(meta.get("options"), list) else []
     size_guide = meta.get("size_guide")
     listed = [v for v in product.variants if rules.is_listed(v)]
+
+    def reason_for(v: Variant) -> str | None:
+        return rules.unavailable_reason(v, None, rate, currency=currency)
+
     variants = [
         {
             "id": str(v.id),
             "sku": v.sku,
             "title": v.title,
-            "price_minor": v.price_minor,
+            "price_minor": rules.price_for(v, rate) if rate or currency == "USD" else None,
+            "compare_at_minor": rules.compare_at_for(v, rate)
+            if rate or currency == "USD"
+            else None,
             "options": (v.attributes or {}).get("options", {}),
             "position": v.position,
             # Same rule checkout enforces, so the storefront never offers a
             # variant that checkout will refuse.
-            "available": rules.is_sellable(v),
+            "available": reason_for(v) is None,
+            "unavailable_reason": reason_for(v),
         }
         for v in listed
     ]
@@ -342,6 +353,11 @@ def present_public(product: Product) -> dict:
         "status": product.status.value,
         "options": options,
         "size_guide": size_guide,
+        "currency": currency,
+        "available": any(v["available"] for v in variants),
+        "price_from_minor": min(
+            (v["price_minor"] for v in variants if v["available"]), default=None
+        ),
         "variants": sorted(variants, key=lambda v: v["position"]),
         "images": [{"url": i.url, "alt": i.alt, "position": i.position} for i in product.images],
     }
@@ -511,7 +527,24 @@ async def _ensure_maps(db: AsyncSession, product: Product, norm: dict) -> int:
             created += 1
         else:
             await fulfillment_repo.set_refs(db, existing, refs)
+    await _queue_shipping_sync(db, norm)
     return created
+
+
+async def _queue_shipping_sync(db: AsyncSession, norm: dict) -> None:
+    """A product whose (blueprint, print provider) has no saved shipping rates gets a sync
+    queued in this transaction, so its fallback exists before the next daily run."""
+    from domains.fulfillment import repository as fulfillment_repo
+    from domains.ops import service as ops_service
+
+    blueprint, provider = norm.get("blueprint_id"), norm.get("print_provider_id")
+    if not isinstance(blueprint, int) or not isinstance(provider, int):
+        return
+    if (blueprint, provider) in await fulfillment_repo.last_synced(db, "printify"):
+        return
+    await ops_service.enqueue_once(
+        db, "sync.printify_shipping", {}, dedupe_key=f"shipping:{blueprint}:{provider}"
+    )
 
 
 def _variant_by_provider_id(product: Product) -> dict[str, Variant]:

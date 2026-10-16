@@ -10,7 +10,7 @@ from decimal import ROUND_HALF_EVEN, Decimal
 CURRENCY_SCALE = 100
 
 # Minor-unit exponent per supported currency (USD: 100 cents per dollar).
-CURRENCY_EXPONENT: dict[str, int] = {"USD": 2}
+CURRENCY_EXPONENT: dict[str, int] = {"USD": 2, "EUR": 2, "GBP": 2, "NGN": 2}
 
 
 def to_minor(amount: float, scale: int = CURRENCY_SCALE) -> int:
@@ -53,7 +53,7 @@ def to_minor_from_decimal(amount: Decimal | int | str, currency: str) -> int:
     return int(scaled)
 
 
-_SYMBOL = {"USD": "$"}
+_SYMBOL = {"USD": "$", "EUR": "\u20ac", "GBP": "\u00a3", "NGN": "\u20a6"}
 
 
 def format_money(minor: int, currency: str) -> str:

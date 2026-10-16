@@ -15,6 +15,8 @@ _TASKS = {
     "sync.reconcile_fulfillments": "sync.reconcile_fulfillments",
     "sync.printify_availability": "sync.printify_availability",
     "sync.printify_refresh": "sync.printify_refresh",
+    "sync.printify_shipping": "sync.printify_shipping",
+    "fulfillment.release_order": "fulfillment.release_order",
 }
 
 

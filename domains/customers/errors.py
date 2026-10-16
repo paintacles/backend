@@ -18,3 +18,18 @@ class AddressNotFoundError(Exception):
     def __init__(self, address_id: UUID) -> None:
         super().__init__(f"address not found: {address_id}")
         self.address_id = address_id
+
+
+class PhoneRequiredError(Exception):
+    def __init__(self) -> None:
+        super().__init__("a phone number is required before you can continue")
+
+
+class AddressInvalidError(Exception):
+    """The address, once merged with an edit, breaks a country rule. `code` is one of the
+    stable codes in shared/validation.py and `field` the input that failed."""
+
+    def __init__(self, field: str, code: str) -> None:
+        super().__init__(code)
+        self.field = field
+        self.code = code

@@ -1,7 +1,7 @@
 """Payment data access. Ledger writes are append-only, always flushed."""
 
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import NamedTuple
 from uuid import UUID
 
@@ -346,3 +346,42 @@ async def list_review_rows(
         .execution_options(populate_existing=True)
     )
     return [_review_row(r) for r in rows.all()], total
+
+
+async def cancel_open_requests(db: AsyncSession, payment_id: UUID, actor: str) -> int:
+    """Close every request still awaiting a decision (an automatic refund supersedes them)."""
+    rows = (
+        (
+            await db.execute(
+                select(RefundRequest).where(
+                    RefundRequest.payment_id == payment_id,
+                    RefundRequest.status == RefundRequestStatus.REQUESTED,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for request in rows:
+        request.status = RefundRequestStatus.CANCELLED
+        request.decided_by = actor
+        request.decision_reason = "Superseded by the automatic refund on cancellation"
+        request.decided_at = datetime.now(UTC)
+    await db.flush()
+    return len(rows)
+
+
+async def has_open_case(db: AsyncSession, payment_id: UUID) -> bool:
+    """A refund request awaiting a decision, or a payment review nobody has closed."""
+    _, open_requests = await open_request_totals(db, payment_id)
+    if open_requests:
+        return True
+    review = await db.scalar(
+        select(PaymentReview.id)
+        .where(
+            PaymentReview.payment_id == payment_id,
+            PaymentReview.status.in_((PaymentReviewStatus.OPEN, PaymentReviewStatus.REFUNDING)),
+        )
+        .limit(1)
+    )
+    return review is not None

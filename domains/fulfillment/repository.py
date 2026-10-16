@@ -1,11 +1,13 @@
 """Fulfillment data access."""
 
+from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domains.fulfillment.models import Fulfillment, ProviderVariantMap
+from domains.fulfillment.models import Fulfillment, ProviderShippingProfile, ProviderVariantMap
+from shared.providers import ShippingProfiles
 
 
 async def save(db: AsyncSession, *instances: object) -> None:
@@ -89,3 +91,97 @@ async def set_refs(db: AsyncSession, row: ProviderVariantMap, provider_refs: dic
     row.provider_refs = provider_refs
     await save(db, row)
     return True
+
+
+async def replace_shipping_profiles(
+    db: AsyncSession,
+    provider: str,
+    blueprint_id: int,
+    print_provider_id: int,
+    fetched: ShippingProfiles,
+    synced_at: datetime,
+) -> int:
+    """Swap one (provider, blueprint, print provider)'s rates in the caller's transaction:
+    a failed fetch never reaches here, so old rows survive it."""
+    await db.execute(
+        delete(ProviderShippingProfile).where(
+            ProviderShippingProfile.provider == provider,
+            ProviderShippingProfile.blueprint_id == blueprint_id,
+            ProviderShippingProfile.print_provider_id == print_provider_id,
+        )
+    )
+    for profile in fetched.profiles:
+        db.add(
+            ProviderShippingProfile(
+                provider=provider,
+                blueprint_id=blueprint_id,
+                print_provider_id=print_provider_id,
+                variant_ids=profile.variant_ids,
+                countries=profile.countries,
+                first_item_minor=profile.first_item_minor,
+                additional_item_minor=profile.additional_item_minor,
+                currency=profile.currency,
+                handling_days=fetched.handling_days,
+                synced_at=synced_at,
+            )
+        )
+    await db.flush()
+    return len(fetched.profiles)
+
+
+async def profiles_for(
+    db: AsyncSession, provider: str, pairs: list[tuple[int, int]]
+) -> dict[tuple[int, int], list[ProviderShippingProfile]]:
+    """Saved rates for several (blueprint, print provider) pairs in one query."""
+    out: dict[tuple[int, int], list[ProviderShippingProfile]] = {pair: [] for pair in pairs}
+    if not pairs:
+        return out
+    rows = await db.execute(
+        select(ProviderShippingProfile).where(
+            ProviderShippingProfile.provider == provider,
+            ProviderShippingProfile.blueprint_id.in_({b for b, _ in pairs}),
+            ProviderShippingProfile.print_provider_id.in_({p for _, p in pairs}),
+        )
+    )
+    for row in rows.scalars():
+        key = (row.blueprint_id, row.print_provider_id)
+        if key in out:
+            out[key].append(row)
+    return out
+
+
+async def last_synced(db: AsyncSession, provider: str) -> dict[tuple[int, int], datetime]:
+    rows = await db.execute(
+        select(
+            ProviderShippingProfile.blueprint_id,
+            ProviderShippingProfile.print_provider_id,
+            func.max(ProviderShippingProfile.synced_at),
+        )
+        .where(ProviderShippingProfile.provider == provider)
+        .group_by(ProviderShippingProfile.blueprint_id, ProviderShippingProfile.print_provider_id)
+    )
+    return {(b, p): at for b, p, at in rows.all()}
+
+
+async def printify_pairs(db: AsyncSession) -> set[tuple[int, int]]:
+    """Every (blueprint, print provider) our Printify mappings refer to."""
+    rows = await db.execute(
+        select(ProviderVariantMap.provider_refs).where(ProviderVariantMap.provider == "printify")
+    )
+    pairs: set[tuple[int, int]] = set()
+    for (refs,) in rows.all():
+        blueprint, provider = (
+            (refs or {}).get("blueprint_id"),
+            (refs or {}).get("print_provider_id"),
+        )
+        if isinstance(blueprint, int) and isinstance(provider, int):
+            pairs.add((blueprint, provider))
+    return pairs
+
+
+async def list_for_orders(db: AsyncSession, order_ids: list[UUID]) -> dict[UUID, Fulfillment]:
+    """Fulfillments for several orders in one query (order pages show tracking)."""
+    if not order_ids:
+        return {}
+    rows = await db.execute(select(Fulfillment).where(Fulfillment.order_id.in_(order_ids)))
+    return {f.order_id: f for f in rows.scalars()}

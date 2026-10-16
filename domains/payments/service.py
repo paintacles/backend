@@ -15,6 +15,10 @@ Money rules (principles 4, 9, 24):
   the provider reports success.
 - A provider failure with an unknown outcome never marks a payment failed; it
   surfaces as 503 and the sweep resolves it by reference lookup.
+- One deliberate exception to "only an admin approves a refund": cancelling a paid order
+  before it goes to print refunds it in full automatically (auto_refund_for_cancellation).
+  The customer's cancel is the intent; it runs on the same durable-intent path as an admin
+  refund and is reachable only from orders.cancel, under the order row lock.
 """
 
 from datetime import UTC, datetime, timedelta
@@ -1129,6 +1133,50 @@ async def _settle_refund(
             {"payment_id": str(payment.id)},
         )
     return payment
+
+
+AUTO_REFUND_ACTOR = "system:hold-cancel"
+
+
+async def auto_refund_for_cancellation(
+    db: AsyncSession, order_id: UUID, actor: str = AUTO_REFUND_ACTOR
+) -> RefundRequest | None:
+    """Refund in full, now, a paid order the customer cancelled before it went to print.
+
+    The one deliberate exception to "only an admin approves a refund": the cancel click is
+    the explicit intent, and the caller (orders.cancel) has already established, under the
+    order row lock, that nothing was produced. Everything else is the admin refund path:
+    the cap, a durable intent committed before the provider is called, the refund
+    transaction id as idempotency key, the ledger event, the credit note and the customer
+    email. Returns None when there is nothing left to refund. Raises
+    PaymentProviderUnavailableError when the outcome is unknown; the intent is already
+    committed and the reconcile sweep finishes it.
+    """
+    payment = await repository.get_payment_for_order(db, order_id)
+    if payment is None:
+        return None
+    locked = await _lock_payment(db, payment.id)
+    if locked is None or locked.status not in (
+        PaymentStatus.CONFIRMED,
+        PaymentStatus.PARTIALLY_REFUNDED,
+    ):
+        return None
+    await repository.cancel_open_requests(db, locked.id, actor)
+    reserved = await repository.refunded_total(db, locked.id, repository.REFUND_COMMITTED)
+    remaining = locked.amount_minor - reserved
+    if remaining <= 0:
+        return None
+    request = await _create_refund_request(
+        db,
+        locked,
+        remaining,
+        RefundReason.CANCEL_PRE_PRODUCTION.value,
+        "Cancelled before production",
+        actor,
+        customer_ask=False,
+    )
+    request, _ = await _execute_approved(db, locked, request, "Cancelled before production", actor)
+    return request
 
 
 async def request_refund_for_cancellation(

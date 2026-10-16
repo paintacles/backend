@@ -27,7 +27,7 @@ async def test_new_card_confirms_order_and_issues_invoice(client, db, admin_head
 
     o = await client.get(f"/api/v1/orders/{order['id']}", headers=h)
     assert o.json()["status"] == "paid"
-    assert [e["kind"] for e in o.json()["events"]] == ["created", "paid"]
+    assert [e["kind"] for e in o.json()["events"]] == ["created", "paid", "adjustment"]
 
     inv = await client.get(f"/api/v1/billing/orders/{order['id']}/invoice", headers=h)
     assert inv.status_code == 200, inv.text
@@ -129,7 +129,7 @@ async def test_non_usd_order_refused_before_any_provider_call(client, db, admin_
     await db.execute(
         __import__("sqlalchemy")
         .update(__import__("domains.orders.models", fromlist=["Order"]).Order)
-        .values(currency="EUR")
+        .values(currency="JPY")
     )
     r = await _pay(client, h, order["id"], pay_body())
     assert r.status_code == 422 and r.json()["error"]["code"] == "unsupported_currency"

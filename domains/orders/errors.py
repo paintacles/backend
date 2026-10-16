@@ -22,9 +22,32 @@ class CartConvertedError(Exception):
 
 
 class VariantUnavailableError(Exception):
-    def __init__(self, variant_id: UUID) -> None:
-        super().__init__(f"variant unavailable: {variant_id}")
+    def __init__(self, variant_id: UUID, reason: str = "unavailable") -> None:
+        super().__init__(f"variant unavailable ({reason}): {variant_id}")
         self.variant_id = variant_id
+        self.reason = reason
+
+
+class CartItemNotFoundError(Exception):
+    def __init__(self, item_id: UUID) -> None:
+        super().__init__(f"cart item not found: {item_id}")
+        self.item_id = item_id
+
+
+class PriceChangedError(Exception):
+    """The total shown to the customer is not the total the server computes now."""
+
+    def __init__(self, total_minor: int, currency: str) -> None:
+        super().__init__("the price changed since it was shown")
+        self.total_minor = total_minor
+        self.currency = currency
+
+
+class OrderInProductionError(Exception):
+    def __init__(self, order_id: UUID, status: str) -> None:
+        super().__init__(f"order is already {status}: it can no longer be cancelled")
+        self.order_id = order_id
+        self.status = status
 
 
 class OrderNotFoundError(Exception):

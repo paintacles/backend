@@ -62,7 +62,7 @@ async def validation_error_handler(request: Request, exc: RequestValidationError
         {
             "field": _loc(err.get("loc", ())),
             "type": err.get("type", ""),
-            "message": err.get("msg", ""),
+            "message": str(err.get("msg", "")).removeprefix("Value error, "),
         }
         for err in exc.errors()
     ]

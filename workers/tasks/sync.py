@@ -230,3 +230,91 @@ async def run_payments_wrapper() -> dict:
 
 
 reconcile_payments = broker.task(task_name="sync.reconcile_payments")(run_payments_wrapper)
+
+
+SHIPPING_BATCH = 5  # pairs per run: Printify catalog calls are limited to 60 a minute
+
+
+async def run_printify_shipping_sync(db: AsyncSession, limit: int = SHIPPING_BATCH) -> dict:
+    """Refresh saved Printify shipping rates (the fallback for live quotes): the least
+    recently synced (blueprint, print provider) pairs first. Flushes only; the caller owns
+    the commit. Same function behind the daily cron and POST /internal/sync/printify-shipping."""
+    from datetime import UTC, datetime
+
+    from domains.fulfillment import shipping
+
+    if not await _has_printify_maps(db):
+        return {"synced": 0, "failed": 0, "pending": 0}
+    return await shipping.sync_profiles(db, registry.get("printify"), datetime.now(UTC), limit)
+
+
+async def _has_printify_maps(db: AsyncSession) -> bool:
+    from domains.fulfillment import repository as fulfillment_repo
+
+    return bool(await fulfillment_repo.printify_pairs(db))
+
+
+async def run_shipping_wrapper() -> dict:
+    async with async_session_factory() as session:
+        try:
+            report = await run_printify_shipping_sync(session)
+            await session.commit()
+            return report
+        except Exception as exc:
+            await ops_service.record_failure(
+                session, "sync.printify_shipping", "sweep", f"{type(exc).__name__}: {exc}", {}
+            )
+            await session.commit()
+            raise
+
+
+printify_shipping = broker.task(task_name="sync.printify_shipping")(run_shipping_wrapper)
+
+
+async def run_release_order(order_id: str) -> dict:
+    """Release one held order to print if it is due (own session). The primary path: the
+    outbox row written when the payment was confirmed runs this at the release time."""
+    from uuid import UUID
+
+    async with async_session_factory() as session:
+        try:
+            outcome = await fulfillment_service.release_order(session, UUID(order_id))
+            await session.commit()
+            return {"order_id": order_id, "outcome": outcome}
+        except Exception as exc:
+            await session.rollback()
+            await ops_service.record_failure(
+                session,
+                "fulfillment.release_order",
+                order_id,
+                f"{type(exc).__name__}: {exc}",
+                {"order_id": order_id},
+            )
+            await session.commit()
+            raise
+
+
+release_order = broker.task(task_name="fulfillment.release_order")(run_release_order)
+
+
+async def run_release_held_orders(db: AsyncSession) -> dict:
+    """Backstop sweep behind the per-order release. Flushes only; the caller owns the commit."""
+    return await fulfillment_service.release_due(db)
+
+
+async def run_release_wrapper() -> dict:
+    async with async_session_factory() as session:
+        try:
+            report = await run_release_held_orders(session)
+            await session.commit()
+            return report
+        except Exception as exc:
+            await session.rollback()
+            await ops_service.record_failure(
+                session, "sync.release_held_orders", "sweep", f"{type(exc).__name__}: {exc}", {}
+            )
+            await session.commit()
+            raise
+
+
+release_held_orders = broker.task(task_name="sync.release_held_orders")(run_release_wrapper)

@@ -9,9 +9,14 @@ from typing import ClassVar
 
 from shared.providers import (
     CreateOrder,
+    FulfillmentLine,
     ProviderNotFound,
     ProviderOrder,
     ProviderWebhookEvent,
+    Recipient,
+    ShippingDestinationRejected,
+    ShippingQuote,
+    ShippingUnreachable,
 )
 
 
@@ -22,6 +27,28 @@ class TestAdapter:
     # route-then-reconcile must observe the same provider-side state.
     _orders: ClassVar[dict[str, dict]] = {}
     _polls: ClassVar[dict[str, int]] = {}
+
+    # Shipping quote knobs for tests: the answer, a country it refuses, and an outage switch.
+    quote_minor: ClassVar[int] = 500
+    quote_calls: ClassVar[int] = 0
+    quote_unreachable: ClassVar[bool] = False
+    quote_rejects: ClassVar[set[str]] = {"XX"}
+
+    @classmethod
+    def reset_shipping(cls) -> None:
+        cls.quote_minor, cls.quote_calls = 500, 0
+        cls.quote_unreachable, cls.quote_rejects = False, {"XX"}
+
+    async def quote_shipping(
+        self, lines: list[FulfillmentLine], recipient: Recipient, timeout: float
+    ) -> ShippingQuote:
+        _ = (lines, timeout)
+        TestAdapter.quote_calls += 1
+        if TestAdapter.quote_unreachable:
+            raise ShippingUnreachable("test adapter unreachable")
+        if recipient.country in TestAdapter.quote_rejects:
+            raise ShippingDestinationRejected("test adapter rejects destination")
+        return ShippingQuote(amount_minor=TestAdapter.quote_minor)
 
     async def create_order(self, payload: CreateOrder) -> ProviderOrder:
         data = {
