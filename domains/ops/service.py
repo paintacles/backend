@@ -5,10 +5,10 @@ the same row, and a crashed claim stays CLAIMED (never silently requeued —
 operators re-drive explicitly).
 """
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -126,3 +126,28 @@ async def complete(db: AsyncSession, outbox_id: UUID, ok: bool, error: str | Non
         await record_failure(
             db, f"outbox:{row.task_name}", row.dedupe_key or str(row.id), error, row.payload
         )
+
+
+async def forget_recipient(db: AsyncSession, email: str) -> int:
+    """Drop the finished email tasks addressed to someone who deleted their account (their
+    rendered messages hold their name and address). Unsent ones stay until they go out."""
+    result = await db.execute(
+        delete(TaskOutbox).where(
+            TaskOutbox.task_name == "notify.send_email",
+            TaskOutbox.status == OutboxStatus.DONE,
+            TaskOutbox.payload["to_email"].as_string() == email,
+        )
+    )
+    return result.rowcount or 0
+
+
+async def purge_finished(db: AsyncSession, older_than: timedelta) -> int:
+    """Finished outbox rows have done their job; the rendered emails in them (some carrying
+    live links until they expire) should not be kept."""
+    cutoff = datetime.now(UTC) - older_than
+    result = await db.execute(
+        delete(TaskOutbox).where(
+            TaskOutbox.status == OutboxStatus.DONE, TaskOutbox.updated_at < cutoff
+        )
+    )
+    return result.rowcount or 0

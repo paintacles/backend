@@ -315,7 +315,9 @@ async def test_derived_currency_end_to_end(client, db, admin_headers):
     cart = (await client.get(f"{O}/carts/{cart_id}?currency=EUR", headers=h)).json()
     assert cart["items"][0]["unit_minor"] == 1850 and cart["subtotal_minor"] == 3700
 
-    await client.patch("/api/v1/customers/me", json={"preferred_currency": "NGN"}, headers=h)
+    await client.patch(
+        "/api/v1/customers/me/preferences", json={"preferred_currency": "NGN"}, headers=h
+    )
     order = await _checkout(client, h, cart_id, address_id=addr)  # no currency: the preference
     assert order.status_code == 201, order.text[:300]
     o = order.json()

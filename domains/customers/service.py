@@ -5,14 +5,16 @@ both ways); email changes re-check uniqueness excluding self; the default
 address switch clears siblings in the same unit as the write.
 """
 
+from datetime import UTC, datetime
 from uuid import UUID
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from core.security import ahash_password, averify_password
+from core.security import ahash_password
 from domains.customers import account_service, repository
 from domains.customers.errors import (
+    AccountLockedError,
     AddressInvalidError,
     AddressNotFoundError,
     EmailTakenError,
@@ -26,6 +28,7 @@ from domains.customers.schemas import (
     OnboardingRequest,
     OnboardingStatus,
     PasswordChange,
+    PreferencesUpdate,
     RegisterRequest,
 )
 from shared import geo
@@ -43,6 +46,8 @@ async def register(
         last_name=data.last_name,
         phone=data.phone,
         preferred_currency=data.preferred_currency,
+        marketing_emails=data.marketing_emails,
+        marketing_consent_at=datetime.now(UTC) if data.marketing_emails else None,
     )
     try:
         await repository.save(db, customer)
@@ -58,8 +63,13 @@ async def login(
     db: AsyncSession, email: str, password: str
 ) -> tuple[Customer, account_service.Tokens]:
     customer = await repository.get_by_email(db, email)
-    if customer is None or not await averify_password(customer.password_hash, password):
+    if customer is None:
+        await account_service.burn_password_check(password)
         raise InvalidCredentialsError()
+    try:
+        await account_service.check_password(db, customer, password)
+    except AccountLockedError:
+        raise InvalidCredentialsError() from None  # sign-in never says which accounts exist
     return customer, await account_service.start_session(db, customer.id)
 
 
@@ -101,23 +111,25 @@ async def complete_onboarding(
 
 async def update_profile(db: AsyncSession, customer_id: UUID, data: CustomerUpdate) -> Customer:
     customer = await get_profile(db, customer_id)
-    if data.email is not None and data.email != customer.email:
-        if await repository.email_taken(db, data.email, except_id=customer.id):
-            raise EmailTakenError(data.email)
-        old_email = customer.email
-        customer.email = data.email
-        customer.email_verified_at = None  # the new address has to be proven
-        await repository.save(db, customer)
-        await account_service.send_email_verification(db, customer)
-        await account_service.send_email_changed_notice(db, customer, old_email)
     if data.first_name is not None:
         customer.first_name = data.first_name
     if data.last_name is not None:
         customer.last_name = data.last_name
     if data.phone is not None:
         customer.phone = data.phone
+    await repository.save(db, customer)
+    return customer
+
+
+async def update_preferences(
+    db: AsyncSession, customer_id: UUID, data: PreferencesUpdate
+) -> Customer:
+    customer = await get_profile(db, customer_id)
     if data.preferred_currency is not None:
         customer.preferred_currency = data.preferred_currency
+    if data.marketing_emails is not None and data.marketing_emails != customer.marketing_emails:
+        customer.marketing_emails = data.marketing_emails
+        customer.marketing_consent_at = datetime.now(UTC) if data.marketing_emails else None
     await repository.save(db, customer)
     return customer
 
@@ -127,10 +139,9 @@ async def change_password(
 ) -> None:
     """Every other session ends; the one that made the change stays signed in."""
     customer = await repository.get_customer(db, customer_id)
-    if customer is None or not await averify_password(
-        customer.password_hash, data.current_password
-    ):
+    if customer is None:
         raise InvalidCredentialsError()
+    await account_service.check_password(db, customer, data.current_password)
     customer.password_hash = await ahash_password(data.new_password)
     await repository.save(db, customer)
     await account_service.end_other_sessions(db, customer.id, keep_session, "password_change")

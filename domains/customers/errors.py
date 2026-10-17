@@ -47,3 +47,16 @@ class ResendTooSoonError(Exception):
 class EmailNotVerifiedError(Exception):
     def __init__(self) -> None:
         super().__init__("confirm your email address before ordering")
+
+
+class AccountLockedError(Exception):
+    """Too many wrong passwords in a short time; try again after the lock lapses."""
+
+    def __init__(self, retry_after_seconds: int) -> None:
+        super().__init__("too many failed attempts, try again later")
+        self.retry_after_seconds = retry_after_seconds
+
+
+class EmailUnchangedError(Exception):
+    def __init__(self) -> None:
+        super().__init__("that is already your email address")

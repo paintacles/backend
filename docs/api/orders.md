@@ -8,6 +8,8 @@ Flow: **cart → quote → checkout → pay → short hold → print → ship**.
 
 | Method | Path | Auth | Body | Success | Errors |
 |---|---|---|---|---|---|
+| POST | `/cart-preview` | **public** | `{items: [{variant_id, quantity}], currency?}` (1 to 50 lines) | 200 priced and checked lines with `subtotal_minor` (no shipping) | 422 `unsupported_currency` |
+| POST | `/carts/merge?currency=` | customer | `{items: [{variant_id, quantity}]}` | 200 `{cart, skipped: [{variant_id, reason}]}`. Folds a browser-held cart into the account cart; safe to repeat | 422 `unsupported_currency` |
 | POST | `/carts?currency=` | customer | — | 201 cart. Returns the **active cart**, creating one only if there is none (never a second) | — |
 | GET | `/carts/active?currency=` | customer | — | 200 cart | 404 `cart_not_found` |
 | GET | `/carts/{id}?currency=` | customer (owner) | — | 200 cart | 404 `cart_not_found` |
@@ -19,6 +21,24 @@ Flow: **cart → quote → checkout → pay → short hold → print → ship**.
 | GET | `?page=&page_size=` | customer | — | 200 paginated orders (with tracking when shipped) | — |
 | GET | `/{id}` | customer (owner) | — | 200 order (events projected, tracking included) | 404 `order_not_found` |
 | POST | `/{id}/cancel` | customer (owner) | none | 200 cancelled. **A paid order is refunded in full automatically** (see below) | 404, 409 `order_in_production`, 409 `illegal_transition` |
+
+## Before sign-in: the browser keeps the cart
+
+There is no guest checkout, and no server cart without an account. So until the customer signs in,
+keep the cart in the browser (`localStorage`) as a list of `{variant_id, quantity}`:
+
+1. **While signed out**, show it with `POST /orders/cart-preview` (public): the same prices, the same
+   currency conversion and the same availability rule as the real cart, so a sold-out or retired line is
+   already struck out. Product pages still read from `/catalog` as before. Shipping needs an address, so it
+   is not in the preview.
+2. **Checkout needs an account**: send the customer to sign in or register (a new account must also confirm
+   its email before it can check out, see customers.md).
+3. **Right after sign-in or sign-up**, call `POST /orders/carts/merge` with the stored list, then **clear it
+   from the browser** and show the returned `cart`. Anything that cannot be bought now comes back in
+   `skipped` with a `reason` (`retired`, `out_of_stock`, ...): tell the customer, do not retry it.
+   Merging is safe to repeat (a variant already in the cart keeps the larger quantity, never the sum),
+   so a double submit or a retry after a dropped response changes nothing.
+4. From then on the server cart is the truth; stop writing to `localStorage`.
 
 ## Currency
 
@@ -161,6 +181,10 @@ release, payment reviews) is omitted from the customer view. The allowlist fails
 Nothing is emailed when an order is merely created at checkout.
 
 ## Changelog
+
+### 2026-10-17
+
+- New: `POST /cart-preview` (public) and `POST /carts/merge` for carts built before sign-in.
 
 ### 2026-10-16 BREAKING
 

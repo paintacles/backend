@@ -33,6 +33,9 @@ async def main() -> None:
     # Backstop for the per-order release task (primary path: the outbox row written when
     # payment is confirmed). Serverless mirror: POST /internal/sync/release-held-orders.
     await sync.release_held_orders.schedule_by_cron(source, "*/15 * * * *")
+    # Finished outbox rows (rendered emails) are deleted after two weeks.
+    # Serverless mirror: POST /internal/sync/purge-outbox.
+    await sync.purge_outbox.schedule_by_cron(source, "0 4 * * *")
     # Payment/refund reconcile: webhook-miss backstop every 10 min.
     # Serverless mirror: POST /internal/sync/reconcile-payments.
     await sync.reconcile_payments.schedule_by_cron(source, "*/10 * * * *")

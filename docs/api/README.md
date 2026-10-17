@@ -15,6 +15,7 @@ Mutating checkout/payment routes require `Idempotency-Key` semantics (see orders
 | fulfillment | [fulfillment.md](fulfillment.md) — routing, variant maps, cancel |
 | webhooks | [webhooks.md](webhooks.md) — provider ingestion, claims, events |
 | admin | [admin.md](admin.md) — review queue, overrides, force actions, Printify sync |
+| account | [account.md](account.md): export all data, delete the account |
 | meta | [meta.md](meta.md) — countries (with address rules) and currencies for forms |
 | ops | [ops.md](ops.md) — serverless cron surface (task pull + sweeps) |
 
@@ -106,6 +107,12 @@ product image URL may use; with neither set every image URL is rejected.
 Multi-currency (USD, EUR, GBP, NGN), carts and price quote, onboarding with a required encrypted phone,
 country-validated addresses (`/meta`), Printify live shipping with fallback, a production hold with
 automatic refund on cancel, admin currency rates and customer lookup. See each domain's changelog.
+
+### 2026-10-17 (account controls)
+
+Preferences and marketing consent, email change confirmed through the new address, wrong-password lockout,
+data export, account deletion, public cart preview and cart merge for carts built before sign-in. See
+customers.md, account.md and orders.md.
 
 ### 2026-10-17
 

@@ -29,6 +29,7 @@ from core.logging import get_logger
 from core.middleware import RequestIDMiddleware
 from core.rate_limit import STORAGE_SOURCE, limiter, rate_limit_handler, shared_limiter
 from core.sentry import scrub_event
+from domains.account.router import router as account_router
 from domains.admin.router import router as admin_router
 from domains.billing.router import router as billing_router
 from domains.catalog.router import router as catalog_router
@@ -116,6 +117,7 @@ async def ready(response: Response) -> dict[str, str]:
 app.include_router(catalog_router, prefix="/api/v1")
 app.include_router(admin_router, prefix="/api/v1")
 app.include_router(customers_router, prefix="/api/v1")
+app.include_router(account_router, prefix="/api/v1")
 app.include_router(meta_router, prefix="/api/v1")
 app.include_router(orders_router, prefix="/api/v1")
 # Admin first: the literal /payments/admin/... must win over /payments/{payment_id}/...

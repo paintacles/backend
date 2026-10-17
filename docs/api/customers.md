@@ -16,9 +16,14 @@ auth ceiling. Everything else needs a customer token; address reads are owner-sc
 | POST | `/password/forgot` | public (10/min) | `{email}` | 204 **always**, whether or not the address has an account | 422 |
 | POST | `/password/reset` | public (10/min) | `{token, new_password≥12}` | 204. Signs out every session | 400 `invalid_or_expired_token`, 422 |
 | GET | `/me` | customer | — | 200 profile (with `onboarding`) | 401 |
-| PATCH | `/me` | customer | names, `phone`, `email`, `preferred_currency` | 200 profile | 409 `email_taken`, 422 |
+| PATCH | `/me` | customer | `first_name`, `last_name`, `phone` (anything else is a 422) | 200 profile | 422 |
+| PATCH | `/me/preferences` | customer | `{preferred_currency?, marketing_emails?}` | 200 profile | 422 |
+| POST | `/me/email` | customer | `{new_email, password}` | 202 `{pending_email}`. Sends a link to the NEW address; the email changes only when it is opened | 401 `invalid_credentials`, 409 `email_taken`, 422 `email_unchanged`, 429 `too_many_attempts`/`resend_too_soon` |
+| POST | `/confirm-email-change` | public (10/min) | `{token}` | 200 profile (new email, confirmed) | 400 `invalid_or_expired_token`, 409 `email_taken` |
+| POST | `/me/export` | customer | `{password}` | 200 JSON file download (see account.md) | 401, 429 |
+| POST | `/me/deletion` | customer | `{password, confirm: true}` | 204. Deletes the account (see account.md) | 401, 409 `account_has_open_orders`, 422, 429 |
 | POST | `/me/onboarding` | customer | `{address}` | 200 profile. Saves the first (default) address; safe to repeat | 422 |
-| POST | `/me/password` | customer | `{current_password, new_password≥12}` | 204. Signs out every other device; this one stays signed in | 401 `invalid_credentials` |
+| POST | `/me/password` | customer | `{current_password, new_password≥12}` | 204. Signs out every other device; this one stays signed in | 401 `invalid_credentials`, 429 `too_many_attempts` |
 | POST | `/me/addresses` | customer | `AddressCreate` | 201 address | 422 |
 | GET | `/me/addresses?page=&page_size=` | customer | — | 200 paginated | — |
 | PATCH | `/me/addresses/{id}` | customer | `AddressUpdate` (`is_default` switches atomically) | 200 address | 404 `address_not_found`, 422 |
@@ -42,6 +47,32 @@ auth ceiling. Everything else needs a customer token; address reads are owner-sc
 4. `401 invalid_refresh_token` means the same: sign in again.
 5. `POST /logout` ends the session at once (the access token stops working immediately, not
    when it expires). Clear both tokens locally after calling it.
+
+## Wrong passwords and lockout
+
+Five wrong passwords within 15 minutes pause the account for 15 minutes and email its owner. While
+paused, **sign-in answers the same `401 invalid_credentials` even for the right password** (so it never
+reveals which accounts exist); the owner's email says what happened, and a password reset lifts the
+pause at once. Everywhere the password is asked again while signed in (change password, change email,
+export, delete) a paused account answers `429 too_many_attempts` with `meta.retry_after_seconds`.
+Signing in with an unknown email takes as long as with a wrong password.
+
+## Changing the password and the email
+
+Both ask for the current password. The password change signs out every other device, emails a notice,
+and keeps this device signed in. The email does **not** change when asked: `POST /me/email` sends a link
+to the new address (valid 24 hours, one per minute) and warns the old address. Build a page at
+`{FRONTEND_BASE_URL}/confirm-email-change?token=...` that calls `POST /confirm-email-change`; on
+success the email is the new one and is confirmed. The old address is told it changed. `GET /me`
+keeps showing the old email until then, so show "check new@x to confirm" yourself using the
+`pending_email` from the 202.
+
+## Preferences
+
+`preferred_currency` is the currency used when a request names none. `marketing_emails` is the opt-in
+for promotional email: off unless the customer turns it on (at sign-up with `marketing_emails: true` in
+the register body, or `PATCH /me/preferences`), and the time of consent is kept. Order, shipping,
+receipt and account-security emails are not promotional and are always sent.
 
 ## Email confirmation and the welcome email
 
@@ -110,6 +141,14 @@ Editing an address re-checks it as a whole: changing only the country can fail o
 code (`error.code` is then the type above and `error.field` the field to fix).
 
 ## Changelog
+
+### 2026-10-17 (account controls) BREAKING
+
+- `PATCH /me` no longer takes `email` or `preferred_currency` (it rejects them): use `POST /me/email`
+  (needs the password, confirmed through the new address) and `PATCH /me/preferences`.
+- Profile adds `marketing_emails`. Register takes `marketing_emails` (default false).
+- New: `POST /me/export`, `POST /me/deletion` (account.md), wrong-password lockout (`429 too_many_attempts`
+  on re-confirmation routes).
 
 ### 2026-10-17 BREAKING
 
