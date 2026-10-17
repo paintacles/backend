@@ -17,10 +17,10 @@ from urllib.parse import urlsplit
 from core.config import (
     ConfigError,
     _is_shared_redis,
+    admin_allowed_networks,
     app_env,
     assert_frontend_url_safe,
     assert_payment_provider_safe,
-    admin_allowed_networks,
     assert_pii_key_safe,
     flutterwave_env_conflict,
     is_production,
