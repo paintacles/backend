@@ -21,7 +21,6 @@ class PaymentResponse(BaseModel):
     currency: str
     status: str
     provider: str
-    provider_ref: str | None
     attempt: int
     failure_code: str | None
     next_action: dict | None

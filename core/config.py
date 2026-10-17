@@ -4,6 +4,7 @@ Full settings (pydantic-settings) come with the first vertical slice.
 """
 
 import base64
+import ipaddress
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -30,8 +31,46 @@ if "sslmode=" in DATABASE_URL or "channel_binding=" in DATABASE_URL:
     params = [(k, v) for k, v in parse_qsl(query) if k not in ("sslmode", "channel_binding")]
     DATABASE_URL = urlunsplit((scheme, netloc, path, urlencode(params), fragment))
     DB_CONNECT_ARGS = {"ssl": True}
-API_V1_PREFIX = getenv("API_V1_PREFIX", "/api/v1")
-ENV = getenv("ENV", "local")
+
+
+class ConfigError(RuntimeError):
+    """Missing or unsafe configuration. Messages name variables, never values."""
+
+
+# What ENV may say, and what each spelling means. Every guard asks app_env() instead of
+# comparing the raw string, so "prod" or "Production" cannot slip past a check that only
+# knew "production". An unknown value is refused outright: a typo on a production host
+# must stop the boot, not quietly turn every production guard off.
+_ENV_ALIASES = {
+    "production": "production",
+    "prod": "production",
+    "staging": "staging",
+    "stage": "staging",
+    "local": "local",
+    "dev": "local",
+    "development": "local",
+    "test": "test",
+    "testing": "test",
+}
+
+
+def app_env(environ: Mapping[str, str] | None = None) -> str:
+    """The canonical environment: production | staging | local | test."""
+    env_map = os.environ if environ is None else environ
+    raw = (env_map.get("ENV") or "local").strip().lower()
+    try:
+        return _ENV_ALIASES[raw]
+    except KeyError:
+        raise ConfigError(
+            "ENV must be one of: production (prod), staging, local (dev, development), test"
+        ) from None
+
+
+def is_production(environ: Mapping[str, str] | None = None) -> bool:
+    return app_env(environ) == "production"
+
+
+ENV = app_env()
 
 # Currencies the storefront can charge. USD is the base: catalog prices and provider
 # costs are USD. The others are derived from the USD price with an admin-set rate
@@ -104,10 +143,6 @@ def rate_limit_storage() -> tuple[str, str]:
 PAYMENT_PROVIDER = getenv("PAYMENT_PROVIDER", "test")  # test | flutterwave
 
 
-class ConfigError(RuntimeError):
-    """Missing or unsafe configuration. Messages name variables, never values."""
-
-
 @dataclass(frozen=True)
 class FlutterwaveSettings:
     env: str
@@ -126,29 +161,61 @@ _FLW_BASE_URLS = {
     "production": "https://api.flutterwave.com",
 }
 _FLW_TOKEN_URL = "https://idp.flutterwave.com/realms/flutterwave/protocol/openid-connect/token"
+# FLUTTERWAVE_ENV follows the same pairing as ENV: dev is sandbox, prod is production.
+_FLW_MODE_ALIASES = {
+    "sandbox": "sandbox",
+    "dev": "sandbox",
+    "development": "sandbox",
+    "production": "production",
+    "prod": "production",
+}
+
+
+def flutterwave_mode(environ: Mapping[str, str] | None = None) -> str:
+    """sandbox | production, from FLUTTERWAVE_ENV (default sandbox)."""
+    env_map = os.environ if environ is None else environ
+    raw = (env_map.get("FLUTTERWAVE_ENV") or "sandbox").strip().lower()
+    try:
+        return _FLW_MODE_ALIASES[raw]
+    except KeyError:
+        raise ConfigError(
+            "FLUTTERWAVE_ENV must be 'sandbox' (dev) or 'production' (prod)"
+        ) from None
+
+
+def flutterwave_env_conflict(environ: Mapping[str, str] | None = None) -> str | None:
+    """Does FLUTTERWAVE_ENV agree with ENV? None when they pair up (production with
+    production, everything else with sandbox), else a message naming both settings.
+
+    The two directions are not equally bad, and callers treat them differently: ENV=production
+    on sandbox credentials approves fake charges (refused at boot and at load), while a
+    non-production ENV on production credentials moves real money from a dev box (loud
+    boot warning)."""
+    env_map = os.environ if environ is None else environ
+    env, mode = app_env(env_map), flutterwave_mode(env_map)
+    if env == "production" and mode != "production":
+        return "FLUTTERWAVE_ENV=sandbox with ENV=production: real customers would get fake charges"
+    if env != "production" and mode == "production":
+        return f"FLUTTERWAVE_ENV=production with ENV={env}: this environment would move real money"
+    return None
 
 
 def load_flutterwave_settings(environ: Mapping[str, str] | None = None) -> FlutterwaveSettings:
     """Resolve and validate Flutterwave settings for FLUTTERWAVE_ENV.
 
-    Fails fast and closed: every missing variable is named in one error, and
-    sandbox credentials are refused when ENV=production (and the reverse), so
-    a mis-set environment can never silently approve fake charges or move
-    real money from a dev box.
+    Fails fast and closed: every missing variable is named in one error, and a
+    production app refuses sandbox credentials, so it can never silently approve fake
+    charges. The reverse (production credentials outside production) loads, because
+    that is a warning at boot (flutterwave_env_conflict), not a reason to stop a dev box.
     """
     env_map = os.environ if environ is None else environ
 
     def get(name: str) -> str:
         return env_map.get(name, "").strip()
 
-    mode = (get("FLUTTERWAVE_ENV") or "sandbox").lower()
-    if mode not in _FLW_BASE_URLS:
-        raise ConfigError("FLUTTERWAVE_ENV must be 'sandbox' or 'production'")
-    app_env = (get("ENV") or "local").lower()
-    if app_env == "production" and mode != "production":
+    mode = flutterwave_mode(env_map)
+    if is_production(env_map) and mode != "production":
         raise ConfigError("FLUTTERWAVE_ENV=sandbox is not allowed when ENV=production")
-    if mode == "production" and app_env != "production":
-        raise ConfigError("FLUTTERWAVE_ENV=production requires ENV=production")
 
     prefix = f"FLUTTERWAVE_{mode.upper()}_"
     names = {
@@ -199,9 +266,8 @@ def assert_payment_provider_safe(environ: Mapping[str, str] | None = None) -> No
     """Startup guard: no TestProvider in production; Flutterwave must be fully configured."""
     env_map = os.environ if environ is None else environ
     provider = (env_map.get("PAYMENT_PROVIDER") or "test").lower()
-    app_env = (env_map.get("ENV") or "local").lower()
     if provider == "test":
-        if app_env == "production":
+        if is_production(env_map):
             raise ConfigError("PAYMENT_PROVIDER=test is not allowed when ENV=production")
         return
     if provider != "flutterwave":
@@ -274,6 +340,34 @@ def admin_base_url(environ: Mapping[str, str] | None = None) -> str:
     return raw or f"{frontend_base_url(environ)}/admin"
 
 
+def api_base_url(environ: Mapping[str, str] | None = None) -> str:
+    """Where this API is reachable from the internet. Optional: it is only needed for the
+    one-click unsubscribe header on optional emails, which mail clients POST to. Empty means
+    those emails go without the header (their body link still works). https outside local/test."""
+    env_map = os.environ if environ is None else environ
+    raw = (env_map.get("API_BASE_URL") or "").strip().rstrip("/")
+    if raw and app_env(env_map) not in ("local", "test") and not raw.startswith("https://"):
+        raise ConfigError("API_BASE_URL must use https outside local and test")
+    return raw
+
+
+def admin_allowed_networks(
+    environ: Mapping[str, str] | None = None,
+) -> list[ipaddress.IPv4Network | ipaddress.IPv6Network]:
+    """`ADMIN_ALLOWED_IPS`: comma-separated addresses or CIDR ranges the admin API accepts
+    requests from. Empty means no restriction. A bad entry raises ValueError."""
+    env_map = os.environ if environ is None else environ
+    raw = (env_map.get("ADMIN_ALLOWED_IPS") or "").strip()
+    return [
+        ipaddress.ip_network(part.strip(), strict=False) for part in raw.split(",") if part.strip()
+    ]
+
+
+def notify_alert_threshold() -> int:
+    """Failed emails within an hour at which the health sweep raises an error-level alert."""
+    return _env_int("NOTIFY_ALERT_THRESHOLD", 5, 1, 10_000)
+
+
 def email_verify_hours() -> int:
     return _env_int("EMAIL_VERIFY_HOURS", 24, 1, 168)
 
@@ -292,12 +386,12 @@ def frontend_base_url(environ: Mapping[str, str] | None = None) -> str:
     Local and test default to localhost; anywhere else it must be set and use https."""
     env_map = os.environ if environ is None else environ
     raw = (env_map.get("FRONTEND_BASE_URL") or "").strip().rstrip("/")
-    app_env = (env_map.get("ENV") or "local").lower()
+    env = app_env(env_map)
     if not raw:
-        if app_env in ("local", "test"):
+        if env in ("local", "test"):
             return "http://localhost:3000"
         raise ConfigError("FRONTEND_BASE_URL is required when ENV is not local or test")
-    if app_env not in ("local", "test") and not raw.startswith("https://"):
+    if env not in ("local", "test") and not raw.startswith("https://"):
         raise ConfigError("FRONTEND_BASE_URL must use https outside local and test")
     return raw
 
@@ -365,9 +459,9 @@ def pii_encryption_keys(environ: Mapping[str, str] | None = None) -> tuple[tuple
     """
     env_map = os.environ if environ is None else environ
     raw = (env_map.get("PII_ENCRYPTION_KEYS") or "").strip()
-    app_env = (env_map.get("ENV") or "local").lower()
+    env = app_env(env_map)
     if not raw:
-        if app_env in ("local", "test"):
+        if env in ("local", "test"):
             return (("dev", base64.b64decode(_DEV_PII_KEY)),)
         raise ConfigError("PII_ENCRYPTION_KEYS is required when ENV is not local or test")
     keys: list[tuple[str, bytes]] = []

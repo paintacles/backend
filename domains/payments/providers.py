@@ -82,6 +82,10 @@ class CardDetails(BaseModel):
         return self.number.get_secret_value()[-4:]
 
 
+AVS_FIELDS = frozenset({"line1", "city", "state", "country", "postal_code"})
+AVS_MAX_CHARS = 100  # the address is forwarded to the provider: nothing unbounded goes through
+
+
 class Authorization(BaseModel):
     """Customer-supplied proof for a pending charge: PIN, OTP or AVS address."""
 
@@ -103,11 +107,14 @@ class Authorization(BaseModel):
             if not (otp.isascii() and otp.isdigit() and 4 <= len(otp) <= 8):
                 raise ValueError("otp must be 4 to 8 digits")
         else:
-            needed = {"line1", "city", "state", "country", "postal_code"}
-            if not self.address or not needed <= self.address.keys():
+            if not self.address or not AVS_FIELDS <= self.address.keys():
                 raise ValueError("avs requires line1, city, state, country, postal_code")
-            if not all(self.address[k].strip() for k in needed):
+            if self.address.keys() - AVS_FIELDS:
+                raise ValueError("avs accepts only line1, city, state, country, postal_code")
+            if not all(self.address[k].strip() for k in AVS_FIELDS):
                 raise ValueError("avs address fields must not be empty")
+            if any(len(self.address[k]) > AVS_MAX_CHARS for k in AVS_FIELDS):
+                raise ValueError(f"avs address fields are at most {AVS_MAX_CHARS} characters")
             if len(self.address["country"]) != 2:
                 raise ValueError("avs country must be ISO 3166 alpha-2")
         return self

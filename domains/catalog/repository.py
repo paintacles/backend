@@ -13,6 +13,7 @@ from sqlalchemy import ColumnElement, and_, case, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from domains.catalog.artwork_models import ArtworkAsset
 from domains.catalog.models import (
     Collection,
     CollectionMember,
@@ -25,7 +26,11 @@ from domains.catalog.models import (
 )
 from shared.fx import FxRate
 
-_DETAIL = (selectinload(Product.variants), selectinload(Product.images))
+_DETAIL = (
+    selectinload(Product.variants),
+    selectinload(Product.images),
+    selectinload(Product.artwork_revisions),
+)
 
 
 async def get_product(
@@ -47,16 +52,29 @@ async def get_product_by_slug(db: AsyncSession, slug: str) -> Product | None:
     return result.scalar_one_or_none()
 
 
+def _has_artwork():
+    return exists().where(ArtworkAsset.owner_type == "product", ArtworkAsset.owner_id == Product.id)
+
+
 async def list_products(
-    db: AsyncSession, limit: int, offset: int, status: ProductStatus | None = None
+    db: AsyncSession,
+    limit: int,
+    offset: int,
+    status: ProductStatus | None = None,
+    has_artwork: bool | None = None,
 ) -> tuple[list[Product], int]:
     """`status` filters items AND the total, so a public caller can neither see
-    nor count products that are not live."""
+    nor count products that are not live. `has_artwork` keeps products with (True)
+    or without (False) any print file; it filters the total the same way."""
     query = select(Product).options(*_DETAIL)
     count = select(func.count()).select_from(Product)
     if status is not None:
         query = query.where(Product.status == status)
         count = count.where(Product.status == status)
+    if has_artwork is not None:
+        flag = _has_artwork() if has_artwork else ~_has_artwork()
+        query = query.where(flag)
+        count = count.where(flag)
     items = (
         await db.execute(
             query.order_by(Product.created_at.desc(), Product.id.desc()).limit(limit).offset(offset)

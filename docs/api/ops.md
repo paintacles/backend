@@ -12,6 +12,7 @@ crons 1:1 — same run functions, inline execution.
 | `sync.release_held_orders` every 15 min (backstop) | `POST /internal/sync/release-held-orders` | `*/15 * * * *` |
 | `sync.printify_shipping` daily | `POST /internal/sync/printify-shipping` | `0 3 * * *` |
 | `sync.purge_outbox` daily | `POST /internal/sync/purge-outbox` | `0 4 * * *` |
+| `sync.notify_health` hourly | `POST /internal/sync/notify-health` | `5 * * * *` |
 | `catalog.image_renditions` every 10 min (backstop) | `POST /internal/sync/image-renditions` | `*/10 * * * *` |
 
 Example (cron-job.org / GitHub Actions / systemd — any external cron):

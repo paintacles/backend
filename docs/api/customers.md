@@ -21,6 +21,8 @@ auth ceiling. Everything else needs a customer token; address reads are owner-sc
 | GET | `/me` | customer | — | 200 profile (with `onboarding`) | 401 |
 | PATCH | `/me` | customer | `first_name`, `last_name`, `phone` (anything else is a 422) | 200 profile | 422 |
 | PATCH | `/me/preferences` | customer | `{preferred_currency?, marketing_emails?}` | 200 profile | 422 |
+| GET | `/me/email-preferences` | customer | none | 200 `{order_updates, marketing, always_sent}` | 401 |
+| PATCH | `/me/email-preferences` | customer | `{order_updates?, marketing?}` | 200 same shape | 401, 422 |
 | POST | `/me/email` | customer | `{new_email, password}` | 202 `{pending_email}`. Sends a link to the NEW address; the email changes only when it is opened | 401 `invalid_credentials`, 409 `email_taken`, 422 `email_unchanged`, 429 `too_many_attempts`/`resend_too_soon` |
 | POST | `/confirm-email-change` | public (10/min) | `{token}` | 200 profile (new email, confirmed) | 400 `invalid_or_expired_token`, 409 `email_taken` |
 | POST | `/me/export` | customer | `{password}` | 200 JSON file download (see account.md) | 401, 429 |
@@ -87,7 +89,9 @@ keeps showing the old email until then, so show "check new@x to confirm" yoursel
 `preferred_currency` is the currency used when a request names none. `marketing_emails` is the opt-in
 for promotional email: off unless the customer turns it on (at sign-up with `marketing_emails: true` in
 the register body, or `PATCH /me/preferences`), and the time of consent is kept. Order, shipping,
-receipt and account-security emails are not promotional and are always sent.
+receipt and account-security emails are not promotional. Receipts, refunds and account-security emails are
+always sent; shipping updates (`order_updates`) are on until the customer switches them off with
+`PATCH /me/email-preferences` or an unsubscribe link (notify.md).
 
 ## Email confirmation and the welcome email
 
@@ -156,6 +160,10 @@ Editing an address re-checks it as a whole: changing only the country can fail o
 code (`error.code` is then the type above and `error.field` the field to fix).
 
 ## Changelog
+
+### 2026-10-17 (email controls)
+
+- New: `GET` and `PATCH /me/email-preferences`. Shipped and delivered emails can now be switched off.
 
 ### 2026-10-17 (devices)
 

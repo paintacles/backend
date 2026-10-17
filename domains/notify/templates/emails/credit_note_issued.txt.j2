@@ -1,0 +1,5 @@
+{% set subject = "Credit note " ~ credit_note_number ~ " for order " ~ order_number %}
+{% set preheader = "Refunded " ~ amount %}
+Refund of {{ amount }} issued.
+Credit note {{ credit_note_number }} for receipt {{ invoice_number }} / Order {{ order_number }} / {{ date }}
+Includes tax {{ tax }}. Card refunds can take 3 to 15 days to appear.

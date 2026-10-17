@@ -15,7 +15,7 @@ token, 403 for non-admins).
 | Method | Path | Auth | Body | Success | Errors |
 |---|---|---|---|---|---|
 | POST | `/products` | admin | `ProductCreate` (slug, title, variants[]) | 201 product | 401/403, 409 `slug_conflict`, `variant_conflict`, 422 |
-| GET | `/products?page=&page_size=` | role-aware | none | 200 paginated (public: active only) | 422 `validation_error` |
+| GET | `/products?page=&page_size=&artwork=` | role-aware | none | 200 paginated (public: active only). `artwork=missing\|present` (admin only) keeps products without / with any print file | 403 `admin_required` (public with `artwork`), 422 `validation_error` |
 | GET | `/products/slug/{slug}` | role-aware | none | 200 product | 404 `product_not_found` (also for non-active, public) |
 | GET | `/products/slug/{slug}/storefront` | none | none | 200 public view (active only) | 404 `product_not_found` |
 | GET | `/products/{id}` | role-aware | none | 200 product | 404 `product_not_found` (also for non-active, public) |
@@ -30,9 +30,16 @@ token, 403 for non-admins).
 
 ### Create and edit rules
 
+Every write on this page by an admin (products, variants, images, collections, artwork, upload grants) is
+recorded in the admin audit log (`GET /admin/team/audit-log`, owners) with the admin, the target and what
+changed (field names, never values; a price change also carries its `reason`). A request that fails, or
+an edit that changes nothing, leaves no row.
+
 - Variant positions are unique per product and SKUs are globally unique, both
   409 `variant_conflict` (including two variants with the same SKU in one
   request, and a lost race on either key).
+- `description` is at most 20,000 characters (create and edit; Printify sync stores its own cleaned text).
+- An image's `position` is `0 .. 2147483647`.
 - `price_minor` is an integer in minor units, `1 .. 2147483647`.
   `compare_at_minor` is optional and must be `>= price_minor`. `position` is
   `0 .. 10000`.
@@ -120,17 +127,58 @@ variant with `available: false` is shown but cannot be carted or bought.
 
 ## Artwork
 
+Artwork is a **product's print files**, one current file per print position (`front`, `back`,
+`neck_label`, ...). It belongs to the product, never to a variant, and it is product information
+only: checkout does not freeze it and fulfillment never sends it to a provider (what gets printed is
+the variant's provider mapping, see fulfillment.md).
+
 | Method | Path | Auth | Body | Success | Errors |
 |---|---|---|---|---|---|
-| POST | `/variants/{id}/artwork` | admin, multipart file | none | 201 asset | 403, 404 `variant_not_found`, 422 `artwork_rejected`, 503 `storage_unavailable` |
-| POST | `/media/upload-grant` | admin | `{variant_id, content_type, filename}` | 200 `{grant_id, storage_key, upload_url, expires_at, max_bytes}` | 401/403, 404 `variant_not_found`, 422 `artwork_rejected`, 503 `storage_unavailable` |
-| POST | `/media/upload-grant/{grant_id}/finalize` | admin | none | 201 asset (200 if it already existed) | 404 `grant_not_found`, 409 `upload_missing`/`grant_rejected`, 410 `grant_expired`, 422 `artwork_rejected`, 503 `storage_unavailable` |
-| GET | `/orders/{order_id}/artwork` | customer (owner) | none | 200 snapshots | 404 `order_not_found` |
+| POST | `/products/{id}/artwork?placement=front` | admin, multipart file (up to 10 MiB) | none | 201 product artwork | 403, 404 `product_not_found`, 413 `payload_too_large`, 422 `artwork_rejected`, 503 `storage_unavailable` |
+| POST | `/media/upload-grant` | admin | `{product_id, placement, content_type, filename}` | 200 `{grant_id, product_id, placement, storage_key, upload_url, expires_at, max_bytes}` | 401/403, 404 `product_not_found`, 422 `validation_error` / `artwork_rejected`, 503 `storage_unavailable` |
+| POST | `/media/upload-grant/{grant_id}/finalize` | admin | none | 201 product artwork (200 if it already existed) | 404 `grant_not_found`, 409 `upload_missing`/`grant_rejected`, 410 `grant_expired`, 422 `artwork_rejected`, 503 `storage_unavailable` |
+
+There is no variant artwork and no per-order artwork: `POST /variants/{id}/artwork`,
+`GET /orders/{id}/artwork` and `variant_id` on a grant were removed. A grant issued for a variant
+before that is refused at finalize (`409 grant_rejected`, the staged file is deleted); ask for a new
+one with `product_id`. Rows written under the old model stay in the database, unread.
+
+### Product artwork (the print file, not the mockup)
+
+Admin product responses carry the actual design files alongside the mockup `images`:
+
+- `has_artwork` (bool): the product has at least one print file.
+- `artwork[]`: the current file per print position: `placement` (`front`, `back`, ...), `source`
+  (`admin` or `printify`), `content_type`, `byte_size`, `sha256`, `width_px`/`height_px`, and `url`, a
+  signed link that lasts one hour (`null` if storage is not configured).
+- `artwork_missing_placements[]`: positions Printify has a design on that we hold no file for.
+
+Never present on the storefront views: print files stay private.
+
+Filter the admin list with `GET /products?artwork=missing` (no print file at all) or `artwork=present`.
+A product with only some of its positions has `has_artwork: true` and a non-empty `artwork_missing_placements`.
+
+Where the files come from:
+
+- **Printify sync.** The product JSON from Printify lists the design file placed on each print
+  position (`print_areas[].placeholders[].images[]`, with its own download URL). Import and refresh
+  fetch these into our storage. A product whose designs differ per variant (light art on dark
+  shirts) keeps the file used by the most variants for each position. A download that fails is
+  reported (`artwork_failed`) and retried on the next refresh; it never fails the sync. When Printify
+  swaps the design file, the new file becomes current.
+- **Admin upload** (`POST /products/{id}/artwork?placement=`, files up to 10 MiB; bigger ones use an
+  upload grant, see "Large files" below). The newest upload per position is current, and a Printify
+  sync never replaces an admin upload. History is kept as revisions.
 
 ### What an upload must satisfy
 
-- Type: png / jpeg / webp / tiff / pdf, at most 100 MiB. The file's leading
-  bytes must match its declared type (a renamed executable is rejected).
+- Type: png / jpeg / webp / tiff / pdf, at most 100 MiB. **A direct upload through the API
+  (`POST /products/{id}/artwork`) is limited to 10 MiB**: a larger file gets `422 artwork_rejected`
+  whose message points to the upload grant below, and a request body over 12 MiB is refused with
+  `413 payload_too_large` before it is read. Files up to 100 MiB go through an upload grant, which
+  never passes through the API. The file's leading bytes must match its declared type (a renamed
+  executable is rejected).
+- `placement` is `[a-z0-9_]{1,32}` and is required.
 - **Print size.** Raster images are measured from their file header and must be
   at least `ARTWORK_MIN_PIXELS` (default 1000) on the shortest side and at most
   `ARTWORK_MAX_PIXELS` (default 30000) on the longest; an unreadable header is
@@ -139,25 +187,26 @@ variant with `available: false` is shown but cannot be carted or bought.
 - The direct upload is read with a hard cap, so an oversize file is rejected
   without being buffered.
 
-**Revisions are per owner.** Every variant has its own revision history. The
-stored object is content-addressed and shared, so identical bytes uploaded for
-a second variant create that variant's own asset row pointing at the same
-object. Uploading the bytes that are already the variant's current artwork
-returns the existing asset (idempotent). Uploading older bytes again creates a
-new revision and becomes the current artwork.
+**Revisions are per product and position.** Each position has its own revision history. The
+stored object is content-addressed and shared, so identical bytes uploaded for another product, or
+for another position of the same product, create that position's own asset row pointing at the same
+object. Uploading the bytes that are already a position's current file returns the existing asset
+(idempotent). Uploading older bytes again creates a new revision and becomes the current file.
 
 ### Large files: grant, upload, finalize
 
-1. `POST /media/upload-grant` for a variant returns a signed PUT URL (valid for
-   15 minutes) and a `grant_id`. The browser must send the same `Content-Type`
-   it asked for.
+1. `POST /media/upload-grant` with `{product_id, placement, content_type, filename}` returns a
+   signed PUT URL (valid for 15 minutes) and a `grant_id`. The browser must send the same
+   `Content-Type` it asked for.
 2. The browser PUTs the file straight to storage.
 3. `POST /media/upload-grant/{grant_id}/finalize` reads the stored object back
    and only then trusts it: size, signature against the declared type, pixel
    size, and a SHA-256 hash, all pinned to the object's ETag. The validated
    object is copied to its immutable `artworks/{sha256}.{ext}` key (the copy
    fails if the object was replaced after it was checked) and registered as the
-   variant's newest revision. The staging object is deleted.
+   product's newest file at the grant's position, with `source: "admin"`, so a Printify sync never
+   replaces it. The staging object is deleted. The response is the same product artwork object the
+   direct upload returns.
 
 Finalize is idempotent and must happen within an hour of the grant.
 `upload_missing` (409) means nothing has been uploaded yet; the grant stays
@@ -170,9 +219,6 @@ prefix (for example one day) as a backstop for anything left behind.
 `storage_unavailable` (503) means the storage backend is misconfigured or
 failing; its message is generic and never names configuration or backend
 errors. `artwork_rejected` (422) always means the upload itself is unacceptable.
-
-Checkout freezes the latest variant artwork per order line (immutable
-thereafter). Fulfillment prints the frozen artwork (see fulfillment.md).
 
 ## Collections
 
@@ -330,3 +376,10 @@ web-sized copies:
 
 - New: `width`, `height` and `renditions` on every image; `POST /products/{id}/images/renditions`.
 
+### Changelog 2026-10-17
+
+- New: `has_artwork`, `artwork[]`, `artwork_missing_placements[]` on admin product responses;
+  `GET /products?artwork=missing|present`; `POST /products/{id}/artwork`. Printify import and
+  refresh now fetch the design files (reports gain `artwork_fetched` and `artwork_failed`).
+- The first refresh after deploy re-syncs every Printify product once (the artwork ids joined the
+  content hash), which also backfills their artwork.

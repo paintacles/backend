@@ -56,6 +56,7 @@ async def reset_mfa(db: AsyncSession, email: str) -> auth_service.Enrolment:
     if admin.status == ACTIVE:
         admin.status = PENDING_MFA
     await repo.save(db, admin)
+    await repo.delete_backup_codes(db, admin.id)
     await repo.revoke_sessions(db, admin.id, datetime.now(UTC), "mfa_reset")
     await audit.record(db, (admin.id, admin.email), "mfa_reset", "admin", admin.id, via=SCRIPT[0])
     return auth_service.Enrolment(

@@ -9,16 +9,16 @@ import uuid
 from uuid import UUID
 
 import pytest
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 
 from domains.catalog import printify_sync, rules
-from domains.catalog.artwork_models import OrderPrintFile
+from domains.catalog.artwork_models import OrderArtwork
 from domains.catalog.models import Product, ProductStatus, Variant
 from domains.fulfillment import service as fulfillment_service
 from domains.fulfillment.adapters import registry
 from domains.fulfillment.adapters.test_adapter import TestAdapter
 from domains.fulfillment.errors import MissingPrintFilesError, MissingVariantMapError
-from domains.fulfillment.models import ProviderVariantMap
+from domains.fulfillment.models import OrderPrintFile, ProviderVariantMap
 from shared.storage import r2
 from tests import imagefiles
 from tests.support import map_variant, pay_body, register
@@ -320,7 +320,7 @@ async def _paid_order(client, admin, db, *, artwork: bytes | None, map_urls, ref
     assert (await client.post(f"{P}/products/{pid}/publish", headers=admin)).status_code == 200
     if artwork is not None:
         up = await client.post(
-            f"{P}/variants/{vid}/artwork",
+            f"{P}/products/{pid}/artwork?placement=front",
             files={"file": ("a.png", artwork, "image/png")},
             headers=admin,
         )
@@ -336,31 +336,44 @@ async def _paid_order(client, admin, db, *, artwork: bytes | None, map_urls, ref
     return order, vid, slug
 
 
-async def test_fulfillment_prints_the_frozen_artwork_not_the_current_map(
+async def test_artwork_is_product_information_and_never_reaches_checkout_or_fulfillment(
     client, admin_headers, db, storage, monkeypatch
 ):
-    original = imagefiles.png(tag=b"original" * 4)
+    """A product's print file sits beside the sale, not in it: checkout freezes nothing from it
+    and the provider is sent the variant mapping's files, whatever artwork exists."""
+    art = imagefiles.png(tag=b"artwork" * 4)
     order, vid, slug = await _paid_order(
-        client, admin_headers, db, artwork=original, map_urls=["https://old.example/map.png"]
+        client, admin_headers, db, artwork=art, map_urls=["https://files.example/a.png"]
     )
-    frozen_key = next(iter(storage))
+    assert len(storage) == 1  # the print file was stored...
+    assert await db.scalar(select(func.count()).select_from(OrderArtwork)) == 0  # ...not frozen
 
-    # After the sale: new artwork is uploaded and the mapping is repointed.
-    replacement = await client.post(
-        f"{P}/variants/{vid}/artwork",
-        files={"file": ("b.png", imagefiles.png(tag=b"replacement" * 4), "image/png")},
-        headers=admin_headers,
-    )
-    assert replacement.status_code == 201
+    # After the sale a different file is uploaded and the mapping is repointed.
     await _map_all(client, admin_headers, vid, ["https://new.example/mutable.png"])
 
     _Capture.orders = []
     monkeypatch.setattr(registry, "get", lambda name: _Capture())
     fulfillment = await fulfillment_service.route(db, UUID(order["id"]), "admin:pytest")
 
-    sent = _Capture.orders[0].lines[0].files
-    assert sent == [f"https://signed.example/{frozen_key}?ttl=86400"]
-    assert fulfillment.raw["files_source"] == {f"S-{slug}": "snapshot"}
+    assert _Capture.orders[0].lines[0].files == ["https://files.example/a.png"]
+    assert fulfillment.raw["files_source"] == {f"S-{slug}": "map_snapshot"}
+
+
+async def test_there_is_no_per_variant_artwork_and_no_order_artwork_endpoint(
+    client, admin_headers, customer_headers
+):
+    variant = "00000000-0000-0000-0000-000000000001"
+    files = {"file": ("a.png", imagefiles.png(), "image/png")}
+    up = await client.post(f"{P}/variants/{variant}/artwork", files=files, headers=admin_headers)
+    assert up.status_code in (404, 405)
+    order = await client.get(f"{P}/orders/{variant}/artwork", headers=customer_headers)
+    assert order.status_code == 404
+    grant = await client.post(
+        f"{P}/media/upload-grant",
+        json={"variant_id": variant, "content_type": "image/png", "filename": "a.png"},
+        headers=admin_headers,
+    )
+    assert grant.status_code == 422  # a grant names a product and a position
 
 
 async def test_line_without_artwork_prints_the_mapping_as_it_was_at_checkout(

@@ -22,6 +22,7 @@ from sqlalchemy import (
     UniqueConstraint,
     func,
 )
+from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -53,6 +54,36 @@ class Product(IdMixin, TimestampMixin, Base):
     images: Mapped[list[ProductImage]] = relationship(
         back_populates="product", cascade="all, delete-orphan", order_by="ProductImage.position"
     )
+    # Every artwork revision ever uploaded for this product (read-only; written through
+    # artwork_service). `artwork` below collapses them to the current file per placement.
+    artwork_revisions: Mapped[list["ArtworkAsset"]] = relationship(  # noqa: UP037
+        "ArtworkAsset",
+        primaryjoin="and_(ArtworkAsset.owner_type == 'product', "
+        "foreign(ArtworkAsset.owner_id) == Product.id)",
+        viewonly=True,
+        order_by="ArtworkAsset.created_at.desc()",
+    )
+
+    @property
+    def artwork(self) -> list["ArtworkAsset"]:  # noqa: UP037
+        """The current file per print position. Empty when revisions were not loaded
+        (a freshly created product), never a lazy load."""
+        if "artwork_revisions" in sa_inspect(self).unloaded:
+            return []
+        from domains.catalog.artwork_service import current_by_placement
+
+        return current_by_placement(list(self.artwork_revisions))
+
+    @property
+    def artwork_missing_placements(self) -> list[str]:
+        """Print positions the provider prints on that have no artwork file yet."""
+        expected = (self.metafields or {}).get("artwork_expected", []) or []
+        have = {a.placement for a in self.artwork}
+        return [p for p in expected if p not in have]
+
+    @property
+    def has_artwork(self) -> bool:
+        return bool(self.artwork)
 
 
 class Variant(IdMixin, TimestampMixin, Base):
@@ -211,3 +242,8 @@ class CurrencyRateChange(IdMixin, Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+
+
+# The Product.artwork_revisions relationship names ArtworkAsset: import it so the mapper
+# can always resolve it, whichever module a caller imported first.
+from domains.catalog.artwork_models import ArtworkAsset

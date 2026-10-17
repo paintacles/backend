@@ -1,0 +1,13 @@
+{% extends "layouts/message.html.j2" %}
+{% import "macros/ui.html.j2" as ui with context %}
+{% set eyebrow = "Order update" %}
+{% set heading = "Order " ~ order_number ~ " was delivered" %}
+{% block body %}
+{% call ui.paragraph() %}Order {{ order_number }} was delivered. Something wrong? Reply within 30 days for defects.{% endcall %}
+{% endblock %}
+{% block after_action %}
+{% if unsubscribe_url|safe_url %}
+{{ ui.spacer(28) }}
+{% call ui.meta() %}Do not want these updates? {% call ui.link(unsubscribe_url|safe_url) %}Stop these emails{% endcall %}.{% endcall %}
+{% endif %}
+{% endblock %}

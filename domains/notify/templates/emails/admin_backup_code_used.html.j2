@@ -1,0 +1,9 @@
+{% extends "layouts/message.html.j2" %}
+{% import "macros/ui.html.j2" as ui with context %}
+{% set eyebrow = "Admin console" %}
+{% set heading = "Backup code used" %}
+{% block body %}
+{% call ui.paragraph() %}Hi {{ name }},{% endcall %}
+{% call ui.paragraph() %}A backup code was just used to sign in to your admin account. You have {{ remaining }} left.{% endcall %}
+{% call ui.paragraph() %}If this was not you, change your password and tell an owner right away.{% endcall %}
+{% endblock %}

@@ -1,0 +1,16 @@
+{% extends "layouts/message.html.j2" %}
+{% import "macros/ui.html.j2" as ui with context %}
+{% set eyebrow = "Receipt" %}
+{% set heading = "Thanks " ~ name ~ ", payment received" %}
+{% block body %}
+{% call ui.meta() %}Receipt {{ invoice_number }} &middot; Order {{ order_number }} &middot; {{ date }}{% endcall %}
+{{ ui.spacer(24) }}
+{{ ui.line_items(lines) }}
+{{ ui.spacer(16) }}
+{% set pairs = [("Subtotal", subtotal)] %}
+{% if discount_raw %}
+{% set pairs = pairs + [("Discount", "-" ~ discount)] %}
+{% endif %}
+{% set pairs = pairs + [("Shipping", shipping), ("Tax (" ~ tax_rule ~ ")", tax)] %}
+{{ ui.totals(pairs, "Total paid", total) }}
+{% endblock %}

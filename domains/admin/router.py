@@ -13,13 +13,15 @@ from core.errors import AppError
 from core.pagination import PaginatedResponse, PaginationParams, pagination
 from core.rate_limit import limit
 from core.security import TokenPayload
-from domains.admin import service
+from domains.admin import audit, service
+from domains.admin.deps import current_admin
 from domains.admin.errors import (
     OverrideNotAllowedError,
     RateChangeTooLargeError,
     UnconfirmedError,
     UnsupportedRateCurrencyError,
 )
+from domains.admin.models import Admin
 from domains.admin.schemas import (
     AdminCustomerDetail,
     AdminCustomerSummary,
@@ -142,7 +144,7 @@ def _sync_report(product_id: UUID, slug: str, report: dict) -> SyncReport:
 async def printify_import(
     request: Request,
     body: PrintifyImportRequest,
-    payload: TokenPayload = Depends(require_admin),
+    admin: Admin = Depends(current_admin),
     db: AsyncSession = Depends(get_db),
 ) -> SyncReport:
     """Import a Printify shop product (content + availability, one pass)."""
@@ -160,7 +162,7 @@ async def printify_import(
             body.printify_product_id,
             body.reason,
             body.confirmed,
-            actor=f"admin:{payload.sub}",
+            actor=f"admin:{admin.id}",
             mirror_images=body.mirror_images,
         )
     except (SlugConflictError, SkuConflictError) as exc:
@@ -177,6 +179,16 @@ async def printify_import(
         raise AppError(
             status.HTTP_503_SERVICE_UNAVAILABLE, "provider_unconfigured", str(exc)
         ) from exc
+    await audit.record(
+        db,
+        admin,
+        "printify_imported",
+        "product",
+        product.id,
+        printify_product_id=body.printify_product_id,
+        reason=body.reason,
+        mirror_images=body.mirror_images,
+    )
     return _sync_report(product.id, product.slug, report)
 
 
@@ -186,7 +198,7 @@ async def printify_refresh(
     request: Request,
     product_id: UUID,
     body: SyncRequest,
-    payload: TokenPayload = Depends(require_admin),
+    admin: Admin = Depends(current_admin),
     db: AsyncSession = Depends(get_db),
 ) -> SyncReport:
     """Content sync: changed rows only, merchandising untouched."""
@@ -199,7 +211,7 @@ async def printify_refresh(
             product_id,
             body.reason,
             body.confirmed,
-            actor=f"admin:{payload.sub}",
+            actor=f"admin:{admin.id}",
             mirror_images=body.mirror_images,
         )
     except ProductNotFoundError as exc:
@@ -216,6 +228,15 @@ async def printify_refresh(
         raise AppError(
             status.HTTP_503_SERVICE_UNAVAILABLE, "provider_unconfigured", str(exc)
         ) from exc
+    await audit.record(
+        db,
+        admin,
+        "printify_refreshed",
+        "product",
+        product.id,
+        reason=body.reason,
+        mirror_images=body.mirror_images,
+    )
     return _sync_report(product.id, product.slug, report)
 
 
@@ -225,7 +246,7 @@ async def printify_availability(
     request: Request,
     product_id: UUID,
     body: ReasonedRequest,
-    payload: TokenPayload = Depends(require_admin),
+    admin: Admin = Depends(current_admin),
     db: AsyncSession = Depends(get_db),
 ) -> SyncReport:
     """Availability sync: flags + inventory levels only, no content writes."""
@@ -234,7 +255,7 @@ async def printify_availability(
 
     try:
         product, report = await service.printify_availability(
-            db, product_id, body.reason, body.confirmed, actor=f"admin:{payload.sub}"
+            db, product_id, body.reason, body.confirmed, actor=f"admin:{admin.id}"
         )
     except ProductNotFoundError as exc:
         raise AppError(status.HTTP_404_NOT_FOUND, "product_not_found", str(exc)) from exc
@@ -244,6 +265,9 @@ async def printify_availability(
         raise AppError(
             status.HTTP_503_SERVICE_UNAVAILABLE, "provider_unconfigured", str(exc)
         ) from exc
+    await audit.record(
+        db, admin, "printify_availability_synced", "product", product.id, reason=body.reason
+    )
     return _sync_report(product.id, product.slug, report)
 
 
@@ -253,13 +277,13 @@ async def set_currency_rate(
     request: Request,
     currency: str,
     body: CurrencyRateRequest,
-    payload: TokenPayload = Depends(require_admin),
+    admin: Admin = Depends(current_admin),
     db: AsyncSession = Depends(get_db),
 ) -> CurrencyRateResponse:
     """Set the rate that derives a currency's prices from USD (units per 1 USD)."""
     _ = request
     try:
-        return await service.set_currency_rate(
+        rate = await service.set_currency_rate(
             db,
             currency.upper(),
             body.per_usd,
@@ -267,7 +291,7 @@ async def set_currency_rate(
             body.reason,
             body.confirmed,
             body.allow_large_change,
-            actor=f"admin:{payload.sub}",
+            actor=f"admin:{admin.id}",
         )
     except UnsupportedRateCurrencyError as exc:
         raise AppError(
@@ -280,6 +304,16 @@ async def set_currency_rate(
         raise AppError(status.HTTP_409_CONFLICT, "rate_change_too_large", str(exc)) from exc
     except UnconfirmedError as exc:
         raise AppError(status.HTTP_422_UNPROCESSABLE_CONTENT, "unconfirmed", str(exc)) from exc
+    await audit.record(
+        db,
+        admin,
+        "currency_rate_set",
+        "currency",
+        currency.upper(),
+        per_usd=str(body.per_usd),
+        reason=body.reason,
+    )
+    return rate
 
 
 @router.get("/currency-rates", response_model=CurrencyRatesResponse)
