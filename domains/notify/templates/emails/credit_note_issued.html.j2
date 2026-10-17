@@ -1,0 +1,10 @@
+{% extends "layouts/message.html.j2" %}
+{% import "macros/ui.html.j2" as ui with context %}
+{% set eyebrow = "Credit note" %}
+{% set heading = "Refund of " ~ amount ~ " issued" %}
+{% block body %}
+{% call ui.meta() %}Credit note {{ credit_note_number }} for receipt {{ invoice_number }} &middot; Order {{ order_number }} &middot; {{ date }}{% endcall %}
+{% call ui.paragraph() %}Card refunds can take 3 to 15 days to appear, depending on your bank.{% endcall %}
+{{ ui.spacer(20) }}
+{{ ui.totals([("Includes tax", tax)], "Refunded", amount) }}
+{% endblock %}

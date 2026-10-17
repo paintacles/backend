@@ -11,8 +11,8 @@ from sqlalchemy import select, update
 from core.config import ConfigError, frontend_base_url
 from core.security import Role, issue_token
 from domains.customers.models import AuthSession, AuthToken, Customer
+from domains.notify.rendering import render
 from domains.ops.models import TaskOutbox
-from shared.notify_templates import render
 from tests.support import register
 from tests.test_cart_quote_checkout import _address, _cart, _checkout, _product
 

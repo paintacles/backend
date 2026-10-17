@@ -14,9 +14,7 @@ from domains.notify.models import (
     NotificationStatus,
     SuppressionReason,
 )
-from shared.notify import EmailMessage, NotificationPort, NotifyError
-from shared.notify import TestNotifier as Sink
-from shared.notify_templates import (
+from domains.notify.registry import (
     ACCOUNT_SECURITY,
     CATEGORY_DEFAULTS,
     MARKETING,
@@ -24,6 +22,8 @@ from shared.notify_templates import (
     TEMPLATE_META,
     TEMPLATES,
 )
+from shared.notify import EmailMessage, NotificationPort, NotifyError
+from shared.notify import TestNotifier as Sink
 
 
 async def make_customer(db, *, marketing: bool = False) -> Customer:

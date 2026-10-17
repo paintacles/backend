@@ -12,7 +12,7 @@ import hmac
 import os
 import uuid
 
-from shared.notify_templates import CATEGORY_DEFAULTS
+from domains.notify.registry import CATEGORY_DEFAULTS
 
 _DOMAIN = b"paintacles/email-unsubscribe/v1:"
 

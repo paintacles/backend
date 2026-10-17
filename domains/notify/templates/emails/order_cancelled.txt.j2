@@ -1,0 +1,3 @@
+{% set subject = "Order " ~ order_number ~ " cancelled" %}
+{% set preheader = "Order " ~ order_number ~ " was cancelled." %}
+{% if refunded %}Order {{ order_number }} was cancelled. It had not gone to print, so your full payment is being refunded automatically. Card refunds can take 3 to 15 days to appear, depending on your bank.{% else %}Order {{ order_number }} was cancelled. You were not charged.{% endif %}

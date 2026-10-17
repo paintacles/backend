@@ -23,8 +23,40 @@ Each template has a **category**. Mandatory categories are never affected by a c
 
 There is no marketing email yet. The `marketing` choice exists so consent is recorded before the first one.
 
-The registry is `TEMPLATE_META` in `shared/notify_templates.py`. A test pins the only two optional
-templates, so making another one optional is a deliberate change.
+## Templates
+
+Each email is two files in `domains/notify/templates/emails/`: `<name>.txt.j2` (the plain text, and
+the home of the **subject** and the inbox **preview line**) and `<name>.html.j2` (the branded message).
+They are rendered by `domains/notify/rendering.py` with Jinja2:
+
+- `layouts/base.html.j2`: the shell (logo or wordmark, one white card with an amber top bar, footer,
+  dark mode). `layouts/message.html.j2`: eyebrow, heading, paragraphs, optional button. Most emails
+  only set a few variables and write their paragraphs.
+- `macros/ui.html.j2`: heading, paragraph, meta line, bulletproof button, line items, totals.
+- HTML is autoescaped, so nothing a customer typed can become markup. Text is not, so a subject never
+  carries `&amp;`.
+- **Strict.** A value a template needs and that has no default raises instead of sending a blank.
+  Optional values and their defaults are declared per template in `domains/notify/registry.py`
+  (`TEMPLATE_META`, which also holds the category and mandatory flag). A blank or null value for a key
+  that has a default counts as not given (no first name reads "Hi there,").
+- `domains/notify/samples.py` holds a realistic context for every email. It is the contract for each
+  template's inputs, the test fixture, and what the preview script renders.
+
+**Adding or changing an email:** add the pair of files, add the name to `TEMPLATE_META` and
+`SAMPLE_CONTEXTS`, and run `pytest tests/test_notify_templates.py`. It checks the subject, strict
+inputs, escaping, that text and HTML carry the same values, Outlook-safe structure, brand colours only,
+and contrast.
+
+**Previewing:** `python scripts/preview_emails.py` writes all 24 emails (HTML and text) and an index
+page to `./email-previews`. Open them in a browser; switch the system to dark mode for the dark layout.
+
+**Logo:** set `EMAIL_LOGO_URL` and `EMAIL_LOGO_DARK_URL` (https, 336 x 80 px, shown at 168 x 40; the
+dark one has cream lettering). Without both, the header is the text wordmark.
+
+**Look:** Paintacles colour system. Navy headings and primary button (amber with ink text in dark mode),
+amber only as the top bar and the eyebrow badge (never as text on a light surface), cream page, white
+card, Fraunces for headings and Hanken Grotesk for text where the client can load them (Georgia and
+Arial otherwise).
 
 ## Customer controls
 

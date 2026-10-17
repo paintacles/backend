@@ -19,8 +19,8 @@ import domains.ops.models  # noqa: F401  (the send task clears resolved dead let
 from core.base import Base
 from core.db import async_session_factory, engine
 from domains.notify import service as notify_service
+from domains.notify.rendering import render
 from shared.notify import TestNotifier, notifier_from_env
-from shared.notify_templates import render
 
 failures = []
 

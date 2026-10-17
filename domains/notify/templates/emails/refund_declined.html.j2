@@ -1,0 +1,8 @@
+{% extends "layouts/message.html.j2" %}
+{% import "macros/ui.html.j2" as ui with context %}
+{% set eyebrow = "Refund" %}
+{% set heading = "We could not approve your refund of " ~ amount %}
+{% block body %}
+{% call ui.meta() %}Order {{ order_number }} &middot; Requested {{ requested_on }}{% endcall %}
+{% call ui.paragraph() %}After review we were not able to approve this request. If you think this is a mistake or have more details, just reply to this email and we will take another look.{% endcall %}
+{% endblock %}

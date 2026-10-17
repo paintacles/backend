@@ -13,9 +13,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from core.logging import get_logger
 from domains.notify import service as notify_service
 from domains.notify import unsubscribe
+from domains.notify.registry import TEMPLATE_META
+from domains.notify.rendering import render
 from domains.ops import service as ops_service
 from shared.money import format_money
-from shared.notify_templates import TEMPLATE_META, render
 
 log = get_logger("paintacles.notify")
 

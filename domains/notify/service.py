@@ -32,8 +32,8 @@ from domains.notify.models import (
     NotificationStatus,
     SuppressionReason,
 )
+from domains.notify.registry import CATEGORY_DEFAULTS, MARKETING, TEMPLATE_META
 from shared.notify import EmailMessage, NotificationPort, NotifyError
-from shared.notify_templates import CATEGORY_DEFAULTS, MARKETING, TEMPLATE_META
 
 # What the provider's event names mean for the address. Everything not listed here (opens,
 # clicks, soft bounces, deferrals) only updates the ledger row's last_event.
