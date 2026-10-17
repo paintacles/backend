@@ -5,11 +5,11 @@ import uuid
 
 from sqlalchemy import func, select
 
+from domains.notify.rendering import render
 from domains.ops.models import DeadLetter, TaskOutbox
 from domains.payments import service as payments_service
 from domains.payments.models import RefundRequest
 from domains.payments.providers import ChargeResult
-from shared.notify_templates import render
 from tests.support import make_order, register
 from tests.test_payments_async import REDIRECT, _paid, _pay, _txn
 from workers.tasks.notify import run_send_email

@@ -1,0 +1,8 @@
+{% extends "layouts/message.html.j2" %}
+{% import "macros/ui.html.j2" as ui with context %}
+{% set eyebrow = "Refund" %}
+{% set heading = "Refund of " ~ amount ~ " on its way" %}
+{% block body %}
+{% call ui.meta() %}Order {{ order_number }} &middot; Charged {{ charged_on }}{% endcall %}
+{% call ui.paragraph() %}{% if kind == "duplicate" %}Your card was charged twice for this order. We have sent a refund for the extra charge to your card issuer. Your order is paid and is not affected.{% else %}A charge on your card did not match this order, so we could not accept it as payment. We have sent a refund to your card issuer. Your order is still unpaid, and you can pay for it again whenever you like.{% endif %} Card refunds can take 3 to 15 days to appear, depending on your bank.{% endcall %}
+{% endblock %}

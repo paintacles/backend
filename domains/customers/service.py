@@ -33,8 +33,8 @@ from domains.customers.schemas import (
     RegisterRequest,
 )
 from domains.notify import service as notify_service
+from domains.notify.registry import ACCOUNT_SECURITY, MARKETING, ORDER_MONEY, ORDER_UPDATES
 from shared import geo
-from shared.notify_templates import ACCOUNT_SECURITY, MARKETING, ORDER_MONEY, ORDER_UPDATES
 
 # What a customer cannot switch off, for the preferences screen to say so.
 ALWAYS_SENT = (ORDER_MONEY, ACCOUNT_SECURITY)

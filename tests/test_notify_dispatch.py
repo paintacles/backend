@@ -9,8 +9,8 @@ from sqlalchemy import func, select
 from domains.customers.models import Customer
 from domains.notify import service, unsubscribe
 from domains.notify.models import SuppressionReason
+from domains.notify.registry import ORDER_UPDATES, TEMPLATE_META, TEMPLATES
 from domains.ops.models import TaskOutbox
-from shared.notify_templates import ORDER_UPDATES, TEMPLATE_META, TEMPLATES
 from tests.support import register
 from workers import dispatch
 from workers.tasks.notify import run_send_email
@@ -156,7 +156,7 @@ async def test_mandatory_mail_has_no_unsubscribe_link(db):
 
 
 async def test_an_unsubscribe_url_that_is_not_https_is_not_rendered(db):
-    from shared.notify_templates import render
+    from domains.notify.rendering import render
 
     _, html, text = render(
         "order_shipped",
@@ -166,7 +166,7 @@ async def test_an_unsubscribe_url_that_is_not_https_is_not_rendered(db):
 
 
 async def test_delivered_emails_get_the_link_too(db):
-    from shared.notify_templates import render
+    from domains.notify.rendering import render
 
     _, html, text = render(
         "order_delivered", {"order_number": "PT-1", "unsubscribe_url": "https://x.example/u?t=1"}

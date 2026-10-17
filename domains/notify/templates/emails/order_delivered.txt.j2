@@ -1,0 +1,6 @@
+{% set subject = "Order " ~ order_number ~ " was delivered" %}
+{% set preheader = "Order " ~ order_number ~ " has been delivered." %}
+Order {{ order_number }} was delivered. Something wrong? Reply within 30 days for defects.
+{% if unsubscribe_url|safe_url %}
+Stop these emails: {{ unsubscribe_url|safe_url }}
+{% endif %}

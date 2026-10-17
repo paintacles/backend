@@ -1,0 +1,8 @@
+{% extends "layouts/message.html.j2" %}
+{% import "macros/ui.html.j2" as ui with context %}
+{% set eyebrow = "Refund" %}
+{% set heading = "Refund of " ~ amount ~ " approved" %}
+{% block body %}
+{% call ui.meta() %}Order {{ order_number }} &middot; Requested {{ requested_on }}{% endcall %}
+{% call ui.paragraph() %}We approved your refund request and sent it to your card issuer. Card refunds can take 3 to 15 days to appear, depending on your bank. We will email a credit note when it completes.{% endcall %}
+{% endblock %}

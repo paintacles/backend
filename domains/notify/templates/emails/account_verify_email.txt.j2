@@ -1,0 +1,11 @@
+{% set subject = "Welcome to Paintacles: confirm your email" if welcome else "Confirm your email" %}
+{% set preheader = "Confirm your email address to finish setting up your account." %}
+{% if welcome %}Welcome, {{ name }}. Your account is ready.{% else %}Hi {{ name }},{% endif %}
+
+Confirm your email address so we can send you your order updates and receipts. The link works for {{ valid_hours }} hours.
+
+If you did not create this account you can ignore this email.
+{% if link|safe_url %}
+
+{{ link|safe_url }}
+{% endif %}
