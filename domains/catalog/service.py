@@ -6,6 +6,7 @@ only this unit. Pre-checks give friendly errors fast; the catch guards the
 check-then-insert race.
 """
 
+import time
 from datetime import UTC, datetime
 from uuid import UUID
 
@@ -325,6 +326,45 @@ async def remove_member(db: AsyncSession, collection_id: UUID, product_id: UUID)
         raise MemberNotFoundError(collection.id, product_id)
 
 
+# Which products a smart collection matches, remembered per (collection, catalog version) so a
+# public GET does not page the whole catalog through the rule every time. The version comes
+# from the database (see repository.catalog_version), so every instance agrees and a change to
+# any product or variant starts a fresh scan. The TTL is only a ceiling for the one case the
+# version cannot see: a transaction that began before a newer write but committed after it
+# (Postgres stamps updated_at with the transaction start).
+_MATCH_TTL_SECONDS = 60.0
+_MATCH_CACHE_MAX = 256
+_matches: dict[tuple, tuple[float, list[tuple[UUID, ProductStatus]]]] = {}
+
+
+def clear_match_cache() -> None:
+    _matches.clear()
+
+
+async def _smart_matches(
+    db: AsyncSession, collection: Collection
+) -> list[tuple[UUID, ProductStatus]]:
+    """(id, status) of every product the rule matches, newest first. Status stays in the entry
+    so the cache is shared by admins (all statuses) and the public (active only)."""
+    key = (collection.id, collection.updated_at, await repository.catalog_version(db))
+    now = time.monotonic()
+    hit = _matches.get(key)
+    if hit is not None and now - hit[0] < _MATCH_TTL_SECONDS:
+        return hit[1]
+    matches = collection_rules.matcher(collection.rule)
+    found: list[Product] = []
+    async for chunk in repository.iter_products(db):
+        found.extend(p for p in chunk if matches(p))
+    found.sort(key=lambda p: (_utc(p.created_at), p.id), reverse=True)
+    entry = [(p.id, p.status) for p in found]
+    for stale in [k for k in _matches if k[0] == collection.id]:
+        del _matches[stale]  # older versions of this collection can never be asked for again
+    if len(_matches) >= _MATCH_CACHE_MAX:
+        _matches.pop(next(iter(_matches)))
+    _matches[key] = (now, entry)
+    return entry
+
+
 async def collection_products(
     db: AsyncSession,
     collection: Collection,
@@ -335,21 +375,20 @@ async def collection_products(
     """A collection's products, newest-first for smart ones, member order for manual.
 
     `status` limits to products in that state (the public passes ACTIVE).
-    Smart collections are evaluated on read by paging the catalog through the
-    rule: cost grows with catalog size, which is small for print-on-demand and
-    keeps membership always current with no stored copy to drift.
+    Smart collections are evaluated by paging the catalog through the rule, so membership is
+    always current with no stored copy to drift; the matching ids are cached per catalog
+    version (see _smart_matches) and only the requested page is loaded.
     """
     if not collection.smart:
         return await repository.list_collection_members(
             db, collection.id, page_size, (page - 1) * page_size, status
         )
-    matches = collection_rules.matcher(collection.rule)
-    found: list[Product] = []
-    async for chunk in repository.iter_products(db):
-        found.extend(p for p in chunk if (status is None or p.status == status) and matches(p))
-    found.sort(key=lambda p: (_utc(p.created_at), p.id), reverse=True)
+    visible = [
+        pid for pid, st in await _smart_matches(db, collection) if status is None or st == status
+    ]
     start = (page - 1) * page_size
-    return found[start : start + page_size], len(found)
+    items = await repository.get_products_by_ids(db, visible[start : start + page_size])
+    return items, len(visible)
 
 
 # --- variants ---------------------------------------------------------------------------

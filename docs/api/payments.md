@@ -64,7 +64,6 @@ Body: `application/json`. Unknown fields are rejected (`422`). Provide exactly o
   "currency": "USD",
   "status": "requires_action",
   "provider": "flutterwave",
-  "provider_ref": null,
   "attempt": 1,
   "failure_code": null,
   "next_action": {"type": "redirect_url", "url": "https://bank.example/3ds?token=..."},
@@ -80,7 +79,6 @@ Body: `application/json`. Unknown fields are rejected (`422`). Provide exactly o
 | `attempt` | integer | 1 to 5. A new attempt starts after a failed one |
 | `failure_code` | string \| null | Present when `status` is `failed`: `declined`, `card_expired`, `card_invalid`, `insufficient_funds`, `rejected`, `abandoned`, `expired`, `review_resolved` (a frozen charge was dealt with; pay again) or another short machine code. Show a generic message; do not parse |
 | `next_action` | object \| null | Present when `status` is `requires_action`. See below |
-| `provider_ref` | string \| null | Set once confirmed. Opaque |
 
 `next_action.type` values:
 

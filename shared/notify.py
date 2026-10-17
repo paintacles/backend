@@ -9,6 +9,7 @@ No token dance: the key is static until revoked. 429 = rate limit;
 """
 
 import os
+import re
 from collections.abc import Mapping
 
 import httpx2
@@ -18,6 +19,15 @@ TIMEOUT = httpx2.Timeout(10.0, connect=5.0)
 
 class NotifyError(Exception):
     pass
+
+
+def mask_email(address: str) -> str:
+    """`alice@example.com` -> `a***@example.com`: enough to tell two failures apart in an
+    operator's list without keeping anyone's address."""
+    local, sep, domain = address.partition("@")
+    if not sep:
+        return "***"
+    return f"{local[:1]}***@{domain}"
 
 
 class EmailMessage:
@@ -44,6 +54,16 @@ class TestNotifier(NotificationPort):
     async def send_email(self, message: EmailMessage) -> str:
         self.sent.append(message)
         return f"test_{len(self.sent)}"
+
+
+def _brevo_error_code(response: httpx2.Response) -> str:
+    """Brevo's machine code for a failed send (`invalid_parameter`, ...), else `unknown`."""
+    try:
+        code = response.json().get("code")
+    except ValueError, AttributeError:
+        return "unknown"
+    text = re.sub(r"[^a-z0-9_]", "_", str(code or "").lower())[:40].strip("_")
+    return text or "unknown"
 
 
 class BrevoNotifier(NotificationPort):
@@ -79,14 +99,17 @@ class BrevoNotifier(NotificationPort):
         if response.status_code == 429:
             raise NotifyError("brevo rate limited")
         if response.status_code >= 400:
-            raise NotifyError(f"brevo send failed: {response.status_code} {response.text[:300]}")
+            # Status and Brevo's error code only: the body can echo the recipient or the message.
+            raise NotifyError(
+                f"brevo send failed: {response.status_code} {_brevo_error_code(response)}"
+            )
         try:
             body = response.json()
         except ValueError as exc:
             raise NotifyError("brevo returned non-JSON") from exc
-        message_id = str(body.get("messageId", ""))
+        message_id = str(body.get("messageId", "")) if isinstance(body, dict) else ""
         if not message_id:
-            raise NotifyError(f"brevo returned no message id: {str(body)[:300]}")
+            raise NotifyError("brevo returned no message id")
         return message_id
 
 

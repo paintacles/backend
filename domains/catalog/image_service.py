@@ -12,7 +12,6 @@ back on until `renditions` is filled.
 import asyncio
 import hashlib
 import logging
-from urllib.parse import urlsplit
 
 import httpx2
 from sqlalchemy import select
@@ -22,7 +21,7 @@ from core.config import image_max_pixels, image_max_source_bytes, image_renditio
 from domains.catalog.models import ProductImage
 from domains.catalog.schemas import _allowed_image_hosts
 from domains.ops import service as ops_service
-from shared import images
+from shared import images, safe_fetch
 from shared.storage import r2
 from shared.storage.errors import StorageError
 
@@ -62,42 +61,20 @@ async def requeue_product(db: AsyncSession, product_id: object) -> int:
 
 
 async def fetch_source(url: str) -> bytes:
-    """Download an allowed https image, never following redirects and never reading more than
-    the size ceiling."""
-    parts = urlsplit(url)
-    host = (parts.hostname or "").lower()
-    if (
-        parts.scheme != "https"
-        or parts.username
-        or parts.password
-        or host not in _allowed_image_hosts()
-    ):
-        raise images.ImageRejected("host_not_allowed", "the image host is not allowed")
-    ceiling = image_max_source_bytes()
+    """Download an allowed https image: never following redirects and never reading more than
+    the size ceiling (see shared.safe_fetch)."""
     try:
-        async with (
-            httpx2.AsyncClient(follow_redirects=False, timeout=_TIMEOUT) as client,
-            client.stream("GET", url) as response,
-        ):
-            if response.status_code >= 500 or response.status_code == 429:
-                raise TransientImageError(f"source answered {response.status_code}")
-            if response.status_code != 200:
-                raise images.ImageRejected(
-                    "source_unavailable", f"source answered {response.status_code}"
-                )
-            declared = int(response.headers.get("content-length") or 0)
-            if declared > ceiling:
-                raise images.ImageRejected("too_large", "the image file is too large")
-            chunks: list[bytes] = []
-            total = 0
-            async for chunk in response.aiter_bytes():
-                total += len(chunk)
-                if total > ceiling:
-                    raise images.ImageRejected("too_large", "the image file is too large")
-                chunks.append(chunk)
-    except httpx2.HTTPError as exc:
-        raise TransientImageError(f"{type(exc).__name__}") from exc
-    return b"".join(chunks)
+        data, _ = await safe_fetch.fetch(
+            url,
+            allowed_hosts=_allowed_image_hosts(),
+            max_bytes=image_max_source_bytes(),
+            timeout=_TIMEOUT,
+        )
+    except safe_fetch.FetchRejected as exc:
+        raise images.ImageRejected(exc.code, exc.message) from exc
+    except safe_fetch.FetchTransient as exc:
+        raise TransientImageError(str(exc)) from exc
+    return data
 
 
 async def _build(image: ProductImage) -> None:

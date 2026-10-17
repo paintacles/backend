@@ -44,6 +44,7 @@ RESERVED_VARIANT_ATTRS = frozenset(
         "economy_eligible",
     }
 )
+MAX_DESCRIPTION_CHARS = 20_000
 MAX_METAFIELDS_BYTES = 16_384
 MAX_ATTRIBUTES_BYTES = 4_096
 
@@ -191,7 +192,7 @@ class ImageCreate(BaseModel):
     url: str = Field(..., min_length=1, max_length=2048)
     alt: str | None = Field(None, max_length=255)
     variant_id: UUID | None = None
-    position: int = Field(0, ge=0)
+    position: int = Field(0, ge=0, le=INT4_MAX)
 
     @field_validator("url")
     @classmethod
@@ -232,7 +233,7 @@ class ImageResponse(BaseModel):
 class ProductCreate(BaseModel):
     slug: str = Field(..., min_length=1, max_length=255, pattern=SLUG_PATTERN)
     title: str = Field(..., min_length=1, max_length=255)
-    description: str | None = None
+    description: str | None = Field(None, max_length=MAX_DESCRIPTION_CHARS)
     metafields: dict = Field(default_factory=dict)
     variants: list[VariantCreate] = Field(default_factory=list, max_length=100)
 
@@ -246,7 +247,7 @@ class ProductCreate(BaseModel):
 
 class ProductUpdate(BaseModel):
     title: str | None = Field(None, min_length=1, max_length=255)
-    description: str | None = None
+    description: str | None = Field(None, max_length=MAX_DESCRIPTION_CHARS)
     metafields: dict | None = None
 
     @field_validator("metafields")

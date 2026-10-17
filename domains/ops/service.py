@@ -13,6 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domains.ops.models import DeadLetter, OutboxStatus, TaskOutbox
+from shared.notify import mask_email
 
 
 async def _find(db: AsyncSession, task_name: str, dedupe_key: str) -> DeadLetter | None:
@@ -117,6 +118,19 @@ async def claim_due(db: AsyncSession, worker_id: str, limit: int = 10) -> list[T
     return rows
 
 
+def _failure_payload(task_name: str, payload: dict) -> dict:
+    """What the dead letter keeps of a failed task. An email task carries the whole rendered
+    message (recipient, text, live links); the dead letter is an operator's alert list and is
+    never replayed from, so it keeps a masked recipient and the subject only."""
+    if task_name != "notify.send_email":
+        return payload
+    return {
+        "dedupe_key": payload.get("dedupe_key"),
+        "to": mask_email(str(payload.get("to_email", ""))),
+        "subject": payload.get("subject"),
+    }
+
+
 async def complete(db: AsyncSession, outbox_id: UUID, ok: bool, error: str | None = None) -> None:
     row = await db.get(TaskOutbox, outbox_id)
     if row is None:
@@ -124,17 +138,22 @@ async def complete(db: AsyncSession, outbox_id: UUID, ok: bool, error: str | Non
     row.status = OutboxStatus.DONE if ok else OutboxStatus.FAILED
     if error:
         await record_failure(
-            db, f"outbox:{row.task_name}", row.dedupe_key or str(row.id), error, row.payload
+            db,
+            f"outbox:{row.task_name}",
+            row.dedupe_key or str(row.id),
+            error,
+            _failure_payload(row.task_name, row.payload),
         )
 
 
 async def forget_recipient(db: AsyncSession, email: str) -> int:
-    """Drop the finished email tasks addressed to someone who deleted their account (their
-    rendered messages hold their name and address). Unsent ones stay until they go out."""
+    """Drop the finished and failed-for-good email tasks addressed to someone who deleted their
+    account (their rendered messages hold their name and address). Unsent ones stay until they
+    go out."""
     result = await db.execute(
         delete(TaskOutbox).where(
             TaskOutbox.task_name == "notify.send_email",
-            TaskOutbox.status == OutboxStatus.DONE,
+            TaskOutbox.status.in_((OutboxStatus.DONE, OutboxStatus.FAILED)),
             TaskOutbox.payload["to_email"].as_string() == email,
         )
     )
@@ -142,12 +161,15 @@ async def forget_recipient(db: AsyncSession, email: str) -> int:
 
 
 async def purge_finished(db: AsyncSession, older_than: timedelta) -> int:
-    """Finished outbox rows have done their job; the rendered emails in them (some carrying
-    live links until they expire) should not be kept."""
+    """Outbox rows that are over have done their job; the rendered emails in them (some carrying
+    live links until they expire) should not be kept. Over means done, or failed for good: a
+    failed row past the retention window is long past every link's lifetime, and its failure
+    already lives in the dead letters. Pending and claimed rows are live work and stay."""
     cutoff = datetime.now(UTC) - older_than
     result = await db.execute(
         delete(TaskOutbox).where(
-            TaskOutbox.status == OutboxStatus.DONE, TaskOutbox.updated_at < cutoff
+            TaskOutbox.status.in_((OutboxStatus.DONE, OutboxStatus.FAILED)),
+            TaskOutbox.updated_at < cutoff,
         )
     )
     return result.rowcount or 0

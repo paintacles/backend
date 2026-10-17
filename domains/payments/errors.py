@@ -108,8 +108,9 @@ class RefundRequestNotOpenError(Exception):
 
 
 class TooManyRefundRequestsError(Exception):
-    def __init__(self, payment_id: UUID, limit: int) -> None:
-        super().__init__(f"too many open refund requests (limit {limit}): {payment_id}")
+    def __init__(self, payment_id: UUID, limit: int, *, per_day: bool = False) -> None:
+        what = "refund requests in 24 hours" if per_day else "open refund requests"
+        super().__init__(f"too many {what} (limit {limit}): {payment_id}")
         self.payment_id = payment_id
         self.limit = limit
 

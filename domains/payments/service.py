@@ -716,6 +716,7 @@ async def _flag_mismatch(
 
 
 MAX_OPEN_REFUND_REQUESTS = 5
+MAX_REFUND_REQUESTS_PER_DAY = 10  # asking and withdrawing in a loop writes an order event each time
 
 
 def _need_confirmation(confirmed: bool) -> None:
@@ -758,6 +759,15 @@ async def _create_refund_request(
     )
     if open_count >= MAX_OPEN_REFUND_REQUESTS:
         raise TooManyRefundRequestsError(payment.id, MAX_OPEN_REFUND_REQUESTS)
+    # Only a customer's own asks are counted: a system request for a paid order that cannot
+    # ship must always go through.
+    if actor.startswith("customer:") and (
+        await repository.requests_created_since(
+            db, payment.id, datetime.now(UTC) - timedelta(hours=24)
+        )
+        >= MAX_REFUND_REQUESTS_PER_DAY
+    ):
+        raise TooManyRefundRequestsError(payment.id, MAX_REFUND_REQUESTS_PER_DAY, per_day=True)
     # Pending requests count against the ask so duplicates and overlaps are refused
     # up front; the authoritative cap is re-checked at approval.
     if amount_minor > payment.amount_minor - reserved - open_amount:
