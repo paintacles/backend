@@ -346,3 +346,28 @@ async def run_purge_wrapper() -> dict:
 
 
 purge_outbox = broker.task(task_name="sync.purge_outbox")(run_purge_wrapper)
+
+
+async def run_image_renditions(db: AsyncSession) -> dict:
+    """Resize pending product images (one batch; chains itself while work remains)."""
+    from domains.catalog import image_service
+
+    return await image_service.process_pending(db)
+
+
+async def run_image_renditions_wrapper() -> dict:
+    async with async_session_factory() as session:
+        try:
+            report = await run_image_renditions(session)
+            await session.commit()
+            return report
+        except Exception as exc:
+            await session.rollback()
+            await ops_service.record_failure(
+                session, "catalog.image_renditions", "sweep", f"{type(exc).__name__}: {exc}", {}
+            )
+            await session.commit()
+            raise
+
+
+image_renditions = broker.task(task_name="catalog.image_renditions")(run_image_renditions_wrapper)

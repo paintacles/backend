@@ -92,10 +92,11 @@ def storage_key(data: bytes, extension: str) -> str:
     return storage_key_for_digest(hashlib.sha256(data).hexdigest(), extension)
 
 
-def put_bytes(key: str, data: bytes, content_type: str) -> None:
+def put_bytes(key: str, data: bytes, content_type: str, cache_control: str | None = None) -> None:
     _, bucket, _, _ = _config()
+    extra = {"CacheControl": cache_control} if cache_control else {}
     try:
-        _client().put_object(Bucket=bucket, Key=key, Body=data, ContentType=content_type)
+        _client().put_object(Bucket=bucket, Key=key, Body=data, ContentType=content_type, **extra)
     except (BotoCoreError, ClientError) as exc:
         log.error("r2 put_object failed: %s", exc)
         raise StorageUnavailableError() from exc
@@ -272,8 +273,10 @@ async def adelete_object(key: str) -> None:
     await asyncio.to_thread(delete_object, key)
 
 
-async def aput_bytes(key: str, data: bytes, content_type: str) -> None:
-    await asyncio.to_thread(put_bytes, key, data, content_type)
+async def aput_bytes(
+    key: str, data: bytes, content_type: str, cache_control: str | None = None
+) -> None:
+    await asyncio.to_thread(put_bytes, key, data, content_type, cache_control)
 
 
 async def aget_bytes(key: str) -> bytes:

@@ -25,8 +25,8 @@ from datetime import UTC, datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domains.catalog import image_service, rules
 from domains.catalog import repository as catalog_repo
-from domains.catalog import rules
 from domains.catalog.errors import ProviderPayloadError, SkuConflictError
 from domains.catalog.models import Product, ProductImage, Variant
 from shared.fx import FxRate
@@ -359,7 +359,17 @@ def present_public(product: Product, rate: FxRate | None = None, currency: str =
             (v["price_minor"] for v in variants if v["available"]), default=None
         ),
         "variants": sorted(variants, key=lambda v: v["position"]),
-        "images": [{"url": i.url, "alt": i.alt, "position": i.position} for i in product.images],
+        "images": [
+            {
+                "url": i.url,
+                "alt": i.alt,
+                "position": i.position,
+                "width": i.width_px,
+                "height": i.height_px,
+                "renditions": list(i.renditions or []),
+            }
+            for i in product.images
+        ],
     }
 
 
@@ -468,6 +478,7 @@ async def import_printify_product(
         db.add(
             ProductImage(product_id=product.id, url=url, alt=img["mockup_id"], position=position)
         )
+    await image_service.kick(db)
     meta = dict(product.metafields or {}) if isinstance(product.metafields, dict) else {}
     images_meta = dict(meta.get("images_meta", {}) or {})
     images_meta.update(
@@ -756,6 +767,7 @@ async def _reconcile_images(
             touched += 1
     if touched:
         await db.flush()
+        await image_service.kick(db)
     stash = dict(meta)
     stash["mirrored_ids"] = sorted(mirrored_ids)
     stash["mirrored"] = len(mirrored_ids)

@@ -33,6 +33,9 @@ async def main() -> None:
     # Backstop for the per-order release task (primary path: the outbox row written when
     # payment is confirmed). Serverless mirror: POST /internal/sync/release-held-orders.
     await sync.release_held_orders.schedule_by_cron(source, "*/15 * * * *")
+    # Resize any product image still waiting (primary path: kicked when images are added).
+    # Serverless mirror: POST /internal/sync/image-renditions.
+    await sync.image_renditions.schedule_by_cron(source, "*/10 * * * *")
     # Finished outbox rows (rendered emails) are deleted after two weeks.
     # Serverless mirror: POST /internal/sync/purge-outbox.
     await sync.purge_outbox.schedule_by_cron(source, "0 4 * * *")

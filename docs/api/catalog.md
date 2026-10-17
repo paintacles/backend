@@ -24,6 +24,7 @@ token, 403 for non-admins).
 | POST | `/products/{id}/archive` | admin | none | 200 archived | 401/403, 404, 409 `illegal_transition` |
 | DELETE | `/products/{id}` | admin | none | 204 (drafts only) | 401/403, 404, 409 `illegal_transition` |
 | POST | `/products/{id}/images` | admin | `ImageCreate` | 201 image | 401/403, 404, 422 `image_variant_mismatch` / validation |
+| POST | `/products/{id}/images/renditions` | admin | none | 202 `{queued: n}`. Rebuilds the resized copies of all the product's images | 401/403, 404 |
 
 `page >= 1`, `1 <= page_size <= 100`; anything else is a 422 envelope.
 
@@ -228,3 +229,35 @@ always the USD base.
 
 - Added `currency`, `compare_at_minor`, `unavailable_reason` per variant, and `available`,
   `price_from_minor`, `currency` per product in the public view; added `?currency=`.
+
+## Resized images (`renditions`)
+
+Every image in a product response (`images[]`, on admin and storefront reads) carries the original and
+web-sized copies:
+
+```json
+{"url": "https://…/front.jpg", "alt": "front", "position": 0, "width": 2400, "height": 1600,
+ "renditions": [{"width": 320, "height": 213, "url": "https://cdn…/renditions/ab12…/320.webp"},
+                {"width": 640, "height": 427, "url": "…/640.webp"},
+                {"width": 1024, "height": 683, "url": "…/1024.webp"},
+                {"width": 1600, "height": 1067, "url": "…/1600.webp"}]}
+```
+
+- Renditions are **WebP**, smallest first, never enlarged (an 800 px original gets 320, 640 and an 800 px
+  copy), with orientation applied and EXIF/GPS removed. Widths are configured with `IMAGE_RENDITION_WIDTHS`.
+- They are made shortly after an image is added or imported (a worker run, within seconds to a couple of
+  minutes; a backstop sweep runs every 10 minutes). **Until then `renditions` is `[]` and `width`/`height`
+  are `null`: use `url`.** An image that cannot be resized (not PNG/JPEG/WebP, too large, host not allowed) simply
+  stays that way; `url` always works.
+- Build `srcset` from them and pick `sizes` for your layout:
+  `srcset = renditions.map(r => `${r.url} ${r.width}w`).join(", ")`, and use `width`/`height` (or the
+  rendition's) as the intrinsic size so the page does not jump while loading.
+- Rendition URLs are content-addressed and served with `Cache-Control: public, max-age=31536000, immutable`.
+  A changed source gets new URLs, so never cache the product JSON for as long.
+- The source host must be on `IMAGE_HOST_ALLOWLIST` (or be the R2 public host). **Add Printify's mockup
+  host there**, or imported mockups stay unresized.
+
+### Changelog 2026-10-19
+
+- New: `width`, `height` and `renditions` on every image; `POST /products/{id}/images/renditions`.
+
