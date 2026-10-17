@@ -76,6 +76,10 @@ from shared.storage import r2
 
 router = APIRouter(prefix="/catalog", tags=["catalog"])
 
+# What a variant's artwork may weigh when it is posted to the API itself (the body is read into
+# memory). core.middleware.ARTWORK_BODY_LIMIT is this plus multipart framing.
+MAX_INLINE_ARTWORK_BYTES = 10 * 1024 * 1024
+
 
 def _error(status_code: int, code: str, message: str) -> AppError:
     return AppError(status_code=status_code, code=code, message=message)
@@ -571,13 +575,15 @@ async def upload_artwork(
     db: AsyncSession = Depends(get_db),
 ) -> ArtworkResponse:
     _ = request
-    # Bounded read: never pull more than one byte past the limit into memory.
-    data = await file.read(r2.MAX_BYTES + 1)
-    if len(data) > r2.MAX_BYTES:
+    # Bounded read: never pull more than one byte past the limit into memory. Larger files
+    # take the upload grant, which never passes through the app.
+    data = await file.read(MAX_INLINE_ARTWORK_BYTES + 1)
+    if len(data) > MAX_INLINE_ARTWORK_BYTES:
         raise _error(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             "artwork_rejected",
-            f"file too large: max {r2.MAX_BYTES} bytes",
+            f"file too large for a direct upload: max {MAX_INLINE_ARTWORK_BYTES} bytes; "
+            "use POST /catalog/media/upload-grant for larger files",
         )
     content_type = file.content_type or "application/octet-stream"
     try:

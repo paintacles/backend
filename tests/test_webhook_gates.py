@@ -4,6 +4,8 @@ import hashlib
 import hmac
 import json
 
+import pytest
+
 SECRET = "printify-pytest-secret"
 BODY = json.dumps({"provider": "test", "event_id": "e1", "event_type": "test"}).encode()
 HEADERS = {"Content-Type": "application/json"}
@@ -52,3 +54,48 @@ async def test_the_test_endpoint_exists_outside_production_only(client, monkeypa
     response = await client.post("/api/v1/webhooks/test", content=BODY, headers=HEADERS)
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "unknown_provider"
+
+
+# -- Printful: a shared token in the URL, since Printful signs nothing ----------------------------
+
+PRINTFUL = "/api/v1/webhooks/printful"
+
+
+async def test_printful_without_a_secret_stays_open_outside_production(client, monkeypatch):
+    monkeypatch.setenv("ENV", "local")
+    monkeypatch.delenv("PRINTFUL_WEBHOOK_SECRET", raising=False)
+    assert (await client.post(PRINTFUL, content=b"{}", headers=HEADERS)).status_code == 202
+
+
+async def test_printful_without_a_secret_fails_closed_in_production(client, monkeypatch):
+    monkeypatch.setenv("ENV", "production")
+    monkeypatch.delenv("PRINTFUL_WEBHOOK_SECRET", raising=False)
+    response = await client.post(PRINTFUL, content=b"{}", headers=HEADERS)
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "provider_unconfigured"
+
+
+@pytest.mark.parametrize("env", ["local", "production"])
+async def test_printful_needs_the_right_token_when_a_secret_is_set(client, monkeypatch, env):
+    monkeypatch.setenv("ENV", env)
+    monkeypatch.setenv("PRINTFUL_WEBHOOK_SECRET", "printful-pytest-secret")
+    for url in (PRINTFUL, f"{PRINTFUL}?token=", f"{PRINTFUL}?token=wrong", f"{PRINTFUL}?other=1"):
+        refused = await client.post(url, content=b"{}", headers=HEADERS)
+        assert refused.status_code == 401, url
+        assert refused.json()["error"]["code"] == "bad_webhook_signature"
+    accepted = await client.post(
+        f"{PRINTFUL}?token=printful-pytest-secret", content=b"{}", headers=HEADERS
+    )
+    assert accepted.status_code == 202
+
+
+async def test_a_refused_printful_post_is_not_recorded(client, db, monkeypatch):
+    from sqlalchemy import func, select
+
+    from domains.webhooks.models import ProcessedEvent
+
+    monkeypatch.setenv("PRINTFUL_WEBHOOK_SECRET", "printful-pytest-secret")
+    body = json.dumps({"provider": "test", "event_id": "never-1", "event_type": "t"}).encode()
+    await client.post(PRINTFUL, content=body, headers=HEADERS)
+    count = await db.scalar(select(func.count()).select_from(ProcessedEvent))
+    assert count == 0  # the gate runs before anything is parsed or stored

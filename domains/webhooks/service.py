@@ -47,6 +47,24 @@ def check_printify_signature(raw_body: bytes, signature: str | None) -> None:
         raise BadSharedSecretError()
 
 
+def check_printful_token(token: str | None) -> None:
+    """Printful signs nothing, so the endpoint URL carries a shared secret:
+    `/webhooks/printful?token=<PRINTFUL_WEBHOOK_SECRET>`, set as the webhook URL in Printful.
+
+    Same posture as Printify: open when the secret is unset outside production (the boot check
+    warns), a refusal in production. Constant-time compare; the secret is never logged. It
+    travels in the query string, so keep query strings out of access logs."""
+    from core.config import ConfigError, is_production
+
+    secret = os.getenv("PRINTFUL_WEBHOOK_SECRET", "")
+    if not secret:
+        if is_production():
+            raise ConfigError("PRINTFUL_WEBHOOK_SECRET is not set")
+        return
+    if not token or not hmac.compare_digest(token.encode(), secret.encode()):
+        raise BadSharedSecretError()
+
+
 def check_flutterwave_signature(raw_body: bytes, signature: str | None) -> None:
     """Verify `flutterwave-signature: base64(HMAC-SHA256(raw body, webhook secret))`.
 

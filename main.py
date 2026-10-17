@@ -22,7 +22,7 @@ from core.errors import AppError, app_error_handler, validation_error_handler
 from core.headers import SecureHeadersMiddleware
 from core.logging import configure as configure_logging
 from core.logging import get_logger
-from core.middleware import RequestIDMiddleware
+from core.middleware import BodyLimitMiddleware, RequestIDMiddleware
 from core.rate_limit import STORAGE_SOURCE, limiter, rate_limit_handler, shared_limiter
 from core.sentry import scrub_event
 from domains.account.router import router as account_router
@@ -83,6 +83,9 @@ app.add_exception_handler(AppError, app_error_handler)
 app.add_exception_handler(RequestValidationError, validation_error_handler)  # type: ignore[arg-type]
 
 origins = [o.strip() for o in os.getenv("CORS_ORIGINS", "").split(",") if o.strip()]
+# Added first, so it is the innermost user middleware: its 413 still gets CORS, security
+# headers and the request id from the layers added after it.
+app.add_middleware(BodyLimitMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=origins,  # empty allowlist = no cross-origin access
