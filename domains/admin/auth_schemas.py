@@ -19,7 +19,12 @@ def _lower(value: str) -> str:
 class AdminLogin(BaseModel):
     email: str = Field(..., min_length=3, max_length=320, pattern=EMAIL_PATTERN)
     password: str = Field(..., min_length=1, max_length=128)
-    code: str = Field(..., min_length=6, max_length=7, description="Authenticator code")
+    code: str = Field(
+        ...,
+        min_length=6,
+        max_length=16,
+        description="Authenticator code, or one of your single-use backup codes",
+    )
 
     model_config = ConfigDict(str_strip_whitespace=True)
 
@@ -49,6 +54,32 @@ class AdminTokens(BaseModel):
 
 class AdminAuthResponse(AdminTokens):
     admin: AdminProfile
+    backup_codes: list[str] = Field(
+        default_factory=list,
+        description="Single-use recovery codes, present only on the sign-in that activates the "
+        "account. Shown once: store them somewhere safe.",
+    )
+    backup_codes_remaining: int = 0
+
+
+class BackupCodesRequest(BaseModel):
+    password: str = Field(..., min_length=1, max_length=128)
+    code: str = Field(..., min_length=6, max_length=7, description="Current authenticator code")
+
+
+class BackupCodes(BaseModel):
+    backup_codes: list[str]
+
+
+class AdminSessionResponse(BaseModel):
+    """One signed-in device. `current` marks the one making this request."""
+
+    id: UUID
+    device: str | None
+    ip_address: str | None
+    created_at: datetime
+    last_used_at: datetime | None
+    current: bool = False
 
 
 class AdminRefresh(BaseModel):

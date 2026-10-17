@@ -4,6 +4,7 @@ Full settings (pydantic-settings) come with the first vertical slice.
 """
 
 import base64
+import ipaddress
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -272,6 +273,18 @@ def admin_base_url(environ: Mapping[str, str] | None = None) -> str:
     env_map = os.environ if environ is None else environ
     raw = (env_map.get("ADMIN_BASE_URL") or "").strip().rstrip("/")
     return raw or f"{frontend_base_url(environ)}/admin"
+
+
+def admin_allowed_networks(
+    environ: Mapping[str, str] | None = None,
+) -> list[ipaddress.IPv4Network | ipaddress.IPv6Network]:
+    """`ADMIN_ALLOWED_IPS`: comma-separated addresses or CIDR ranges the admin API accepts
+    requests from. Empty means no restriction. A bad entry raises ValueError."""
+    env_map = os.environ if environ is None else environ
+    raw = (env_map.get("ADMIN_ALLOWED_IPS") or "").strip()
+    return [
+        ipaddress.ip_network(part.strip(), strict=False) for part in raw.split(",") if part.strip()
+    ]
 
 
 def email_verify_hours() -> int:
