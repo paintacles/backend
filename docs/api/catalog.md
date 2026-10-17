@@ -131,7 +131,7 @@ variant with `available: false` is shown but cannot be carted or bought.
 |---|---|---|---|---|---|
 | POST | `/products/{id}/artwork?placement=front` | admin, multipart file | none | 201 product artwork | 403, 404 `product_not_found`, 422 `artwork_rejected`, 503 `storage_unavailable` |
 | POST | `/variants/{id}/artwork` | admin, multipart file | none | 201 asset | 403, 404 `variant_not_found`, 422 `artwork_rejected`, 503 `storage_unavailable` |
-| POST | `/media/upload-grant` | admin | `{variant_id, content_type, filename}` | 200 `{grant_id, storage_key, upload_url, expires_at, max_bytes}` | 401/403, 404 `variant_not_found`, 422 `artwork_rejected`, 503 `storage_unavailable` |
+| POST | `/media/upload-grant` | admin | `{variant_id, content_type, filename}` or `{product_id, placement, content_type, filename}` (exactly one owner) | 200 `{grant_id, owner_type, owner_id, placement, storage_key, upload_url, expires_at, max_bytes}` | 401/403, 404 `variant_not_found` / `product_not_found`, 422 `validation_error` / `artwork_rejected`, 503 `storage_unavailable` |
 | POST | `/media/upload-grant/{grant_id}/finalize` | admin | none | 201 asset (200 if it already existed) | 404 `grant_not_found`, 409 `upload_missing`/`grant_rejected`, 410 `grant_expired`, 422 `artwork_rejected`, 503 `storage_unavailable` |
 | GET | `/orders/{order_id}/artwork` | customer (owner) | none | 200 snapshots | 404 `order_not_found` |
 
@@ -158,19 +158,20 @@ Where the files come from:
   shirts) keeps the file used by the most variants for each position. A download that fails is
   reported (`artwork_failed`) and retried on the next refresh; it never fails the sync. When Printify
   swaps the design file, the new file becomes current.
-- **Admin upload** (`POST /products/{id}/artwork?placement=`). Same validation as variant artwork.
-  The newest upload per position is current, and a Printify sync never replaces an admin upload.
+- **Admin upload** (`POST /products/{id}/artwork?placement=`, files up to 10 MiB; bigger ones use an
+  upload grant with `product_id` and `placement`, see "Large files" below). Same validation as variant
+  artwork. The newest upload per position is current, and a Printify sync never replaces an admin upload.
   History is kept as revisions.
 
 Checkout still freezes **variant** artwork only; product artwork is not yet used when printing an order.
 
 ### What an upload must satisfy
 
-- Type: png / jpeg / webp / tiff / pdf, at most 100 MiB. **A variant's direct upload
-  (`POST /variants/{id}/artwork`) is limited to 10 MiB**: a larger file gets `422 artwork_rejected`
-  whose message points to the upload grant below, and a request body over 12 MiB is refused with
-  `413 payload_too_large` before it is read. A product's print file
-  (`POST /products/{id}/artwork`) may be up to 100 MiB. The file's leading
+- Type: png / jpeg / webp / tiff / pdf, at most 100 MiB. **A direct upload through the API
+  (`POST /variants/{id}/artwork` or `POST /products/{id}/artwork`) is limited to 10 MiB**: a larger
+  file gets `422 artwork_rejected` whose message points to the upload grant below, and a request body
+  over 12 MiB is refused with `413 payload_too_large` before it is read. Files up to 100 MiB go through
+  an upload grant, which never passes through the API. The file's leading
   bytes must match its declared type (a renamed executable is rejected).
 - **Print size.** Raster images are measured from their file header and must be
   at least `ARTWORK_MIN_PIXELS` (default 1000) on the shortest side and at most
@@ -189,16 +190,20 @@ new revision and becomes the current artwork.
 
 ### Large files: grant, upload, finalize
 
-1. `POST /media/upload-grant` for a variant returns a signed PUT URL (valid for
-   15 minutes) and a `grant_id`. The browser must send the same `Content-Type`
-   it asked for.
+1. `POST /media/upload-grant` returns a signed PUT URL (valid for
+   15 minutes) and a `grant_id`. Ask for a variant's artwork with `{variant_id, ...}`, or for one print
+   position of a product with `{product_id, placement, ...}` (`placement` is `[a-z0-9_]{1,32}`:
+   `front`, `back`, `neck_label`). Exactly one owner; `placement` goes with `product_id` only. The
+   browser must send the same `Content-Type` it asked for.
 2. The browser PUTs the file straight to storage.
 3. `POST /media/upload-grant/{grant_id}/finalize` reads the stored object back
    and only then trusts it: size, signature against the declared type, pixel
    size, and a SHA-256 hash, all pinned to the object's ETag. The validated
    object is copied to its immutable `artworks/{sha256}.{ext}` key (the copy
    fails if the object was replaced after it was checked) and registered as the
-   variant's newest revision. The staging object is deleted.
+   owner's newest revision (for a product, the newest at the grant's position, with
+   `source: "admin"`, so a Printify sync never replaces it). The staging object is deleted. The
+   response is the asset, now with `placement` (null for a variant) and `source`.
 
 Finalize is idempotent and must happen within an hour of the grant.
 `upload_missing` (409) means nothing has been uploaded yet; the grant stays

@@ -45,17 +45,14 @@ class RequestIDMiddleware:
 
 DEFAULT_BODY_LIMIT = 1024 * 1024  # JSON the API accepts is small; 1 MiB is generous
 WEBHOOK_BODY_LIMIT = 256 * 1024  # provider events; read whole to check their signature
-# Multipart artwork upload through the API. A variant's file is capped at
-# catalog.router.MAX_INLINE_ARTWORK_BYTES (plus multipart framing): bigger ones go straight to
-# storage with an upload grant. A product's print file has no grant path yet, so that route
-# keeps the storage ceiling (shared.storage.r2.MAX_BYTES, 100 MiB) plus framing.
+# Multipart artwork upload through the API (a variant's file or a product's print file): the
+# file (catalog.router.MAX_INLINE_ARTWORK_BYTES) plus the multipart framing. Bigger files go
+# straight to storage with an upload grant.
 ARTWORK_BODY_LIMIT = 12 * 1024 * 1024
-PRODUCT_ARTWORK_BODY_LIMIT = 101 * 1024 * 1024
 
 BODY_LIMIT_RULES: tuple[tuple[re.Pattern[str], int], ...] = (
     (re.compile(r"^/api/v1/webhooks(/|$)"), WEBHOOK_BODY_LIMIT),
-    (re.compile(r"^/api/v1/catalog/variants/[^/]+/artwork$"), ARTWORK_BODY_LIMIT),
-    (re.compile(r"^/api/v1/catalog/products/[^/]+/artwork$"), PRODUCT_ARTWORK_BODY_LIMIT),
+    (re.compile(r"^/api/v1/catalog/(variants|products)/[^/]+/artwork$"), ARTWORK_BODY_LIMIT),
 )
 
 

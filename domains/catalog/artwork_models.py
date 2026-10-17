@@ -79,6 +79,8 @@ class UploadGrant(IdMixin, TimestampMixin, Base):
     storage_key: Mapped[str] = mapped_column(String(1024), unique=True, nullable=False)
     owner_type: Mapped[str] = mapped_column(String(32), nullable=False)
     owner_id: Mapped[uuid.UUID] = mapped_column(nullable=False, index=True)
+    # Product artwork only: the print position the finished file will fill.
+    placement: Mapped[str | None] = mapped_column(String(32), nullable=True)
     content_type: Mapped[str] = mapped_column(String(128), nullable=False)
     created_by: Mapped[str] = mapped_column(String(255), nullable=False)
     status: Mapped[GrantStatus] = mapped_column(

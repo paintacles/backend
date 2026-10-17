@@ -9,6 +9,7 @@ variant artwork, so later re-uploads can never rewrite a sold print.
 
 import hashlib
 import logging
+import re
 import secrets
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
@@ -24,6 +25,7 @@ from domains.catalog.artwork_models import (
     OrderPrintFile,
     UploadGrant,
 )
+from domains.catalog.artwork_schemas import PLACEMENT_PATTERN
 from domains.catalog.errors import (
     GrantExpiredError,
     GrantNotFoundError,
@@ -158,8 +160,6 @@ async def upload_asset(
 
 # --- product artwork: one current file per print position ----------------------------------
 
-PLACEMENT_PATTERN = r"^[a-z0-9_]{1,32}$"
-
 
 def current_by_placement(revisions: list[ArtworkAsset]) -> list[ArtworkAsset]:
     """The newest revision per placement, in placement order. `revisions` is any
@@ -241,19 +241,33 @@ async def _expire_stale_grants(db: AsyncSession) -> int:
 
 
 async def create_grant(
-    db: AsyncSession, owner_id: UUID, content_type: str, actor: str
+    db: AsyncSession,
+    owner_id: UUID,
+    content_type: str,
+    actor: str,
+    *,
+    owner_type: str = "variant",
+    placement: str | None = None,
 ) -> tuple[UploadGrant, str]:
-    """Issue a signed upload for a variant's artwork. Returns (grant, upload_url)."""
+    """Issue a signed upload for a variant's artwork, or (owner_type "product") for one print
+    position of a product. Returns (grant, upload_url)."""
     if content_type not in r2.ALLOWED_CONTENT_TYPES:
         raise r2.StorageError(f"content type not allowed: {content_type}")
-    await _require_owner(db, "variant", owner_id)
+    if owner_type not in ("variant", "product"):
+        raise ValueError(f"no uploads for {owner_type}")
+    if owner_type == "product" and not (placement and re.fullmatch(PLACEMENT_PATTERN, placement)):
+        raise r2.StorageError("a product upload needs a print position (placement)")
+    if owner_type == "variant":
+        placement = None  # variants have no print positions
+    await _require_owner(db, owner_type, owner_id)
     await _expire_stale_grants(db)
     key = f"uploads/{secrets.token_hex(16)}"
     url = r2.presigned_upload_url(key, content_type, expires_in=GRANT_UPLOAD_TTL_SECONDS)
     grant = UploadGrant(
         storage_key=key,
-        owner_type="variant",
+        owner_type=owner_type,
         owner_id=owner_id,
+        placement=placement,
         content_type=content_type,
         created_by=actor,
         expires_at=datetime.now(UTC) + GRANT_FINALIZE_WINDOW,
@@ -325,6 +339,7 @@ async def finalize_grant(db: AsyncSession, grant_id: UUID) -> tuple[ArtworkAsset
         size=size,
         content_type=grant.content_type,
         dims=dims,
+        placement=grant.placement,
     )
     grant.status = GrantStatus.FINALIZED
     grant.asset_id = asset.id
