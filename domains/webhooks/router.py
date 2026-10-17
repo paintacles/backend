@@ -35,6 +35,12 @@ async def _ingest(provider: str, request: Request, db: AsyncSession) -> dict:
             raise AppError(
                 status.HTTP_401_UNAUTHORIZED, "bad_webhook_signature", "Bad webhook signature"
             ) from None
+        except RuntimeError:  # ConfigError: no secret in production, fail closed
+            raise AppError(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                "provider_unconfigured",
+                "Printify is not configured",
+            ) from None
     try:
         body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
     except json.JSONDecodeError, UnicodeDecodeError:
