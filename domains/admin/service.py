@@ -317,6 +317,7 @@ async def printify_import(
     actor: str,
     *,
     mirror_images: bool = False,
+    fetch_artwork: bool = True,
 ) -> tuple[object, dict]:
     """Import a Printify shop product as a new local product (content +
     availability in one pass). Provider fetch + size guide included."""
@@ -338,7 +339,7 @@ async def printify_import(
         except Exception:  # noqa: BLE001 — guide is enrichment; sync survives without it
             size_guide = None
     product, report = await printify_sync.import_printify_product(
-        db, raw, size_guide, mirror_images=mirror_images
+        db, raw, size_guide, mirror_images=mirror_images, fetch_artwork=fetch_artwork
     )
     await _availability_pass(db, product, raw)
     return product, report
@@ -352,6 +353,7 @@ async def printify_refresh(
     actor: str,
     *,
     mirror_images: bool = False,
+    fetch_artwork: bool = True,
 ) -> tuple[object, dict]:
     """Content sync for an already-imported product. No merchandising writes."""
     from domains.catalog import printify_sync
@@ -377,7 +379,7 @@ async def printify_refresh(
     # (With mirror_images the image downloads still run under it, by design.)
     product = await catalog_service.get_by_id(db, product_id, for_update=True)
     report = await printify_sync.apply_content_sync(
-        db, product, raw, size_guide, mirror_images=mirror_images
+        db, product, raw, size_guide, mirror_images=mirror_images, fetch_artwork=fetch_artwork
     )
     return product, report
 

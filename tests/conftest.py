@@ -185,6 +185,18 @@ async def _fulfillment_adapters(monkeypatch):
 
 
 @pytest_asyncio.fixture(autouse=True)
+async def _no_artwork_downloads(monkeypatch):
+    """No test downloads from Printify: the artwork fetch fails like an unreachable host
+    (tests of the artwork sync patch `_fetch_artwork` themselves)."""
+    from domains.catalog import printify_sync
+
+    async def unreachable(url, declared_type):
+        raise ValueError("artwork downloads are off in tests")
+
+    monkeypatch.setattr(printify_sync, "_fetch_artwork", unreachable)
+
+
+@pytest_asyncio.fixture(autouse=True)
 async def _rate_limits_off():
     """Rate limits are in-process and keyed by IP; tests that fire many requests would
     trip them. Tests of the limits themselves re-enable via the `rate_limits_on` fixture."""
