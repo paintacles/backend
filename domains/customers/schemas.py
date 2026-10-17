@@ -110,6 +110,17 @@ class AuthResponse(TokenResponse):
     customer: CustomerProfileResponse
 
 
+class SessionResponse(BaseModel):
+    """One signed-in device. `current` marks the one making this request."""
+
+    id: UUID
+    device: str | None
+    ip_address: str | None
+    created_at: datetime
+    last_used_at: datetime | None
+    current: bool = False
+
+
 class RefreshRequest(BaseModel):
     refresh_token: str = Field(..., min_length=20, max_length=200)
 

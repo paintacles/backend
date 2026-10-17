@@ -10,6 +10,9 @@ auth ceiling. Everything else needs a customer token; address reads are owner-sc
 | POST | `/login` | public (10/min) | `{email, password}` | 200 `{customer, token, refresh_token, expires_in}` | 401 `invalid_credentials` (email-blind) |
 | POST | `/refresh` | public (10/min) | `{refresh_token}` | 200 `{token, refresh_token, expires_in}` (the old refresh token stops working) | 401 `invalid_refresh_token` |
 | POST | `/logout` | customer | none | 204. Ends this session | 401 |
+| GET | `/me/sessions` | customer | none | 200 `[{id, device, ip_address, created_at, last_used_at, current}]`, most recently used first | 401 |
+| DELETE | `/me/sessions/{id}` | customer | none | 204. Signs that device out at once | 404 `session_not_found` |
+| DELETE | `/me/sessions` | customer | none | 204. Signs out every device except this one | 401 |
 | POST | `/logout-all` | customer | none | 204. Ends every session of the account | 401 |
 | POST | `/verify-email` | public (10/min) | `{token}` | 204. Confirms the address; works without signing in | 400 `invalid_or_expired_token` |
 | POST | `/me/verify-email/resend` | customer | none | 204 (a quiet no-op when already confirmed) | 429 `resend_too_soon` (`meta.retry_after_seconds`) |
@@ -47,6 +50,18 @@ auth ceiling. Everything else needs a customer token; address reads are owner-sc
 4. `401 invalid_refresh_token` means the same: sign in again.
 5. `POST /logout` ends the session at once (the access token stops working immediately, not
    when it expires). Clear both tokens locally after calling it.
+
+## Signed-in devices
+
+Every sign-in (sign-up, login) is one session, and `GET /me/sessions` lists the live ones as a
+device list: `device` is a short label such as "Chrome on Windows" or "Safari on iPhone" (the raw
+User-Agent is never stored), `ip_address` is where it last signed in or refreshed from,
+`last_used_at` moves forward each time the device refreshes (so it is accurate to about
+`expires_in`, not to the second), and `current` marks the device making the request. Show a "Sign out"
+button per row (`DELETE /me/sessions/{id}`; the device's tokens stop working immediately) and a
+"Sign out of all other devices" button (`DELETE /me/sessions`). Revoking the `current` row is a logout.
+Sessions that are logged out, revoked or idle past 30 days drop off the list. A customer who sees a
+device they do not recognise should also be offered a password change, which signs out all others.
 
 ## Wrong passwords and lockout
 
@@ -141,6 +156,10 @@ Editing an address re-checks it as a whole: changing only the country can fail o
 code (`error.code` is then the type above and `error.field` the field to fix).
 
 ## Changelog
+
+### 2026-10-17 (devices)
+
+- New: `GET /me/sessions`, `DELETE /me/sessions/{id}`, `DELETE /me/sessions` (signed-in device list).
 
 ### 2026-10-17 (account controls) BREAKING
 

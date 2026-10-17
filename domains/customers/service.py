@@ -35,7 +35,7 @@ from shared import geo
 
 
 async def register(
-    db: AsyncSession, data: RegisterRequest
+    db: AsyncSession, data: RegisterRequest, client: account_service.ClientInfo | None = None
 ) -> tuple[Customer, account_service.Tokens]:
     if await repository.email_taken(db, data.email):
         raise EmailTakenError(data.email)
@@ -56,11 +56,14 @@ async def register(
         raise EmailTakenError(data.email) from exc
     # One email does both jobs: it welcomes the customer and carries the confirmation link.
     await account_service.send_email_verification(db, customer, welcome=True)
-    return customer, await account_service.start_session(db, customer.id)
+    return customer, await account_service.start_session(db, customer.id, client)
 
 
 async def login(
-    db: AsyncSession, email: str, password: str
+    db: AsyncSession,
+    email: str,
+    password: str,
+    client: account_service.ClientInfo | None = None,
 ) -> tuple[Customer, account_service.Tokens]:
     customer = await repository.get_by_email(db, email)
     if customer is None:
@@ -70,7 +73,7 @@ async def login(
         await account_service.check_password(db, customer, password)
     except AccountLockedError:
         raise InvalidCredentialsError() from None  # sign-in never says which accounts exist
-    return customer, await account_service.start_session(db, customer.id)
+    return customer, await account_service.start_session(db, customer.id, client)
 
 
 async def get_profile(db: AsyncSession, customer_id: UUID) -> Customer:

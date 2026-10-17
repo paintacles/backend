@@ -12,7 +12,7 @@ from core.db import get_db
 from core.dependencies import require_customer
 from core.errors import AppError
 from core.pagination import PaginatedResponse, PaginationParams
-from core.rate_limit import limit
+from core.rate_limit import client_ip, limit
 from core.security import TokenPayload
 from domains.customers import account_service, service
 from domains.customers.errors import (
@@ -44,8 +44,10 @@ from domains.customers.schemas import (
     RefreshRequest,
     RegisterRequest,
     ResetPasswordRequest,
+    SessionResponse,
     TokenResponse,
 )
+from shared.useragent import device_label
 from shared.validation import message_for
 
 router = APIRouter(prefix="/customers", tags=["customers"])
@@ -76,6 +78,12 @@ async def _profile(db: AsyncSession, customer: Customer) -> CustomerProfileRespo
     return base
 
 
+def _client(request: Request) -> account_service.ClientInfo:
+    return account_service.ClientInfo(
+        device=device_label(request.headers.get("user-agent")), ip=client_ip(request)
+    )
+
+
 def _auth(profile: CustomerProfileResponse, tokens: account_service.Tokens) -> AuthResponse:
     return AuthResponse(
         customer=profile,
@@ -99,9 +107,8 @@ async def register(
     body: RegisterRequest,
     db: AsyncSession = Depends(get_db),
 ) -> AuthResponse:
-    _ = request
     try:
-        customer, tokens = await service.register(db, body)
+        customer, tokens = await service.register(db, body, _client(request))
     except EmailTakenError:
         raise AppError(
             status.HTTP_409_CONFLICT, "email_taken", "Email already registered"
@@ -116,9 +123,8 @@ async def login(
     body: LoginRequest,
     db: AsyncSession = Depends(get_db),
 ) -> AuthResponse:
-    _ = request
     try:
-        customer, tokens = await service.login(db, body.email, body.password)
+        customer, tokens = await service.login(db, body.email, body.password, _client(request))
     except InvalidCredentialsError:
         raise AppError(
             status.HTTP_401_UNAUTHORIZED, "invalid_credentials", "Invalid email or password"
@@ -142,9 +148,8 @@ async def refresh(
     db: AsyncSession = Depends(get_db),
 ) -> TokenResponse:
     """Trade the refresh token for a new access token and a new refresh token."""
-    _ = request
     try:
-        tokens = await account_service.refresh_session(db, body.refresh_token)
+        tokens = await account_service.refresh_session(db, body.refresh_token, _client(request))
     except InvalidRefreshTokenError:
         raise AppError(
             status.HTTP_401_UNAUTHORIZED, "invalid_refresh_token", "Sign in again"
@@ -164,6 +169,57 @@ async def logout(
     """End this session: its access and refresh tokens stop working at once."""
     _ = request
     await account_service.end_session(db, UUID(payload.sub), UUID(payload.sid or ""))
+
+
+@router.get("/me/sessions", response_model=list[SessionResponse])
+@limit("default")
+async def list_sessions(
+    request: Request,
+    payload: TokenPayload = Depends(require_customer),
+    db: AsyncSession = Depends(get_db),
+) -> list[SessionResponse]:
+    """The devices signed in to this account, most recently used first."""
+    _ = request
+    rows = await account_service.list_sessions(db, UUID(payload.sub))
+    return [
+        SessionResponse(
+            id=r.id,
+            device=r.device,
+            ip_address=r.ip_address,
+            created_at=r.created_at,
+            last_used_at=r.last_used_at,
+            current=str(r.id) == payload.sid,
+        )
+        for r in rows
+    ]
+
+
+@router.delete("/me/sessions/{session_id}", status_code=204)
+@limit("default")
+async def revoke_session(
+    request: Request,
+    session_id: UUID,
+    payload: TokenPayload = Depends(require_customer),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    """Sign one device out; its tokens stop working at once. Revoking the current one is a logout."""
+    _ = request
+    if not await account_service.revoke_device(db, UUID(payload.sub), session_id):
+        raise AppError(status.HTTP_404_NOT_FOUND, "session_not_found", "Session not found")
+
+
+@router.delete("/me/sessions", status_code=204)
+@limit("default")
+async def revoke_other_sessions(
+    request: Request,
+    payload: TokenPayload = Depends(require_customer),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    """Sign out every device except this one."""
+    _ = request
+    await account_service.end_other_sessions(
+        db, UUID(payload.sub), UUID(payload.sid) if payload.sid else None, "devices_revoked"
+    )
 
 
 @router.post("/logout-all", status_code=204)

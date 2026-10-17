@@ -14,7 +14,7 @@ Call it with `fetch` (it is a POST, so a plain link will not do) and save the re
 It holds everything we keep about the account: `profile` (the phone in clear), `addresses`, `orders` (as
 the customer sees them: no routing or pricing internals), `payments` and `refund_requests` (amounts,
 statuses, dates), `invoices`, `saved_cards` (last four digits and expiry only, never a card number)
-and `staff_access_to_personal_data` (when staff looked at the phone number: the field and the time, not who).
+`signed_in_devices` (label, address, times) and `staff_access_to_personal_data` (when staff looked at the phone number: the field and the time, not who).
 The owner is emailed "your data was downloaded".
 
 ## Deletion

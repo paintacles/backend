@@ -38,6 +38,12 @@ a `token` query parameter. `CUSTOMER_ACCESS_MINUTES` (15), `REFRESH_TOKEN_DAYS` 
 the outbox like every other: they need the worker or `/internal/tasks/pull` running. A sent message
 keeps its link in the outbox payload until the link expires, so the lifetimes are kept short.
 
+**Startup checks.** The app refuses to boot when `ENV=production` and any of these is wrong:
+`PAYMENT_PROVIDER` is `test` or Flutterwave is incomplete, `NOTIFY_PROVIDER` is `test` (or `brevo`
+without `BREVO_API_KEY` and `BREVO_SENDER_EMAIL`), `FRONTEND_BASE_URL` is missing or not https, or
+`PII_ENCRYPTION_KEYS` is missing. Email matters more than it looks: sign-up confirmation and password
+reset links travel by email, so a silent test sink would lock every new customer out of checkout.
+
 **PII encryption.** `PII_ENCRYPTION_KEYS` is a comma-separated key ring of `id:base64-32-byte-key`
 entries. The first key encrypts, every key decrypts. Required outside local/test (boot fails
 without it). To rotate: prepend a new key, deploy, keep the old key until no row uses it, then remove

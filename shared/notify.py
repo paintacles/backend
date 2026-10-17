@@ -9,6 +9,7 @@ No token dance: the key is static until revoked. 429 = rate limit;
 """
 
 import os
+from collections.abc import Mapping
 
 import httpx2
 
@@ -87,6 +88,24 @@ class BrevoNotifier(NotificationPort):
         if not message_id:
             raise NotifyError(f"brevo returned no message id: {str(body)[:300]}")
         return message_id
+
+
+def assert_notifier_safe(environ: Mapping[str, str] | None = None) -> None:
+    """Startup guard: production must send real email. Verification and password-reset links
+    travel by email, so a silent test sink would lock every new customer out of checkout."""
+    from core.config import ConfigError
+
+    env_map = os.environ if environ is None else environ
+    provider = (env_map.get("NOTIFY_PROVIDER") or "test").lower()
+    app_env = (env_map.get("ENV") or "local").lower()
+    if provider == "test":
+        if app_env == "production":
+            raise ConfigError("NOTIFY_PROVIDER=test is not allowed when ENV=production")
+        return
+    if provider != "brevo":
+        raise ConfigError("NOTIFY_PROVIDER must be 'test' or 'brevo'")
+    if not (env_map.get("BREVO_API_KEY") and env_map.get("BREVO_SENDER_EMAIL")):
+        raise ConfigError("BREVO_API_KEY and BREVO_SENDER_EMAIL must be set for brevo")
 
 
 def notifier_from_env() -> NotificationPort:
