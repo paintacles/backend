@@ -8,6 +8,8 @@ Defence in depth for the card routes. Three layers:
 
 from typing import Any
 
+from core.logging import redact
+
 FILTERED = "[Filtered]"
 
 _SENSITIVE_KEYS = frozenset(
@@ -67,6 +69,8 @@ def scrub_event(event: dict, hint: dict | None = None) -> dict:
             request.pop("data", None)
             request.pop("cookies", None)
             request.pop("query_string", None)
+            if isinstance(request.get("url"), str):
+                request["url"] = redact(request["url"])
         for exc in (event.get("exception") or {}).get("values") or []:
             for frame in (exc.get("stacktrace") or {}).get("frames") or []:
                 frame.pop("vars", None)

@@ -92,26 +92,6 @@ def multipart(size: int):
     return {"file": ("a.png", b"\x89PNG\r\n\x1a\n" + b"0" * size, "image/png")}
 
 
-async def test_a_variant_file_over_the_direct_ceiling_is_pointed_at_the_grant(
-    client, admin_headers
-):
-    url = "/api/v1/catalog/variants/00000000-0000-0000-0000-000000000001/artwork"
-    response = await client.post(
-        url, files=multipart(MAX_INLINE_ARTWORK_BYTES), headers=admin_headers
-    )
-    assert response.status_code == 422
-    assert response.json()["error"]["code"] == "artwork_rejected"
-    assert "upload-grant" in response.json()["error"]["message"]
-
-
-async def test_a_variant_upload_far_over_the_ceiling_never_reaches_the_route(client, admin_headers):
-    url = "/api/v1/catalog/variants/00000000-0000-0000-0000-000000000001/artwork"
-    response = await client.post(
-        url, files=multipart(ARTWORK_BODY_LIMIT + MIB), headers=admin_headers
-    )
-    assert is_413(response)
-
-
 async def test_a_product_print_file_over_the_direct_ceiling_is_pointed_at_the_grant(
     client, admin_headers
 ):
@@ -122,7 +102,6 @@ async def test_a_product_print_file_over_the_direct_ceiling_is_pointed_at_the_gr
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "artwork_rejected"
     assert "upload-grant" in response.json()["error"]["message"]
-    assert "product_id" in response.json()["error"]["message"]
 
 
 async def test_a_product_upload_far_over_the_ceiling_never_reaches_the_route(client, admin_headers):
@@ -245,7 +224,7 @@ def test_the_longest_matching_rule_decides_and_everything_else_gets_the_default(
     assert middleware.limit_for("/api/v1/webhooks/printify") == WEBHOOK_BODY_LIMIT
     assert middleware.limit_for("/api/v1/webhooks") == WEBHOOK_BODY_LIMIT
     assert middleware.limit_for("/api/v1/webhooksX") == DEFAULT_BODY_LIMIT
-    assert middleware.limit_for("/api/v1/catalog/variants/abc/artwork") == ARTWORK_BODY_LIMIT
-    assert middleware.limit_for("/api/v1/catalog/variants/abc/artwork/x") == DEFAULT_BODY_LIMIT
+    assert middleware.limit_for("/api/v1/catalog/variants/abc/artwork") == DEFAULT_BODY_LIMIT
+    assert middleware.limit_for("/api/v1/catalog/products/abc/artwork/x") == DEFAULT_BODY_LIMIT
     assert middleware.limit_for("/api/v1/catalog/products/abc/artwork") == ARTWORK_BODY_LIMIT
     assert middleware.limit_for("/api/v1/orders") == DEFAULT_BODY_LIMIT

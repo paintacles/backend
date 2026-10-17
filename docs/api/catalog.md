@@ -127,13 +127,21 @@ variant with `available: false` is shown but cannot be carted or bought.
 
 ## Artwork
 
+Artwork is a **product's print files**, one current file per print position (`front`, `back`,
+`neck_label`, ...). It belongs to the product, never to a variant, and it is product information
+only: checkout does not freeze it and fulfillment never sends it to a provider (what gets printed is
+the variant's provider mapping, see fulfillment.md).
+
 | Method | Path | Auth | Body | Success | Errors |
 |---|---|---|---|---|---|
-| POST | `/products/{id}/artwork?placement=front` | admin, multipart file | none | 201 product artwork | 403, 404 `product_not_found`, 422 `artwork_rejected`, 503 `storage_unavailable` |
-| POST | `/variants/{id}/artwork` | admin, multipart file | none | 201 asset | 403, 404 `variant_not_found`, 422 `artwork_rejected`, 503 `storage_unavailable` |
-| POST | `/media/upload-grant` | admin | `{variant_id, content_type, filename}` or `{product_id, placement, content_type, filename}` (exactly one owner) | 200 `{grant_id, owner_type, owner_id, placement, storage_key, upload_url, expires_at, max_bytes}` | 401/403, 404 `variant_not_found` / `product_not_found`, 422 `validation_error` / `artwork_rejected`, 503 `storage_unavailable` |
-| POST | `/media/upload-grant/{grant_id}/finalize` | admin | none | 201 asset (200 if it already existed) | 404 `grant_not_found`, 409 `upload_missing`/`grant_rejected`, 410 `grant_expired`, 422 `artwork_rejected`, 503 `storage_unavailable` |
-| GET | `/orders/{order_id}/artwork` | customer (owner) | none | 200 snapshots | 404 `order_not_found` |
+| POST | `/products/{id}/artwork?placement=front` | admin, multipart file (up to 10 MiB) | none | 201 product artwork | 403, 404 `product_not_found`, 413 `payload_too_large`, 422 `artwork_rejected`, 503 `storage_unavailable` |
+| POST | `/media/upload-grant` | admin | `{product_id, placement, content_type, filename}` | 200 `{grant_id, product_id, placement, storage_key, upload_url, expires_at, max_bytes}` | 401/403, 404 `product_not_found`, 422 `validation_error` / `artwork_rejected`, 503 `storage_unavailable` |
+| POST | `/media/upload-grant/{grant_id}/finalize` | admin | none | 201 product artwork (200 if it already existed) | 404 `grant_not_found`, 409 `upload_missing`/`grant_rejected`, 410 `grant_expired`, 422 `artwork_rejected`, 503 `storage_unavailable` |
+
+There is no variant artwork and no per-order artwork: `POST /variants/{id}/artwork`,
+`GET /orders/{id}/artwork` and `variant_id` on a grant were removed. A grant issued for a variant
+before that is refused at finalize (`409 grant_rejected`, the staged file is deleted); ask for a new
+one with `product_id`. Rows written under the old model stay in the database, unread.
 
 ### Product artwork (the print file, not the mockup)
 
@@ -159,20 +167,18 @@ Where the files come from:
   reported (`artwork_failed`) and retried on the next refresh; it never fails the sync. When Printify
   swaps the design file, the new file becomes current.
 - **Admin upload** (`POST /products/{id}/artwork?placement=`, files up to 10 MiB; bigger ones use an
-  upload grant with `product_id` and `placement`, see "Large files" below). Same validation as variant
-  artwork. The newest upload per position is current, and a Printify sync never replaces an admin upload.
-  History is kept as revisions.
-
-Checkout still freezes **variant** artwork only; product artwork is not yet used when printing an order.
+  upload grant, see "Large files" below). The newest upload per position is current, and a Printify
+  sync never replaces an admin upload. History is kept as revisions.
 
 ### What an upload must satisfy
 
 - Type: png / jpeg / webp / tiff / pdf, at most 100 MiB. **A direct upload through the API
-  (`POST /variants/{id}/artwork` or `POST /products/{id}/artwork`) is limited to 10 MiB**: a larger
-  file gets `422 artwork_rejected` whose message points to the upload grant below, and a request body
-  over 12 MiB is refused with `413 payload_too_large` before it is read. Files up to 100 MiB go through
-  an upload grant, which never passes through the API. The file's leading
-  bytes must match its declared type (a renamed executable is rejected).
+  (`POST /products/{id}/artwork`) is limited to 10 MiB**: a larger file gets `422 artwork_rejected`
+  whose message points to the upload grant below, and a request body over 12 MiB is refused with
+  `413 payload_too_large` before it is read. Files up to 100 MiB go through an upload grant, which
+  never passes through the API. The file's leading bytes must match its declared type (a renamed
+  executable is rejected).
+- `placement` is `[a-z0-9_]{1,32}` and is required.
 - **Print size.** Raster images are measured from their file header and must be
   at least `ARTWORK_MIN_PIXELS` (default 1000) on the shortest side and at most
   `ARTWORK_MAX_PIXELS` (default 30000) on the longest; an unreadable header is
@@ -181,29 +187,26 @@ Checkout still freezes **variant** artwork only; product artwork is not yet used
 - The direct upload is read with a hard cap, so an oversize file is rejected
   without being buffered.
 
-**Revisions are per owner.** Every variant has its own revision history. The
-stored object is content-addressed and shared, so identical bytes uploaded for
-a second variant create that variant's own asset row pointing at the same
-object. Uploading the bytes that are already the variant's current artwork
-returns the existing asset (idempotent). Uploading older bytes again creates a
-new revision and becomes the current artwork.
+**Revisions are per product and position.** Each position has its own revision history. The
+stored object is content-addressed and shared, so identical bytes uploaded for another product, or
+for another position of the same product, create that position's own asset row pointing at the same
+object. Uploading the bytes that are already a position's current file returns the existing asset
+(idempotent). Uploading older bytes again creates a new revision and becomes the current file.
 
 ### Large files: grant, upload, finalize
 
-1. `POST /media/upload-grant` returns a signed PUT URL (valid for
-   15 minutes) and a `grant_id`. Ask for a variant's artwork with `{variant_id, ...}`, or for one print
-   position of a product with `{product_id, placement, ...}` (`placement` is `[a-z0-9_]{1,32}`:
-   `front`, `back`, `neck_label`). Exactly one owner; `placement` goes with `product_id` only. The
-   browser must send the same `Content-Type` it asked for.
+1. `POST /media/upload-grant` with `{product_id, placement, content_type, filename}` returns a
+   signed PUT URL (valid for 15 minutes) and a `grant_id`. The browser must send the same
+   `Content-Type` it asked for.
 2. The browser PUTs the file straight to storage.
 3. `POST /media/upload-grant/{grant_id}/finalize` reads the stored object back
    and only then trusts it: size, signature against the declared type, pixel
    size, and a SHA-256 hash, all pinned to the object's ETag. The validated
    object is copied to its immutable `artworks/{sha256}.{ext}` key (the copy
    fails if the object was replaced after it was checked) and registered as the
-   owner's newest revision (for a product, the newest at the grant's position, with
-   `source: "admin"`, so a Printify sync never replaces it). The staging object is deleted. The
-   response is the asset, now with `placement` (null for a variant) and `source`.
+   product's newest file at the grant's position, with `source: "admin"`, so a Printify sync never
+   replaces it. The staging object is deleted. The response is the same product artwork object the
+   direct upload returns.
 
 Finalize is idempotent and must happen within an hour of the grant.
 `upload_missing` (409) means nothing has been uploaded yet; the grant stays
@@ -216,9 +219,6 @@ prefix (for example one day) as a backstop for anything left behind.
 `storage_unavailable` (503) means the storage backend is misconfigured or
 failing; its message is generic and never names configuration or backend
 errors. `artwork_rejected` (422) always means the upload itself is unacceptable.
-
-Checkout freezes the latest variant artwork per order line (immutable
-thereafter). Fulfillment prints the frozen artwork (see fulfillment.md).
 
 ## Collections
 

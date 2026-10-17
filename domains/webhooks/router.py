@@ -1,5 +1,5 @@
 """Webhook routes. Printify posts verify via HMAC and Printful ones via a shared token in the
-URL; all providers go through fetch-and-confirm in the service. Claim reads/transitions are
+URL path; all providers go through fetch-and-confirm in the service. Claim reads/transitions are
 admin-only.
 """
 
@@ -27,14 +27,16 @@ from shared.providers import ProviderError
 router = APIRouter(prefix="/webhooks", tags=["webhooks"])
 
 
-async def _ingest(provider: str, request: Request, db: AsyncSession) -> dict:
+async def _ingest(
+    provider: str, request: Request, db: AsyncSession, token: str | None = None
+) -> dict:
     raw_body = await request.body()
     if provider in ("printify", "printful"):
         try:
             if provider == "printify":
                 service.check_printify_signature(raw_body, request.headers.get("X-Pfy-Signature"))
             else:
-                service.check_printful_token(request.query_params.get("token"))
+                service.check_printful_token(token)
         except BadSharedSecretError:
             raise AppError(
                 status.HTTP_401_UNAUTHORIZED, "bad_webhook_signature", "Bad webhook signature"
@@ -66,10 +68,17 @@ async def _ingest(provider: str, request: Request, db: AsyncSession) -> dict:
     return {"applied": applied, "note": note}
 
 
-@router.post("/printful", response_model=dict, status_code=202)
+@router.post("/printful/{token}", response_model=dict, status_code=202)
 @limit("webhooks")
-async def printful_hook(request: Request, db: AsyncSession = Depends(get_db)) -> dict:
-    return await _ingest("printful", request, db)
+async def printful_hook(request: Request, token: str, db: AsyncSession = Depends(get_db)) -> dict:
+    return await _ingest("printful", request, db, token)
+
+
+@router.post("/printful", response_model=dict, status_code=202, include_in_schema=False)
+@limit("webhooks")
+async def printful_hook_no_token(request: Request, db: AsyncSession = Depends(get_db)) -> dict:
+    # Dev convenience when no secret is set; with one set this is a 401 like any bad token.
+    return await _ingest("printful", request, db, None)
 
 
 @router.post("/test", response_model=dict, status_code=202)

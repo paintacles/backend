@@ -48,20 +48,28 @@ def check_printify_signature(raw_body: bytes, signature: str | None) -> None:
 
 
 def check_printful_token(token: str | None) -> None:
-    """Printful signs nothing, so the endpoint URL carries a shared secret:
-    `/webhooks/printful?token=<PRINTFUL_WEBHOOK_SECRET>`, set as the webhook URL in Printful.
+    """Printful signs nothing and cannot send headers, so the endpoint URL carries a shared
+    secret as its last path segment: `/webhooks/printful/<PRINTFUL_WEBHOOK_SECRET>`.
+
+    A path segment, never the query string: query strings are what proxies, analytics and error
+    trackers habitually record. `PRINTFUL_WEBHOOK_SECRET` may hold several comma separated values
+    so a rotation can overlap (add the new one, repoint Printful, drop the old one).
 
     Same posture as Printify: open when the secret is unset outside production (the boot check
-    warns), a refusal in production. Constant-time compare; the secret is never logged. It
-    travels in the query string, so keep query strings out of access logs."""
+    warns), a refusal in production. Constant-time compare against every value; the secret is
+    never logged (core.logging redacts the path)."""
     from core.config import ConfigError, is_production
 
-    secret = os.getenv("PRINTFUL_WEBHOOK_SECRET", "")
-    if not secret:
+    secrets = [v.strip() for v in os.getenv("PRINTFUL_WEBHOOK_SECRET", "").split(",") if v.strip()]
+    if not secrets:
         if is_production():
             raise ConfigError("PRINTFUL_WEBHOOK_SECRET is not set")
         return
-    if not token or not hmac.compare_digest(token.encode(), secret.encode()):
+    given = (token or "").encode()
+    matched = False
+    for secret in secrets:  # no early exit: timing does not reveal which entry matched
+        matched |= hmac.compare_digest(given, secret.encode())
+    if not matched:
         raise BadSharedSecretError()
 
 
@@ -152,9 +160,10 @@ async def ingest(db: AsyncSession, provider: str, body: dict, actor: str) -> tup
     adapter = registry.get(provider)
     event = adapter.parse_webhook(body)
     if event is None:
-        await repository.record(
-            db, provider, _fallback_id(body), applied=False, note="unrecognized shape"
-        )
+        fallback = _fallback_id(body)
+        if await repository.get_event(db, provider, fallback) is not None:
+            return False, "duplicate acknowledged"  # a redelivery must not trip the unique key
+        await repository.record(db, provider, fallback, applied=False, note="unrecognized shape")
         return False, "unrecognized shape recorded"
 
     seen = await repository.get_event(db, provider, event.event_id)

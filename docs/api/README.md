@@ -145,10 +145,11 @@ is counted in the sync report's `artwork_failed`. Downloads never follow redirec
 ### 2026-10-17 (hardening)
 
 Production refuses to boot misconfigured (see Environment and startup checks); request bodies are capped
-(`413 payload_too_large`); Printful webhooks need `?token=`; direct refunds and closing a review as handled
+(`413 payload_too_large`); Printful webhooks now carry their secret as `/webhooks/printful/{token}` (the `?token=` form is refused; repoint the URL in Printful); direct refunds and closing a review as handled
 externally are owner-only (`403 owner_required`); the customer payment response no longer has
-`provider_ref`; direct artwork uploads are 10 MiB (larger files use the grant, which now also covers a
-product's print file: `product_id` + `placement`); card routes are
+`provider_ref`; artwork is a product's print files only (per position, product info, never checkout or
+fulfillment): `POST /variants/{id}/artwork`, `GET /orders/{id}/artwork` and `variant_id` on upload grants
+are gone, grants take `product_id` + `placement`, and direct uploads are 10 MiB (larger files use a grant); card routes are
 limited per address as well as per customer; admin catalog writes leave specific audit rows. See
 payments.md, catalog.md, webhooks.md.
 

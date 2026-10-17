@@ -251,6 +251,13 @@ def test_printful_in_use_needs_its_webhook_secret_in_production():
     assert "PRINTFUL_WEBHOOK_SECRET" in refusal(env)
     run_boot_checks({**env, "PRINTFUL_WEBHOOK_SECRET": "p" * 40})
     run_boot_checks(PRODUCTION)  # Printful unused: nothing to protect
+    run_boot_checks({**env, "PRINTFUL_WEBHOOK_SECRET": f"{'a' * 40},{'b' * 40}"})  # rotation
+
+
+def test_the_printful_secret_must_be_url_safe_and_long_enough_for_production():
+    env = {**PRODUCTION, "PRINTFUL_API_TOKEN": "tok"}
+    assert "URL safe" in refusal({**env, "PRINTFUL_WEBHOOK_SECRET": "a/b?" + "c" * 40})
+    assert "at least" in refusal({**env, "PRINTFUL_WEBHOOK_SECRET": "short"})
 
 
 def test_an_emptied_design_file_allowlist_is_advised_but_unset_is_fine():

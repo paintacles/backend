@@ -262,7 +262,7 @@ async def test_sync_never_replaces_an_admin_upload(db, raw, downloads):
                     img["src"] = "https://printify.example/new-front"
     served["https://printify.example/new-front"] = png("new-front")
     await printify_sync.apply_content_sync(db, product, changed, None, fetch_artwork=True)
-    current = await artwork_service.latest_for_owner(db, "product", product.id, "front")
+    current = await artwork_service.latest_for_placement(db, product.id, "front")
     assert current.id == mine.id and current.source == "admin"
 
 
@@ -283,7 +283,7 @@ async def test_changed_printify_design_becomes_the_new_current_file(db, raw, dow
     served["https://printify.example/new-back"] = png("new-back")
     report = await printify_sync.apply_content_sync(db, product, changed, None, fetch_artwork=True)
     assert report["artwork_fetched"] == 1
-    current = await artwork_service.latest_for_owner(db, "product", product.id, "back")
+    current = await artwork_service.latest_for_placement(db, product.id, "back")
     assert current.meta["printify_image_id"] == "eeeeeeeeeeeeeeeeeeeeeeee"
 
 

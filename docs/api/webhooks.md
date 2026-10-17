@@ -2,7 +2,7 @@
 
 Inbound provider posts. Printify deliveries verify `X-Pfy-Signature`
 (HMAC-SHA256 of the raw body) against `PRINTIFY_WEBHOOK_SECRET`. Printful signs
-nothing, so its URL carries a shared secret (`/printful?token=<PRINTFUL_WEBHOOK_SECRET>`).
+nothing, so its URL carries a shared secret (`/printful/<PRINTFUL_WEBHOOK_SECRET>`, a path segment, never a query string; several comma separated values may overlap during a rotation; logs and error reports redact it).
 In production an unset secret refuses the request (503) and the app does not boot without
 it; outside production an unset secret leaves the endpoint open. Every
 provider additionally goes through fetch-and-confirm (re-read the order
@@ -11,7 +11,7 @@ with `{applied, note}` — providers retry webhooks, so nothing 500-loops.
 
 | Method | Path | Auth | Body | Success |
 |---|---|---|---|---|
-| POST | `/printful` | `?token=` + 60/min | provider body | 202 applied / duplicate / quarantined / unrecognized; 401 bad token; 503 unconfigured |
+| POST | `/printful/{token}` | path token + 60/min | provider body | 202 applied / duplicate / quarantined / unrecognized; 401 bad token; 503 unconfigured |
 | POST | `/printify` | HMAC + 60/min | provider body | 202 (same); 401 bad signature; 503 unconfigured |
 | POST | `/flutterwave` | HMAC + 60/min | provider body | **200** `{applied, note}` / 401 bad signature / 503 retry later |
 | POST | `/test` | 60/min | test shape | 202 (dev and test only; 404 in production) |
