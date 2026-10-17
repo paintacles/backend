@@ -27,6 +27,8 @@ TEMPLATES = (
     "admin_mfa_reset",
     "admin_password_reset",
     "admin_password_changed",
+    "admin_new_signin",
+    "admin_backup_code_used",
 )
 
 _FONT = "Arial, Helvetica, sans-serif"
@@ -428,6 +430,25 @@ def _render_admin(template: str, ctx: dict) -> tuple[str, str, str]:
             "If it was not you, ignore this email.",
         ]
         heading, button = "Reset your password", ("Choose a new password", link) if link else None
+    elif template == "admin_new_signin":
+        subject = "New sign-in to the admin console"
+        paragraphs = [
+            f"Hi {name},",
+            f"Your account was just signed in from a new place: {e['device']} ({e['network']}).",
+            "If this was you, nothing to do. If not, change your password now and tell an owner.",
+        ]
+        heading, button = "New sign-in", None
+    elif template == "admin_backup_code_used":
+        subject = "A backup code was used to sign in"
+        paragraphs = [
+            f"Hi {name},",
+            (
+                "A backup code was just used to sign in to your admin account. "
+                f"You have {e['remaining']} left."
+            ),
+            "If this was not you, change your password and tell an owner right away.",
+        ]
+        heading, button = "Backup code used", None
     else:  # admin_password_changed
         subject = "Your admin password was changed"
         paragraphs = [

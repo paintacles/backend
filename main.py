@@ -15,6 +15,7 @@ from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 from sqlalchemy import text
 
+from core.admin_network import assert_admin_networks_valid
 from core.config import (
     ENV,
     assert_frontend_url_safe,
@@ -55,6 +56,7 @@ assert_payment_provider_safe()
 assert_pii_key_safe()
 assert_frontend_url_safe()
 assert_notifier_safe()
+assert_admin_networks_valid()
 
 if dsn := os.getenv("SENTRY_DSN", ""):
     sentry_sdk.init(
