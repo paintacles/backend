@@ -133,3 +133,18 @@ async def pull_purge_outbox(
     from workers.tasks.sync import run_purge_outbox
 
     return await run_purge_outbox(db)
+
+
+@router.post("/sync/image-renditions", response_model=dict)
+@limit("default")
+async def pull_image_renditions(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    x_task_secret: str | None = Header(None, alias="X-Task-Secret"),
+) -> dict:
+    """Serverless mirror of the */10 backstop: resize one batch of pending product images."""
+    _ = request
+    _require_pull_secret(x_task_secret)
+    from workers.tasks.sync import run_image_renditions
+
+    return await run_image_renditions(db)

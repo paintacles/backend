@@ -12,6 +12,7 @@ crons 1:1 — same run functions, inline execution.
 | `sync.release_held_orders` every 15 min (backstop) | `POST /internal/sync/release-held-orders` | `*/15 * * * *` |
 | `sync.printify_shipping` daily | `POST /internal/sync/printify-shipping` | `0 3 * * *` |
 | `sync.purge_outbox` daily | `POST /internal/sync/purge-outbox` | `0 4 * * *` |
+| `catalog.image_renditions` every 10 min (backstop) | `POST /internal/sync/image-renditions` | `*/10 * * * *` |
 
 Example (cron-job.org / GitHub Actions / systemd — any external cron):
 
@@ -93,3 +94,14 @@ one sync for it. Failures dead-letter as `shipping.sync` and rate limiting ends 
 emails, some with live links (confirm email, reset password) until those expire. Failed rows and dead
 letters are left for an operator. When a customer deletes their account their finished email rows are
 removed at once.
+
+## Resized product images
+
+Adding or importing images queues one `catalog.image_renditions` run (primary path); the */10 sweep is the
+backstop. A run resizes up to 5 pending images (fetch, Pillow, upload to R2) and queues another run while any
+are left. A transient failure (source 5xx or timeout, R2 trouble) is retried by later runs up to 5 times; a
+source that can never work (wrong type, too large, host not allowed) is marked failed once. Failures show on the
+image row (`rendition_status`, `rendition_error`), and `POST /catalog/products/{id}/images/renditions` resets
+a product's images. In serverless mode each run resizes inline, so the pull request that executes it takes a
+few seconds per image.
+

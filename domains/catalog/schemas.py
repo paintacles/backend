@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 from pydantic import (
+    AliasChoices,
     BaseModel,
     ConfigDict,
     Field,
@@ -202,7 +203,16 @@ class ImageCreate(BaseModel):
         return value.strip()
 
 
+class RenditionResponse(BaseModel):
+    width: int
+    height: int
+    url: str
+
+
 class ImageResponse(BaseModel):
+    """`url` is the original. `renditions` (smallest first, WebP) fill in shortly after the image
+    is added; use them for `srcset` and fall back to `url` while the list is empty."""
+
     id: UUID
     product_id: UUID
     variant_id: UUID | None
@@ -210,6 +220,9 @@ class ImageResponse(BaseModel):
     alt: str | None
     position: int
     created_at: datetime
+    width: int | None = Field(None, validation_alias=AliasChoices("width", "width_px"))
+    height: int | None = Field(None, validation_alias=AliasChoices("height", "height_px"))
+    renditions: list[RenditionResponse] = Field(default_factory=list)
 
     model_config = ConfigDict(from_attributes=True)
 

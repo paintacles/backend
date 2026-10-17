@@ -12,7 +12,7 @@ from uuid import UUID
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domains.catalog import collection_rules, repository, rules
+from domains.catalog import collection_rules, image_service, repository, rules
 from domains.catalog.errors import (
     BelowCostError,
     CollectionIsSmartError,
@@ -242,7 +242,14 @@ async def add_image(db: AsyncSession, product_id: UUID, data: ImageCreate) -> Pr
         position=data.position,
     )
     await repository.save(db, image)
+    await image_service.kick(db)
     return image
+
+
+async def requeue_renditions(db: AsyncSession, product_id: UUID) -> int:
+    """Rebuild the resized copies of all of a product's images (404 for an unknown product)."""
+    product = await get_by_id(db, product_id)
+    return await image_service.requeue_product(db, product.id)
 
 
 async def create_collection(db: AsyncSession, data: CollectionCreate) -> Collection:

@@ -326,6 +326,24 @@ async def add_image(
         ) from exc
 
 
+@router.post("/products/{product_id}/images/renditions", status_code=202)
+@limit("default")
+async def rebuild_renditions(
+    request: Request,
+    product_id: UUID,
+    payload: TokenPayload = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Rebuild the resized copies of every image of a product (for example after changing the
+    configured widths, or to retry images that failed)."""
+    _ = request
+    _ = payload
+    try:
+        return {"queued": await service.requeue_renditions(db, product_id)}
+    except ProductNotFoundError as exc:
+        raise _error(status.HTTP_404_NOT_FOUND, "product_not_found", str(exc)) from exc
+
+
 @router.post("/products/{product_id}/variants", response_model=VariantResponse, status_code=201)
 @limit("default")
 async def add_variant(

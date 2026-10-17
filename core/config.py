@@ -302,6 +302,29 @@ def frontend_base_url(environ: Mapping[str, str] | None = None) -> str:
     return raw
 
 
+def image_rendition_widths() -> tuple[int, ...]:
+    """Widths (px) product images are resized to, smallest first (IMAGE_RENDITION_WIDTHS,
+    comma separated). An image is never enlarged: only widths below its own are made, plus the
+    largest width at most its own."""
+    raw = os.environ.get("IMAGE_RENDITION_WIDTHS", "").strip() or "320,640,1024,1600"
+    try:
+        widths = sorted({int(part) for part in raw.split(",") if part.strip()})
+    except ValueError:
+        raise ConfigError("IMAGE_RENDITION_WIDTHS must be comma separated integers") from None
+    if not widths or len(widths) > 8 or widths[0] < 64 or widths[-1] > 4000:
+        raise ConfigError("IMAGE_RENDITION_WIDTHS needs 1 to 8 widths between 64 and 4000")
+    return tuple(widths)
+
+
+def image_max_source_bytes() -> int:
+    return _env_int("IMAGE_MAX_SOURCE_BYTES", 25 * 1024 * 1024, 1024 * 1024, 200 * 1024 * 1024)
+
+
+def image_max_pixels() -> int:
+    """Decoded pixel ceiling for a product image (a small file can still decode to gigabytes)."""
+    return _env_int("IMAGE_MAX_PIXELS", 60_000_000, 1_000_000, 400_000_000)
+
+
 def fx_max_age_hours() -> int:
     """A rate older than this makes its currency unavailable (never a stale price)."""
     return _env_int("FX_MAX_AGE_HOURS", 72, 1, 24 * 30)

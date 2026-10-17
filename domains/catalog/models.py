@@ -89,6 +89,19 @@ class ProductImage(IdMixin, Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+    # Resized copies made from `url` by a worker (see image_service): [{width, height, url}],
+    # smallest first. `rendition_status` is pending, ready or failed; `rendition_error` is a
+    # short code, and `rendition_attempts` bounds retries.
+    width_px: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    height_px: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    renditions: Mapped[list] = mapped_column(JSONB, nullable=False, server_default="[]")
+    rendition_status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="pending", server_default="pending", index=True
+    )
+    rendition_error: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    rendition_attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
 
     product: Mapped[Product] = relationship(back_populates="images")
 

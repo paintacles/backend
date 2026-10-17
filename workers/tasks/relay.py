@@ -17,6 +17,7 @@ _TASKS = {
     "sync.printify_refresh": "sync.printify_refresh",
     "sync.printify_shipping": "sync.printify_shipping",
     "fulfillment.release_order": "fulfillment.release_order",
+    "catalog.image_renditions": "catalog.image_renditions",
 }
 
 
