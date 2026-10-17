@@ -39,11 +39,28 @@ a `token` query parameter. `CUSTOMER_ACCESS_MINUTES` (15), `REFRESH_TOKEN_DAYS` 
 the outbox like every other: they need the worker or `/internal/tasks/pull` running. A sent message
 keeps its link in the outbox payload until the link expires, so the lifetimes are kept short.
 
-**Startup checks.** The app refuses to boot when `ENV=production` and any of these is wrong:
-`PAYMENT_PROVIDER` is `test` or Flutterwave is incomplete, `NOTIFY_PROVIDER` is `test` (or `brevo`
-without `BREVO_API_KEY` and `BREVO_SENDER_EMAIL`), `FRONTEND_BASE_URL` is missing or not https, or
-`PII_ENCRYPTION_KEYS` is missing. Email matters more than it looks: sign-up confirmation and password
+**Environment and startup checks.** `ENV` is `production` (or `prod`), `staging`, `local` (or `dev`,
+`development`) or `test`, case-insensitive; anything else stops the app starting, so a typo cannot
+quietly switch the production guards off. In `ENV=production` the app **refuses to boot**, listing every
+problem at once, when any of these is wrong: `SECRET_KEY` is missing, shorter than 32 characters or still
+the `.env.example` placeholder; `DATABASE_URL` is missing or points at localhost; `PRINTIFY_WEBHOOK_SECRET`,
+`PRINTIFY_API_TOKEN` or `PRINTIFY_SHOP_ID` is missing; `PRINTFUL_WEBHOOK_SECRET` is missing while
+`PRINTFUL_API_TOKEN` is set; any `R2_*` setting is missing (or an R2 URL is not https); neither a worker
+Redis (`TASK_BROKER_URL`) nor `TASK_PULL_SECRET` is set, or `TASK_PULL_SECRET` is a placeholder or short;
+`CORS_ORIGINS` contains `*`; `ADMIN_ALLOWED_IPS` does not parse; `PAYMENT_PROVIDER` is `test` or
+Flutterwave is incomplete; `FLUTTERWAVE_ENV` is `sandbox`; `NOTIFY_PROVIDER` is `test` (or `brevo` without
+`BREVO_API_KEY` and `BREVO_SENDER_EMAIL`); `FRONTEND_BASE_URL` is missing or not https; or
+`PII_ENCRYPTION_KEYS` is missing. Everywhere else the same problems are logged as warnings
+(`boot check (...)`) and the app starts, so a dev box does not need every integration. The worker runs
+the same check. `FLUTTERWAVE_ENV` pairs with `ENV`: `sandbox` (or `dev`) with local, staging and test,
+`production` (or `prod`) with `ENV=production`; production credentials on any other `ENV` boot with a
+warning because they move real money. Email matters more than it looks: sign-up confirmation and password
 reset links travel by email, so a silent test sink would lock every new customer out of checkout.
+
+**Request size.** Bodies over 1 MiB are refused before they are read: `413` with the usual envelope,
+`error.code: "payload_too_large"` and `error.meta.max_bytes`. Webhooks allow 256 KiB, a variant's direct
+artwork upload 12 MiB (a 10 MiB file plus framing; bigger files use the upload grant) and a product's print
+file 101 MiB. A body that lies about its length, or streams with none, is stopped when it crosses the limit.
 
 **Admin console.** `ADMIN_BASE_URL` is where invitation, authenticator and password-reset links point
 (default `{FRONTEND_BASE_URL}/admin`). `ADMIN_ACCESS_MINUTES` (15), `ADMIN_SESSION_HOURS` (12) and
@@ -55,8 +72,11 @@ entries. The first key encrypts, every key decrypts. Required outside local/test
 without it). To rotate: prepend a new key, deploy, keep the old key until no row uses it, then remove
 it. Losing every key makes stored phones unrecoverable.
 
-**Client IP and rate limits.** Limits are keyed by caller address (per customer
-on card routes). Behind a proxy, CDN or serverless gateway the socket address is
+**Client IP and rate limits.** Limits are keyed by caller address. The card routes
+(`POST /payments/orders/{id}/pay` and `POST /payments/{id}/authorize`) are limited per customer (10 a
+minute, one allowance across both routes and every order, not one per URL) and also per caller address
+(30 a minute). The per-address limit only counts once `TRUSTED_PROXY_HEADER` is set, because without it
+every customer shares the gateway's address. Behind a proxy, CDN or serverless gateway the socket address is
 the gateway's, so every caller would share one bucket. Set
 `TRUSTED_PROXY_HEADER` to the header your edge writes (`X-Forwarded-For`,
 `CF-Connecting-IP`, `X-Real-IP`) and, for a header that appends one entry per
@@ -115,9 +135,21 @@ relies on it to refuse a file swapped after it was checked.
 **Artwork and images.** `ARTWORK_MIN_PIXELS` (default 1000) and
 `ARTWORK_MAX_PIXELS` (default 30000) bound artwork size. `IMAGE_HOST_ALLOWLIST`
 (comma-separated hosts) plus the host of `R2_PUBLIC_BASE` are the only hosts a
-product image URL may use; with neither set every image URL is rejected.
+product image URL may use; with neither set every image URL is rejected. Printify design files (print artwork) come from a different
+host, so the sync checks them against `ARTWORK_HOST_ALLOWLIST` instead (default: Printify's storage bucket,
+`pfy-prod-image-storage.s3.us-east-2.amazonaws.com`). A file from any other host is not downloaded; it
+is counted in the sync report's `artwork_failed`. Downloads never follow redirects.
 
 ## Changelog
+
+### 2026-10-17 (hardening)
+
+Production refuses to boot misconfigured (see Environment and startup checks); request bodies are capped
+(`413 payload_too_large`); Printful webhooks need `?token=`; direct refunds and closing a review as handled
+externally are owner-only (`403 owner_required`); the customer payment response no longer has
+`provider_ref`; a variant's direct artwork upload is 10 MiB (larger files use the grant); card routes are
+limited per address as well as per customer; admin catalog writes leave specific audit rows. See
+payments.md, catalog.md, webhooks.md.
 
 ### 2026-10-16
 

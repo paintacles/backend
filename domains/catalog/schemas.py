@@ -76,6 +76,19 @@ def _allowed_image_hosts() -> set[str]:
     return hosts
 
 
+# Where Printify keeps the design files it prints from (a different host from its mockups).
+DEFAULT_ARTWORK_HOSTS = ("pfy-prod-image-storage.s3.us-east-2.amazonaws.com",)
+
+
+def _allowed_artwork_hosts() -> set[str]:
+    """Hosts the Printify sync may download design files from: ARTWORK_HOST_ALLOWLIST
+    (comma separated) when set, even to nothing, else Printify's own storage bucket."""
+    raw = os.getenv("ARTWORK_HOST_ALLOWLIST")
+    if raw is None:
+        return set(DEFAULT_ARTWORK_HOSTS)
+    return {h.strip().lower() for h in raw.split(",") if h.strip()}
+
+
 class VariantCreate(BaseModel):
     sku: str = Field(..., min_length=1, max_length=128)
     title: str = Field(..., min_length=1, max_length=255)

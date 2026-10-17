@@ -343,3 +343,45 @@ async def test_rejected_and_unauthorised_calls_leave_no_row(
 def test_the_audit_helper_target_columns_fit_the_values_used():
     assert len("artwork_upload_finalized") <= 64 and len("collection_product_removed") <= 64
     assert r2.MAX_BYTES  # the module the artwork routes bound uploads with is importable
+
+
+# -- a guard against a new route skipping the audit ---------------------------------------------
+
+
+def _mutating(router):
+    return [
+        route
+        for route in router.routes
+        if getattr(route, "methods", None) and route.methods & {"POST", "PATCH", "PUT", "DELETE"}
+    ]
+
+
+def _depends_on(route, function) -> bool:
+    return any(dep.call is function for dep in route.dependant.dependencies)
+
+
+def test_every_mutating_catalog_route_takes_the_acting_admin():
+    """A route that only needs `require_admin` has no admin to name in the audit log. A new
+    write route must take `current_admin` (and call audit.record), or be added here on purpose."""
+    from domains.admin.deps import current_admin
+    from domains.catalog.router import router
+
+    routes = _mutating(router)
+    assert len(routes) == 18  # a count to make a new route a deliberate decision
+    missing = [r.path for r in routes if not _depends_on(r, current_admin)]
+    assert missing == []
+
+
+def test_every_mutating_admin_sync_and_rate_route_takes_the_acting_admin():
+    from domains.admin.deps import current_admin
+    from domains.admin.router import router
+
+    audited = {
+        "/admin/sync/printify/import",
+        "/admin/sync/printify/products/{product_id}/refresh",
+        "/admin/sync/printify/products/{product_id}/availability",
+        "/admin/currency-rates/{currency}",
+    }
+    by_path = {r.path: r for r in _mutating(router)}
+    assert audited <= set(by_path)
+    assert [p for p in audited if not _depends_on(by_path[p], current_admin)] == []

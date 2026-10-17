@@ -251,3 +251,11 @@ def test_printful_in_use_needs_its_webhook_secret_in_production():
     assert "PRINTFUL_WEBHOOK_SECRET" in refusal(env)
     run_boot_checks({**env, "PRINTFUL_WEBHOOK_SECRET": "p" * 40})
     run_boot_checks(PRODUCTION)  # Printful unused: nothing to protect
+
+
+def test_an_emptied_design_file_allowlist_is_advised_but_unset_is_fine():
+    assert any(
+        "ARTWORK_HOST_ALLOWLIST" in w
+        for w in run_boot_checks({**PRODUCTION, "ARTWORK_HOST_ALLOWLIST": ""})
+    )
+    assert not any("ARTWORK_HOST_ALLOWLIST" in w for w in run_boot_checks(PRODUCTION))

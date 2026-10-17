@@ -102,7 +102,7 @@ Read routes need any admin; writes are reasoned + confirmed and audited.
 What an admin can do where, in one place: **catalog** (catalog.md: products, variants, artwork, collections,
 Printify import/refresh), **orders** (above, plus override-total, force-fulfilled, cancel-after-route),
 **fulfillment** (route, cancel, variant map), **payments** (refund requests, direct refunds, payment
-reviews: payments.md), **billing** (invoices and credit notes), **inventory** (sync), **webhooks** (claims
+reviews: payments.md; direct refunds and closing a review as handled externally are owner-only), **billing** (invoices and credit notes), **inventory** (sync), **webhooks** (claims
 and processed events), **customers** (lookup with phone, the support actions above), **FX** (currency
 rates), **team** (admin-auth.md), **ops** (dead letters, queue health, review queue).
 

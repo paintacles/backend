@@ -60,6 +60,7 @@ def _unavailable(exc: PaymentProviderUnavailableError) -> AppError:
 
 @router.post("/orders/{order_id}/pay", response_model=PaymentResponse, status_code=201)
 @limit("card")
+@limit("card_ip")
 async def pay_order(
     request: Request,
     order_id: UUID,
@@ -113,6 +114,7 @@ async def pay_order(
 
 @router.post("/{payment_id}/authorize", response_model=PaymentResponse)
 @limit("card")
+@limit("card_ip")
 async def authorize_payment(
     request: Request,
     payment_id: UUID,

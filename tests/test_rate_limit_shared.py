@@ -202,23 +202,29 @@ async def test_a_hung_redis_costs_a_timeout_not_the_request():
 
 def test_limit_picks_the_shared_limiter_only_for_sensitive_surfaces(monkeypatch):
     chosen: list[str] = []
+    monkeypatch.setenv("TRUSTED_PROXY_HEADER", "X-Forwarded-For")
 
     class Recorder:
         def __init__(self, name: str) -> None:
             self.name = name
 
         def limit(self, value, key_func=None):
-            chosen.append(f"{self.name}:{value}")
+            chosen.append(f"{self.name}:{value() if callable(value) else value}")
+            return lambda fn: fn
+
+        def shared_limit(self, value, scope, key_func=None):
+            chosen.append(f"{self.name}:{value() if callable(value) else value}@{scope}")
             return lambda fn: fn
 
     monkeypatch.setattr(rate_limit, "limiter", Recorder("local"))
     monkeypatch.setattr(rate_limit, "shared_limiter", Recorder("shared"))
-    for surface in ("auth", "checkout", "card", "webhooks", "default"):
+    for surface in ("auth", "checkout", "card", "card_ip", "webhooks", "default"):
         rate_limit.limit(surface)
     assert chosen == [
         "shared:10/minute",
         "shared:20/minute",
-        "shared:10/minute",
+        "shared:10/minute@card",
+        "shared:30/minute@card_ip",
         "shared:60/minute",
         "local:200/minute",
     ]
