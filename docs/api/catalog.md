@@ -107,8 +107,10 @@ The public view lists only **listed** variants (not retired by the provider,
 not hidden locally) and tells you which of them can be bought right now:
 
 ```json
-{"id": "…", "title": "…", "variants": [{"id": "…", "sku": "…", "price_minor": 2500,
-  "options": {"Size": "S"}, "position": 0, "available": false}], "options": [...]}
+{"id": "…", "title": "…", "currency": "USD", "available": false, "price_from_minor": null,
+ "variants": [{"id": "…", "sku": "…", "price_minor": 2500, "compare_at_minor": null,
+  "options": {"Size": "S"}, "position": 0, "available": false,
+  "unavailable_reason": "out_of_stock"}], "options": [...]}
 ```
 
 `available` is the same rule cart and checkout enforce (see orders.md): a
@@ -202,3 +204,27 @@ with 1 to 10 conditions, each `{field, op, value}`:
 Anything else is a 422. Membership is evaluated when the collection is read
 (newest products first), so it is always current; the cost grows with catalog
 size.
+
+## Currency on storefront reads
+
+Every public product read (`GET /products`, `/products/{id}`, `/products/slug/{slug}`,
+`/products/slug/{slug}/storefront`, collection products) takes `?currency=USD|EUR|GBP|NGN`
+(default `USD`; anything else is `422 unsupported_currency`, `field: currency`). Admin reads are
+always the USD base.
+
+- Non-USD prices are the USD price times an admin-set rate, **rounded up**, so `price_minor` and
+  `compare_at_minor` are already in the asked-for currency. The cart, quote and order use the same
+  conversion: the price shown here times the quantity is the line total.
+- A currency without a fresh rate still returns `200`, with every variant `available: false` and
+  `unavailable_reason: "currency_unavailable"` (and `price_minor: null`). Check
+  `GET /meta/currencies` to offer only available currencies.
+- Product-level `available` (any variant can be bought) and `price_from_minor` (the lowest
+  available variant price, or `null`) let list pages show "from $X" and "sold out" without
+  scanning variants.
+- `unavailable_reason` is one of `not_listed`, `retired`, `out_of_stock`, `not_priced`,
+  `currency_unavailable`; it is `null` when `available` is true. Same rule as cart and checkout.
+
+### Changelog 2026-10-16
+
+- Added `currency`, `compare_at_minor`, `unavailable_reason` per variant, and `available`,
+  `price_from_minor`, `currency` per product in the public view; added `?currency=`.

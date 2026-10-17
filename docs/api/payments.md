@@ -29,7 +29,7 @@ Every route requires `Authorization: Bearer <customer token>`. Another customer'
 
 ### POST /orders/{order_id}/pay
 
-Starts (or replays) a card charge for an order the caller owns; the order total is charged in USD.
+Starts (or replays) a card charge for an order the caller owns; the order total is charged in the order's currency (USD, EUR, GBP or NGN, fixed at checkout).
 
 **Request**
 
@@ -102,7 +102,7 @@ Replays are safe: paying a `confirmed` or `requires_action` order again returns 
 | `403 Forbidden` | Not a customer token |
 | `404 Not Found` | `saved_card_id` is unknown, deleted, expired or not yours |
 | `409 Conflict` | Order not payable, attempt already in flight, attempt limit reached, or payment under review |
-| `422 Unprocessable Entity` | Invalid body (`validation_error`) or order currency not USD (`unsupported_currency`) |
+| `422 Unprocessable Entity` | Invalid body (`validation_error`) or an order currency we do not support (`unsupported_currency`) |
 | `429 Too Many Requests` | 10 requests per minute per customer on card routes. `Retry-After` is set |
 | `503 Service Unavailable` | The payment provider did not answer; outcome unknown |
 
@@ -115,7 +115,7 @@ Replays are safe: paying a `confirmed` or `requires_action` order again returns 
 | `too_many_attempts` | 409 | null | | 5 failed attempts. Contact support or create a new order |
 | `payment_under_review` | 409 | null | | The provider's charge disagreed with the order (amount, currency or reference). Money may have moved, so retries are blocked until support resolves it. Show a contact-support message |
 | `card_not_found` | 404 | `saved_card_id` | | Saved card unusable |
-| `unsupported_currency` | 422 | `currency` | | Order currency is not USD |
+| `unsupported_currency` | 422 | `currency` | | Order currency is not one of USD, EUR, GBP, NGN |
 | `validation_error` | 422 | first failing field | `errors[]` with `field`, `type`, `message` | Body invalid. The response never echoes what you sent |
 | `payment_provider_unavailable` | 503 | null | `payment_id` | Do not retry immediately: the charge may have happened. Poll `GET /orders/{order_id}`; the system reconciles within minutes |
 | `rate_limited` | 429 | null | `limit` | Slow down |
@@ -186,7 +186,7 @@ Body: `application/json`. Unknown fields are rejected.
 
 A customer can have at most 5 open requests per payment.
 
-**Cancelling a paid order opens a request for you.** `POST /api/v1/orders/{id}/cancel` on a paid, not-yet-routed order creates a refund request for everything still refundable (`reason: cancel_pre_production`, note "Order cancelled by the customer"). It is an ordinary request: nothing is refunded until an admin approves, and it appears in `GET /{payment_id}/refund-requests` and in the order's events. The same happens if a charge is captured after the order was cancelled (a late 3DS completion).
+**Cancelling a paid order refunds it automatically while it has not gone to print.** `POST /api/v1/orders/{id}/cancel` on a paid order that is still in its production hold (status `paid`) cancels it and refunds everything still refundable at once, with no request and no admin approval. This is the one exception to "an admin approves refunds": the customer's cancel is the intent, it is limited to orders that have not gone to print, and it runs on the same safeguarded path as an admin refund (cap, idempotency, ledger event, credit note). The request is recorded as `approved` by `system:hold-cancel` (reason `cancel_pre_production`), any refund request the customer had open is cancelled, and the customer gets the refund-approved email. Card refunds take 3 to 15 days. If the provider is unreachable at that moment the cancel still succeeds, the order history shows `refund_pending_provider`, and the reconcile sweep finishes the refund. A paid order that is already printing cannot be cancelled by the customer (`409 order_in_production`); a charge captured after an order was cancelled (a late 3DS completion) still opens an ordinary request for an admin.
 
 **Emails.** When an admin approves or rejects a request the customer is emailed (once per decision). The approval email says the refund was sent and card refunds take 3 to 15 days; the rejection email invites a reply. The admin's written reason is internal and never included.
 
@@ -369,11 +369,11 @@ confirmed -> partially_refunded -> refunded
 ### 2026-10-14 (follow-up) NON-BREAKING
 
 **Added**
-- Cancelling a paid order (or a charge captured after cancellation) now opens a refund request automatically; it still needs admin approval.
+- A charge captured after the order was cancelled opens a refund request automatically; it still needs admin approval.
 - Customers are emailed when a refund request is approved or rejected.
 
 **Frontend Migration**
-- After `POST /orders/{id}/cancel` on a paid order, show "refund requested, pending review" and link to `GET /payments/{payment_id}/refund-requests`.
+- After `POST /orders/{id}/cancel` on a paid order, show "refund on its way, card refunds take 3 to 15 days" (2026-10-16: it is automatic now; earlier this showed "refund requested").
 
 ---
 
@@ -401,3 +401,9 @@ confirmed -> partially_refunded -> refunded
 ### Before 2026-10-14
 
 Synchronous test provider only: `POST /orders/{id}/pay` took no body and returned `confirmed`.
+
+### 2026-10-16
+
+- Orders may be priced in `USD`, `EUR`, `GBP` or `NGN`; the payment uses the order's currency and
+  amount unchanged. `unsupported_currency` now means "not one of those four".
+- Cancelling a paid order before it goes to print refunds it automatically (see above).

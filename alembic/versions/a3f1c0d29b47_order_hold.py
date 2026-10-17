@@ -2,11 +2,9 @@
 
 Production hold and cost snapshot:
 
-- orders.fulfillment_release_at: when a paid order may go to print. NULL for orders paid
-  before this revision, which therefore stay manual.
+- orders.fulfillment_release_at: when a paid order may go to print (NULL: released by hand).
 - order_items.cost_minor / cost_currency: provider cost frozen at sale.
-- carts: one ACTIVE cart per customer. Existing duplicates are resolved first by marking
-  every active cart except the newest ABANDONED (nothing is deleted).
+- carts: one ACTIVE cart per customer.
 
 Revision ID: a3f1c0d29b47
 Revises: f7c2b9d41e68
@@ -31,15 +29,6 @@ def upgrade() -> None:
     op.create_index('ix_orders_fulfillment_release_at', 'orders', ['fulfillment_release_at'])
     op.add_column('order_items', sa.Column('cost_minor', sa.Integer(), nullable=True))
     op.add_column('order_items', sa.Column('cost_currency', sa.String(length=3), nullable=True))
-    op.execute(
-        """
-        UPDATE carts SET status = 'ABANDONED'
-        WHERE status = 'ACTIVE' AND id NOT IN (
-            SELECT DISTINCT ON (customer_id) id FROM carts
-            WHERE status = 'ACTIVE' ORDER BY customer_id, created_at DESC, id DESC
-        )
-        """
-    )
     op.create_index(
         'uq_cart_one_active_per_customer', 'carts', ['customer_id'], unique=True,
         postgresql_where=sa.text("status = 'ACTIVE'"),

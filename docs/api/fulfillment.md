@@ -6,7 +6,7 @@ Provider quirks live in adapters; core only speaks the port.
 
 | Method | Path | Auth | Body | Success | Errors |
 |---|---|---|---|---|---|
-| POST | `/orders/{id}/route` | admin | — | 201 fulfillment (reconciled immediately) | 404 `order_not_found`, 409 `route_not_allowed`/`order_not_paid`/`unroutable` |
+| POST | `/orders/{id}/route?confirm_early_release=` | admin | — | 201 fulfillment (reconciled immediately) | 404 `order_not_found`, 409 `route_not_allowed`/`order_not_paid`/`unroutable`/`hold_active` |
 | POST | `/orders/{id}/cancel` | admin | — | 200 cancelled (pre-ship only) | 404 `fulfillment_not_found`, 409 `cancel_not_allowed`, 409 `provider_cancel_failed` |
 | GET | `/orders/{id}` | customer (owner) | — | 200 fulfillment + tracking | 404 |
 | PUT | `/variant-map` | admin | `{variant_id, provider, provider_variant_id, print_files, provider_refs?}` | 200 mapping (upsert; `provider_refs` is kept unless sent) | 403 |
@@ -33,7 +33,7 @@ is still missing something is refused (409 `unroutable`) and nothing is sent to
 the provider. Each routing records the source per line in the fulfillment's
 `raw.files_source`: `snapshot` (frozen uploaded artwork), `map_snapshot` (mapping
 as it was at checkout), `map_completed` (frozen, with a missing part supplied
-later) or `map_legacy` (an order placed before snapshots existed, which can only
+later) or `map_live` (nothing was frozen at checkout, so the live mapping supplies it; it can only
 use the live mapping). A variant must have a mapping with print files (or the
 `test` provider) before its product can be published; see catalog.md.
 
@@ -49,7 +49,17 @@ the files map onto `print_positions` in order. A line whose refs are missing or 
 fit its files is refused before any request is sent (409 `unroutable`, the message
 names the line and what is missing) and the order stays paid.
 
-Changelog: orders sent to Printify before this change used a line shape Printify does
-not document (`print_files`). Mappings created before it have empty `provider_refs`
-until their product is refreshed (`POST /admin/sync/printify/products/{id}/refresh`);
-until then routing them is refused with 409 `unroutable`.
+A mapping gets its `provider_refs` when its product is imported or refreshed
+(`POST /admin/sync/printify/products/{id}/refresh`); without them routing is refused with
+409 `unroutable`.
+
+## Production hold
+
+A paid order is not routed until `fulfillment_release_at` (set when payment is confirmed; 60
+minutes by default). The release is automatic (see ops.md). `POST /orders/{id}/route` by an admin
+before that time answers `409 hold_active` with `meta.release_at`; send
+`?confirm_early_release=true` to release it anyway, which is recorded on the order as
+`hold_bypassed_by`. An order whose automatic release was handed to a person has no release time and is routed by hand.
+
+`Fulfillment.raw.shipping` keeps what we quoted for shipping next to what Printify actually
+charged; when Printify charged more, an operator alert `shipping.underquoted` is raised.

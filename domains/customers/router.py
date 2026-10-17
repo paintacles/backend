@@ -20,7 +20,6 @@ from domains.customers.errors import (
     AddressNotFoundError,
     EmailTakenError,
     InvalidCredentialsError,
-    PhoneRequiredError,
 )
 from domains.customers.models import Customer
 from domains.customers.schemas import (
@@ -67,15 +66,6 @@ def _address_error(exc: AddressInvalidError) -> AppError:
     prefix = {"postal_code": "postal_code", "province": "province"}[exc.field]
     return AppError(
         status.HTTP_422_UNPROCESSABLE_CONTENT, exc.code, message_for(exc.code), field=prefix
-    )
-
-
-def _phone_required() -> AppError:
-    return AppError(
-        status.HTTP_409_CONFLICT,
-        "phone_required",
-        "Add a phone number to your account first",
-        field="phone",
     )
 
 
@@ -175,7 +165,7 @@ async def complete_onboarding(
     payload: TokenPayload = Depends(require_customer),
     db: AsyncSession = Depends(get_db),
 ) -> CustomerProfileResponse:
-    """Phone and first address in one call; safe to repeat."""
+    """The first (default) address; safe to repeat."""
     _ = request
     try:
         customer = await service.complete_onboarding(db, UUID(payload.sub), body)
@@ -195,10 +185,7 @@ async def create_address(
     db: AsyncSession = Depends(get_db),
 ) -> AddressResponse:
     _ = request
-    try:
-        return await service.create_address(db, UUID(payload.sub), body)
-    except PhoneRequiredError:
-        raise _phone_required() from None
+    return await service.create_address(db, UUID(payload.sub), body)
 
 
 @router.get("/me/addresses", response_model=PaginatedResponse[AddressResponse])

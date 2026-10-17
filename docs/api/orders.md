@@ -1,28 +1,138 @@
 # Orders — `/api/v1/orders`
 
-Carts plus idempotent checkout. Totals are server-computed (minor units);
-the client never sends a total. `Idempotency-Key` header is required on
-checkout — missing key is 400, replay returns the same order.
+Carts, a price preview, idempotent checkout, order tracking and cancel. Totals are
+server-computed (minor units); the client never sends a total as an input. `Idempotency-Key`
+header is required on checkout: missing key is 400, replay returns the same order.
+
+Flow: **cart → quote → checkout → pay → short hold → print → ship**.
 
 | Method | Path | Auth | Body | Success | Errors |
 |---|---|---|---|---|---|
-| POST | `/carts` | customer | — | 201 cart | — |
-| POST | `/carts/{id}/items` | customer (owner) | `{variant_id, quantity 1–99}` | 200 cart (upsert, capped 99) | 404 `cart_not_found`, 409 `cart_converted`, 409 `variant_unavailable` |
-| POST | `/checkout` | customer + `Idempotency-Key` | `{cart_id, address_id, currency}` | 201 order (frozen breakdown + snapshots) | 400 `idempotency_key_required`, 404 cart/address, 409 `cart_unusable`/`variant_unavailable` |
-| GET | `?page=&page_size=` | customer | — | 200 paginated (items + customer-safe events) | — |
-| GET | `/{id}` | customer (owner) | — | 200 order + customer-safe events (see below) | 404 `order_not_found` |
-| POST | `/{id}/cancel` | customer (owner) | none | 200 cancelled (a paid order also gets a refund **request** for admin approval, see payments.md) | 404, 409 `illegal_transition` |
+| POST | `/carts?currency=` | customer | — | 201 cart. Returns the **active cart**, creating one only if there is none (never a second) | — |
+| GET | `/carts/active?currency=` | customer | — | 200 cart | 404 `cart_not_found` |
+| GET | `/carts/{id}?currency=` | customer (owner) | — | 200 cart | 404 `cart_not_found` |
+| POST | `/carts/{id}/items?currency=` | customer (owner) | `{variant_id, quantity 1–99}` | 200 cart (upsert, capped 99) | 404 `cart_not_found`, 409 `cart_converted`, 409 `variant_unavailable`/`currency_unavailable` (`meta.reason`), 422 `unsupported_currency` |
+| PATCH | `/carts/{id}/items/{item_id}?currency=` | customer (owner) | `{quantity 1–99}` | 200 cart (raising a quantity re-checks availability) | 404 `cart_not_found`/`cart_item_not_found`, 409 |
+| DELETE | `/carts/{id}/items/{item_id}?currency=` | customer (owner) | — | 200 cart | 404 `cart_item_not_found` |
+| POST | `/quote` | customer | `{cart_id, address_id \| destination{country, province?, postal_code?}, currency?}` | 200 quote (writes nothing) | 404, 422, 503 `shipping_unavailable`, 422 `destination_not_served` |
+| POST | `/checkout` | customer + `Idempotency-Key` | `{cart_id, address_id \| shipping_address, save_address?, currency?, expected_total_minor?}` | 201 order (frozen breakdown + snapshots) | see "Checkout errors" |
+| GET | `?page=&page_size=` | customer | — | 200 paginated orders (with tracking when shipped) | — |
+| GET | `/{id}` | customer (owner) | — | 200 order (events projected, tracking included) | 404 `order_not_found` |
+| POST | `/{id}/cancel` | customer (owner) | none | 200 cancelled. **A paid order is refunded in full automatically** (see below) | 404, 409 `order_in_production`, 409 `illegal_transition` |
 
-**Sellable rule.** A variant can be carted and checked out only if its product
-is active and the variant is listed, reported available by the provider, and
-priced at least 1 minor unit. It is judged when the item is added and again at
-checkout (a cart can outlive an availability change). A replay of an existing
-checkout key returns the original order even if availability has since
-changed. The storefront view's `available` flag is this same rule.
+## Currency
 
-Order machine: `pending_payment → paid → routed → fulfilled`, with
-`cancelled`/`refunded` exits. Cancel allowed pre-route only. Events are
-append-only and actor-attributed.
+`currency` is `USD`, `EUR`, `GBP` or `NGN`. When omitted it is the customer's `preferred_currency`.
+USD is the base price; other currencies are the USD price times an admin-set rate, rounded up, and
+are offered only while that rate is fresh (`GET /meta/currencies` says which are available). A
+currency without a fresh rate answers `409 currency_unavailable`. The order's currency is fixed at
+checkout, together with the rate used (`price_breakdown.fx`).
+
+## Cart
+
+Every cart response prices each line in the chosen currency and judges it by the rule checkout
+applies, so nothing surprising waits at checkout:
+
+```json
+{"id": "…", "status": "active", "currency": "EUR", "has_unavailable": true, "subtotal_minor": 3700,
+ "items": [{"id": "…", "variant_id": "…", "quantity": 2, "sku": "T-1", "title": "M",
+            "unit_minor": 1850, "line_total_minor": 3700,
+            "available": false, "unavailable_reason": "out_of_stock"}]}
+```
+
+`unavailable_reason`: `not_active`, `not_listed`, `retired`, `out_of_stock`, `not_priced`,
+`currency_unavailable`. Unavailable lines are not in `subtotal_minor`; show them struck out and
+let the customer remove them. They cannot be added, increased or checked out.
+
+## Quote (price preview)
+
+Call it whenever the cart, destination or currency changes. It uses the same pricing code as
+checkout, so the numbers match the order.
+
+```json
+{"currency": "NGN", "lines": [{"variant_id": "…", "sku": "T-1", "title": "M", "quantity": 2,
+  "unit_minor": 3000000, "line_total_minor": 6000000}], "subtotal_minor": 6000000,
+ "shipping_minor": 1400000, "shipping_label": "Standard shipping to NG", "tax_minor": 450000,
+ "total_minor": 7850000, "production_days": 10, "hold_minutes": 60,
+ "fx": {"per_usd": "1500.00000000"}, "unavailable": []}
+```
+
+- Shipping is **Printify's own price for this cart and address**, plus the shop's markup, in the
+  chosen currency. It is asked of Printify live (and remembered for 5 minutes so the preview and
+  checkout agree). If Printify cannot be reached, Printify's published rates are used while they
+  are recent; otherwise the call answers `503 shipping_unavailable`: show "try again" and retry.
+- `422 destination_not_served` (`field: destination.country`): Printify does not ship these items
+  there. Ask for another address.
+- `production_days` is Printify's production time when known (else `null`); it does not include
+  transit. `unavailable` lists lines left out of the totals and why.
+- Pass the quoted `total_minor` to checkout as `expected_total_minor`.
+
+## Checkout
+
+Where it ships: exactly one of `address_id` (a saved address) or `shipping_address` (the same shape
+as `POST /customers/me/addresses`, validated with the same country rules). `save_address: true`
+also saves an inline address. The recipient phone is the address's own, else the account's.
+
+`expected_total_minor` is a guard, not an input: if the server's total differs (price, rate or
+shipping changed since the quote) nothing is created and the answer is `409 price_changed` with the
+new total in `meta.total_minor`. Show it and let the customer confirm.
+
+### Checkout errors
+
+| Status | Code | Meaning / what to show |
+|---|---|---|
+| 400 | `idempotency_key_required` | Send `Idempotency-Key` |
+| 404 | `cart_not_found`, `address_not_found` | |
+| 409 | `cart_unusable` | Cart already converted or empty |
+| 409 | `variant_unavailable` | `meta.variant_id`, `meta.reason`: remove or replace that line. The cart stays active |
+| 409 | `currency_unavailable` | The currency has no fresh rate: offer another |
+| 409 | `price_changed` | `meta.total_minor`, `meta.currency`: show the new total |
+| 422 | `unsupported_currency` | |
+| 422 | `destination_not_served` | `field: shipping_address.country` |
+| 422 | `validation_error` | Address/body problems; see `meta.errors[].type` in customers.md |
+| 503 | `shipping_unavailable` | Retry shortly. No order was created |
+
+## After checkout: the production hold
+
+Paying an order does not send it to print immediately. It waits for a **hold** (60 minutes by
+default; `hold_minutes` in the quote). During the hold the customer can cancel and is refunded in
+full automatically. Then the order goes to print and can no longer be cancelled.
+
+What the frontend should show after payment succeeds:
+
+1. "Payment received. You have until **{fulfillment_release_at}** to cancel for a full refund."
+   (`fulfillment_release_at` is UTC ISO on the order; show a countdown.) The same is in the
+   confirmation email.
+2. A **Cancel order** button until that time, calling `POST /orders/{id}/cancel`.
+3. After that time (or when `status` is `routed`), hide the button. A cancel attempt answers
+   `409 order_in_production`.
+4. Later states: `routed` (in production), `fulfilled` (shipped; `fulfillment.tracking_number`,
+   `tracking_url`, `carrier` appear on the order and in the list), delivered is in the events.
+
+`fulfillment_release_at` is `null` while unpaid (and if an admin must release it by hand).
+
+### Cancel
+
+`POST /{id}/cancel` works on an unpaid order and, until the order goes to print, on a paid one:
+
+- unpaid: cancelled, nothing charged;
+- paid and not yet printing: cancelled **and the whole payment is refunded automatically** (no
+  request, no approval). Card refunds take 3 to 15 days to reach the customer (the same text is
+  in the email). If the payment provider is briefly unreachable the cancel still succeeds and the
+  refund completes shortly after (the order history shows `refund_pending_provider`);
+- paid and already printing: `409 order_in_production`.
+
+Order machine: `pending_payment → paid → routed → fulfilled`, with `cancelled`/`refunded` exits.
+Events are append-only and actor-attributed.
+
+## Order response notes
+
+- `provider`, the routing rationale and how shipping was priced are internal and are not returned
+  to customers (`provider` is `null`). `price_breakdown` has `subtotal_minor`, `shipping_minor`,
+  `shipping_rule` (a plain label), `tax_minor`, `total_minor`, `currency`, and `fx` for non-USD.
+- `shipping_address.phone` is the recipient phone, returned to the order's own customer only.
+- `fulfillment` is `{status, carrier, tracking_number, tracking_url}` once the order is sent to
+  print, else `null`.
 
 ## Events (customer view)
 
@@ -31,15 +141,43 @@ identities, written decision reasons and provider detail. Customers receive a pr
 
 | Field | What the customer sees |
 |---|---|
-| `actor` | Their own `customer:<id>` for their actions; `staff` for any admin; `system` for providers, webhooks and sweeps. Admin ids are never returned |
-| `meta` | Empty for status events (`created`, `paid`, `payment_failed`, `routed`, `fulfilled`, `cancelled`, `refunded`). For `adjustment` events only an allowlist is shown: `refund_requested` (+ `amount_minor`, `reason`), `refund_request_cancelled`, `refund_approved` (+ `amount_minor`), `refund_rejected`, `delivered`, `fulfillment_cancelled` |
+| `actor` | Their own `customer:<id>` for their actions; `staff` for any admin; `system` for providers, webhooks, sweeps and automatic actions. Admin ids are never returned |
+| `meta` | Empty for status events (`created`, `paid`, `payment_failed`, `routed`, `fulfilled`, `cancelled`, `refunded`). For `adjustment` events only an allowlist is shown: `production_hold_until` (the release time), `refund_pending_provider`, `refund_requested` (+ `amount_minor`, `reason`), `refund_request_cancelled`, `refund_approved` (+ `amount_minor`), `refund_rejected`, `delivered`, `fulfillment_cancelled` |
 
-Every other `adjustment` (admin overrides, forced fulfillment, claims, provider status notes, payment
-reviews) is omitted from the customer view. The allowlist fails closed: a new internal event type stays
-hidden until it is approved for customers. Admin routes that return an order (for example
-`POST /api/v1/admin/orders/{id}/override-total`) keep the full ledger.
+Every other `adjustment` (admin overrides, forced fulfillment, claims, provider status notes, early
+release, payment reviews) is omitted from the customer view. The allowlist fails closed.
+
+## Emails
+
+| When | Email |
+|---|---|
+| Payment confirmed | "Payment received": total, the hold and its end time, how to cancel |
+| Receipt issued | Receipt (payments.md / billing.md) |
+| Cancelled | Cancellation notice; for a paid order, that the full payment is being refunded automatically |
+| Shipped | Carrier, tracking number and a tracking link |
+| Delivered | Delivery notice |
+
+Nothing is emailed when an order is merely created at checkout.
 
 ## Changelog
+
+### 2026-10-16 BREAKING
+
+- Checkout: `address_id` is optional (use `shipping_address` for a one-off address); `currency` is
+  optional (customer preference); new `expected_total_minor`, `save_address`; new errors
+  `price_changed`, `currency_unavailable`, `destination_not_served`,
+  `shipping_unavailable`; `variant_unavailable` now carries `meta.reason`.
+- New: `GET /carts/active`, `GET /carts/{id}`, `PATCH`/`DELETE` cart items, `POST /quote`;
+  `POST /carts` returns the existing active cart instead of creating another.
+- Carts and orders are priced in `USD`, `EUR`, `GBP` or `NGN`.
+- Paid orders wait out a production hold; `fulfillment_release_at` and `fulfillment` added to the
+  order; cancelling a paid order before print now **refunds automatically** (it used to open a
+  refund request); `order_in_production` replaces `illegal_transition` once printing.
+- Customer order JSON no longer includes the routing provider, its rationale or shipping-pricing
+  internals; `provider` is `null`.
+- Shipping is Printify's price (live, with a saved-rates fallback) plus a markup, not a flat table.
+- The "order confirmed" email is sent when payment is confirmed, not at checkout, and now shows the
+  total as money ("$25.00") and the hold.
 
 ### 2026-10-14 (follow-up) BREAKING for clients that read internal events
 
@@ -50,4 +188,4 @@ hidden until it is approved for customers. Admin routes that return an order (fo
 
 **Frontend Migration**
 - Render the timeline from `kind` and `created_at`. Do not depend on `actor` or on `meta` keys other than
-  the allowlisted refund and delivery keys above. Treat `actor` of `staff` or `system` as display text only.
+  the allowlisted keys above. Treat `actor` of `staff` or `system` as display text only.

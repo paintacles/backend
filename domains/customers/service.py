@@ -17,7 +17,6 @@ from domains.customers.errors import (
     AddressNotFoundError,
     EmailTakenError,
     InvalidCredentialsError,
-    PhoneRequiredError,
 )
 from domains.customers.models import Address, Customer
 from domains.customers.schemas import (
@@ -66,21 +65,16 @@ async def get_profile(db: AsyncSession, customer_id: UUID) -> Customer:
 
 
 async def onboarding_status(db: AsyncSession, customer: Customer) -> OnboardingStatus:
-    has_phone = bool(customer.phone)
     has_address = await repository.count_addresses(db, customer.id) > 0
-    return OnboardingStatus(
-        has_phone=has_phone, has_address=has_address, complete=has_phone and has_address
-    )
+    return OnboardingStatus(has_address=has_address, complete=has_address)
 
 
 async def complete_onboarding(
     db: AsyncSession, customer_id: UUID, data: OnboardingRequest
 ) -> Customer:
-    """Phone and first address together; replaying it updates the default address instead
-    of adding another."""
+    """The first (default) address; replaying it updates that address instead of adding
+    another."""
     customer = await get_profile(db, customer_id)
-    customer.phone = data.phone
-    await repository.save(db, customer)
     payload = data.address.model_dump()
     payload["is_default"] = True
     existing = await repository.get_default_address(db, customer_id)
@@ -128,10 +122,7 @@ async def create_address(db: AsyncSession, customer_id: UUID, data: AddressCreat
     values = data.model_dump()
     if not values["phone"]:
         # One phone, saved once: an address without its own number uses the account's.
-        customer = await get_profile(db, customer_id)
-        if not customer.phone:
-            raise PhoneRequiredError()
-        values["phone"] = customer.phone
+        values["phone"] = (await get_profile(db, customer_id)).phone
     if data.is_default:
         await repository.clear_default(db, customer_id)
     address = Address(customer_id=customer_id, **values)

@@ -20,11 +20,6 @@ class AddressNotFoundError(Exception):
         self.address_id = address_id
 
 
-class PhoneRequiredError(Exception):
-    def __init__(self) -> None:
-        super().__init__("a phone number is required before you can continue")
-
-
 class AddressInvalidError(Exception):
     """The address, once merged with an edit, breaks a country rule. `code` is one of the
     stable codes in shared/validation.py and `field` the input that failed."""
