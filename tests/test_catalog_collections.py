@@ -178,8 +178,9 @@ async def _add(client, admin, cid, pid, **body):
 async def test_collection_reports_whether_it_is_smart(client, admin_headers):
     manual = await _collection(client, admin_headers)
     smart = await _collection(client, admin_headers, _rule(_c("tag", "equals", "a")))
-    assert manual["smart"] is False and manual["rule"] is None
+    assert manual["smart"] is False and manual["rule"] is None and manual["kind"] == "manual"
     assert smart["smart"] is True and smart["rule"]["conditions"][0]["field"] == "tag"
+    assert smart["kind"] == "smart" and smart["member_count"] == 0
     got = await client.get(f"{P}/collections/{smart['id']}")
     assert got.status_code == 200 and got.json()["smart"] is True
     by_slug = await client.get(f"{P}/collections/slug/{manual['slug']}")
@@ -293,15 +294,15 @@ async def test_smart_collection_price_rule(client, admin_headers):
     assert [i["id"] for i in listing["items"]] == [cheap["id"]]
 
 
-async def test_smart_collections_reject_hand_edited_membership(client, admin_headers):
+async def test_a_rule_driven_collection_accepts_pinned_members(client, admin_headers):
     coll = await _collection(client, admin_headers, _rule(_c("tag", "equals", "a")))
     product = await _product_api(client, admin_headers)
     added = await _add(client, admin_headers, coll["id"], product["id"])
-    assert added.status_code == 409 and added.json()["error"]["code"] == "collection_is_smart"
+    assert added.status_code == 201  # pinning makes it a hybrid; it is no longer refused
     removed = await client.delete(
         f"{P}/collections/{coll['id']}/products/{product['id']}", headers=admin_headers
     )
-    assert removed.status_code == 409 and removed.json()["error"]["code"] == "collection_is_smart"
+    assert removed.status_code == 204
 
 
 async def test_smart_collection_pages_across_the_whole_catalog(client, admin_headers, db):

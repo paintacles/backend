@@ -14,6 +14,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    StrictBool,
     StrictInt,
     StrictStr,
     field_validator,
@@ -268,45 +269,61 @@ class ProductResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
-_TEXT_OPS = {"contains", "equals", "starts_with"}
+_TEXT_FIELD_OPS = {
+    "title": {"contains", "not_contains", "equals", "starts_with"},
+    "tag": {"equals", "not_equals"},
+    "option": {"equals"},
+}
+_INT_FIELD_OPS = {"price_minor": {"gte", "lte"}, "age_days": {"gte", "lte"}}
+_BOOL_FIELDS = {"on_sale", "available"}
+AGE_DAYS_MAX = 3650
 
 
 class CollectionCondition(BaseModel):
     """One test a product must pass to belong to a smart collection.
 
-    - title: text match on the product title (contains | equals | starts_with)
-    - tag: the product carries this tag in metafields.tags (equals)
+    - title: text match on the product title (contains | not_contains | equals | starts_with)
+    - tag: the product carries (equals) or lacks (not_equals) this tag in metafields.tags
+    - option: a sellable variant has option `name` set to `value` (equals), e.g. Size = Large
     - price_minor: the product's lowest sellable variant price (gte | lte)
+    - age_days: days since the product was created (lte: new arrivals, gte: older than)
+    - on_sale: a sellable variant has a compare-at price above its price (is true | false)
+    - available: at least one variant can be bought right now (is true | false)
     """
 
-    field: Literal["title", "tag", "price_minor"]
-    op: Literal["contains", "equals", "starts_with", "gte", "lte"]
+    field: Literal["title", "tag", "option", "price_minor", "age_days", "on_sale", "available"]
+    op: Literal[
+        "contains", "not_contains", "equals", "not_equals", "starts_with", "gte", "lte", "is"
+    ]
     # Strict: lax mode would quietly turn `true` into 1 or 5 into "5" before we look.
-    value: StrictStr | StrictInt
+    value: StrictStr | StrictInt | StrictBool
+    name: str | None = Field(None, min_length=1, max_length=100)  # option only
 
     model_config = ConfigDict(str_strip_whitespace=True)
 
     @model_validator(mode="after")
     def _field_op_value_agree(self) -> CollectionCondition:
-        if self.field == "title":
-            if self.op not in _TEXT_OPS:
-                raise ValueError("title supports contains, equals, starts_with")
-            text = True
-        elif self.field == "tag":
-            if self.op != "equals":
-                raise ValueError("tag supports equals")
-            text = True
-        else:
-            if self.op not in ("gte", "lte"):
-                raise ValueError("price_minor supports gte, lte")
-            text = False
-        if text:
+        if (self.name is not None) != (self.field == "option"):
+            raise ValueError("name is required for option conditions and not allowed otherwise")
+        if self.field in _TEXT_FIELD_OPS:
+            if self.op not in _TEXT_FIELD_OPS[self.field]:
+                allowed = ", ".join(sorted(_TEXT_FIELD_OPS[self.field]))
+                raise ValueError(f"{self.field} supports {allowed}")
             if not isinstance(self.value, str) or not 1 <= len(self.value) <= 100:
                 raise ValueError(f"{self.field} needs a text value of 1 to 100 characters")
-        elif isinstance(self.value, bool) or not isinstance(self.value, int):
-            raise ValueError("price_minor needs an integer value")
-        elif not 0 <= self.value <= INT4_MAX:
-            raise ValueError(f"price_minor must be between 0 and {INT4_MAX}")
+        elif self.field in _INT_FIELD_OPS:
+            if self.op not in _INT_FIELD_OPS[self.field]:
+                raise ValueError(f"{self.field} supports gte, lte")
+            if isinstance(self.value, bool) or not isinstance(self.value, int):
+                raise ValueError(f"{self.field} needs an integer value")
+            ceiling = INT4_MAX if self.field == "price_minor" else AGE_DAYS_MAX
+            if not 0 <= self.value <= ceiling:
+                raise ValueError(f"{self.field} must be between 0 and {ceiling}")
+        else:
+            if self.op != "is":
+                raise ValueError(f"{self.field} supports is")
+            if not isinstance(self.value, bool):
+                raise ValueError(f"{self.field} needs true or false")
         return self
 
 
@@ -320,17 +337,52 @@ class CollectionRule(BaseModel):
 class CollectionCreate(BaseModel):
     slug: str = Field(..., min_length=1, max_length=255, pattern=SLUG_PATTERN)
     title: str = Field(..., min_length=1, max_length=255)
-    rule: CollectionRule | None = None  # set: smart collection; absent: manual members
+    rule: CollectionRule | None = None  # set: smart; absent: manual (members added by hand)
 
     model_config = ConfigDict(str_strip_whitespace=True)
+
+
+class CollectionUpdate(BaseModel):
+    """Partial update; only the fields sent change.
+
+    `rule` is tri-state: absent keeps the rule, an object sets or replaces it, and an
+    explicit null removes it. A rule change that would add or drop live products is refused
+    until it is repeated with `confirm: true` (the refusal reports the numbers).
+    `pin_current_matches` goes with removing a rule: it keeps today's matches by pinning them
+    as members, so nothing disappears.
+    """
+
+    slug: str | None = Field(None, min_length=1, max_length=255, pattern=SLUG_PATTERN)
+    title: str | None = Field(None, min_length=1, max_length=255)
+    rule: CollectionRule | None = None
+    confirm: bool = False
+    pin_current_matches: bool = False
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    @model_validator(mode="after")
+    def _meaningful(self) -> CollectionUpdate:
+        sent = self.model_fields_set
+        if not sent & {"slug", "title", "rule"}:
+            raise ValueError("nothing to update: send slug, title or rule")
+        for key in ("slug", "title"):
+            if key in sent and getattr(self, key) is None:
+                raise ValueError(f"{key} cannot be null")
+        if self.pin_current_matches and not ("rule" in sent and self.rule is None):
+            raise ValueError("pin_current_matches only applies when rule is set to null")
+        return self
 
 
 class CollectionResponse(BaseModel):
     id: UUID
     slug: str
     title: str
-    smart: bool
+    # manual: no rule. smart: a rule and no pinned members. hybrid: a rule plus pinned members,
+    # which are always shown first and then the products the rule matches.
+    kind: Literal["manual", "smart", "hybrid"]
+    smart: bool  # has a rule (smart or hybrid)
     rule: dict | None
+    member_count: int  # pinned members only; rule matches are not counted
     created_at: datetime
     updated_at: datetime
 
@@ -339,7 +391,7 @@ class CollectionResponse(BaseModel):
 
 class CollectionMemberAdd(BaseModel):
     product_id: UUID
-    position: int = Field(0, ge=0, le=10_000)
+    position: int | None = Field(None, ge=0, le=10_000)  # absent: after the current last
 
 
 class CollectionMemberResponse(BaseModel):
@@ -347,4 +399,8 @@ class CollectionMemberResponse(BaseModel):
     product_id: UUID
     position: int
 
-    model_config = ConfigDict(from_attributes=True)
+
+class CollectionMemberOrder(BaseModel):
+    """The complete new order of a collection's pinned members, first to last."""
+
+    product_ids: list[UUID] = Field(..., min_length=1, max_length=5000)

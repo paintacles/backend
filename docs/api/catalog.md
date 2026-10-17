@@ -182,29 +182,98 @@ thereafter). Fulfillment prints the frozen artwork (see fulfillment.md).
 | GET | `/collections?page=&page_size=` | none | none | 200 paginated | 422 `validation_error` |
 | GET | `/collections/{id}` | none | none | 200 collection | 404 `collection_not_found` |
 | GET | `/collections/slug/{slug}` | none | none | 200 collection | 404 `collection_not_found` |
+| PATCH | `/collections/{id}` | admin | `CollectionUpdate` | 200 collection | 401/403, 404, 409 `slug_conflict` / `collection_change_unconfirmed`, 422 |
+| DELETE | `/collections/{id}` | admin | none | 204 | 401/403, 404 `collection_not_found` |
 | GET | `/collections/{id}/products?page=&page_size=` | role-aware | none | 200 paginated products | 404, 422 |
-| POST | `/collections/{id}/products` | admin | `{product_id, position?}` | 201 member (200 if already in) | 401/403, 404, 409 `collection_is_smart`, 422 |
-| DELETE | `/collections/{id}/products/{product_id}` | admin | none | 204 | 401/403, 404 `member_not_found`, 409 `collection_is_smart` |
+| POST | `/collections/{id}/products` | admin | `{product_id, position?}` | 201 member (200 if already in) | 401/403, 404, 422 |
+| PUT | `/collections/{id}/products/order` | admin | `{product_ids: [...]}` | 200 members in the new order | 401/403, 404, 422 `member_order_mismatch` |
+| DELETE | `/collections/{id}/products/{product_id}` | admin | none | 204 | 401/403, 404 `member_not_found` |
 
-A collection is either **manual** (members added by hand, ordered by
-`position`) or **smart** (a `rule`; membership is computed, never added by
-hand, and `smart: true` in the response). Setting a rule at creation makes it
-smart. Product reads follow the same visibility as everywhere else: the public
-sees only active products in the storefront view, admins see every product in
-full, and the `total` never counts what the caller cannot see.
+### Kinds
 
-A smart collection's `rule` is `{"match": "all" | "any", "conditions": [...]}`
-with 1 to 10 conditions, each `{field, op, value}`:
+A collection has **pinned members** (products added by hand, in `position` order) and
+optionally a **rule**. The response reports which of three kinds it is:
+
+| `kind` | Shape | Products shown |
+|---|---|---|
+| `manual` | no rule | the pinned members, by `position` |
+| `smart` | a rule, no pinned members | the products the rule matches, newest first |
+| `hybrid` | a rule plus pinned members | pinned members first (by `position`), then the rule's matches, newest first. A product that is both appears once, in the pinned part |
+
+`smart: true` means "has a rule" (smart or hybrid). `member_count` counts pinned members
+only. Pinning a product on a rule-driven collection makes it a hybrid; unpinning the last
+one makes it smart again. Unpinning a product the rule still matches does not hide it (there
+are no exclusions).
+
+Product reads follow the same visibility as everywhere else: the public sees only active
+products in the storefront view, admins see every product in full, and the `total` never
+counts what the caller cannot see.
+
+### Editing
+
+`PATCH /collections/{id}` takes any of `slug`, `title`, `rule`, plus `confirm` and
+`pin_current_matches`; at least one of slug, title or rule is required. Slugs are mutable
+(`409 slug_conflict` if taken). **The old slug stops resolving**: there are no redirects, so
+a storefront that changes a slug must update its own links.
+
+`rule` has three states: absent leaves the rule alone, an object sets or replaces it, and an
+explicit `null` removes it (so the collection becomes manual, keeping only its pinned
+members).
+
+A rule change that would make **live** (active) products appear or disappear is refused with
+`409 collection_change_unconfirmed` until it is repeated with `"confirm": true`. The refusal
+changes nothing and reports the effect in `error.meta`:
+
+```json
+{"kind_from": "smart", "kind_to": "manual", "products_added": 0, "products_removed": 12}
+```
+
+Drafts and archived products are not counted, and products already pinned are not counted
+(they show either way). A change that alters nothing live, such as one that only touches
+drafts, applies without `confirm`.
+
+To switch a smart collection to manual **without losing anything**, send
+`{"rule": null, "pin_current_matches": true}`. Every product the rule matches today (drafts
+included) is pinned as a member, in the order the collection showed them, so the listing is
+identical before and after and no `confirm` is needed. It is only valid together with
+`"rule": null`. To go back, set a rule again; the pinned products stay pinned (a hybrid).
+
+### Ordering
+
+`POST /collections/{id}/products` without `position` appends after the last member. `PUT
+/collections/{id}/products/order` sets the whole order: `product_ids` must list every pinned
+member exactly once, else `422 member_order_mismatch` and nothing changes. Products a rule
+adds are not members and always follow the pinned ones.
+
+### Deleting
+
+`DELETE /collections/{id}` removes the collection and its pins. The products are untouched.
+Its slug can be reused.
+
+### Rules
+
+A rule is `{"match": "all" | "any", "conditions": [...]}` with 1 to 10 conditions, each
+`{field, op, value}` (plus `name` for `option`):
 
 | field | ops | value |
 |---|---|---|
-| `title` | `contains`, `equals`, `starts_with` (case-insensitive) | text, 1 to 100 chars |
-| `tag` | `equals` (case-insensitive, against `metafields.tags`) | text, 1 to 100 chars |
+| `title` | `contains`, `not_contains`, `equals`, `starts_with` (case-insensitive) | text, 1 to 100 chars |
+| `tag` | `equals`, `not_equals` (case-insensitive, against `metafields.tags`) | text, 1 to 100 chars |
+| `option` | `equals` (case-insensitive value; `name` is the option, matched exactly, e.g. `Size`) | text, 1 to 100 chars |
 | `price_minor` | `gte`, `lte` (the product's lowest sellable variant) | integer `0 .. 2147483647` |
+| `age_days` | `lte` (new arrivals), `gte` (older than) | integer `0 .. 3650`, days since created |
+| `on_sale` | `is` | `true` / `false`: a sellable variant has a compare-at price above its price |
+| `available` | `is` | `true` / `false`: at least one variant can be bought now |
 
-Anything else is a 422. Membership is evaluated when the collection is read
-(newest products first), so it is always current; the cost grows with catalog
-size.
+"Sellable" is the same rule the storefront and checkout use: listed, not retired by the
+provider, in stock at the provider, and priced at 1 or more. `option`, `price_minor`,
+`on_sale` and `available` look only at sellable variants. `name` is required for `option`
+and rejected elsewhere. Anything else is a 422. Rules written before the newer fields still
+mean what they did.
+
+The database evaluates the rule and pages the result, so reading a smart collection costs
+the same however large the catalog is, and membership is always current (nothing is stored).
+A stored rule that no longer validates matches nothing.
 
 ## Currency on storefront reads
 
