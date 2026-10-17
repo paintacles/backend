@@ -1,0 +1,11 @@
+{% set subject = "Confirm your new email" %}
+{% set preheader = "Confirm this address to make it the email on your account." %}
+Hi {{ name }},
+
+Confirm this address to make it the email on your Paintacles account. The link works for {{ valid_hours }} hours.
+
+If you did not ask for this, ignore this email and nothing changes.
+{% if link|safe_url %}
+
+{{ link|safe_url }}
+{% endif %}

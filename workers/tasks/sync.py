@@ -7,7 +7,7 @@ Catalog availability pull (provider catalog → inventory levels) is a
 follow-up slice: it needs provider catalog endpoints pinned per adapter.
 """
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -346,6 +346,42 @@ async def run_purge_wrapper() -> dict:
 
 
 purge_outbox = broker.task(task_name="sync.purge_outbox")(run_purge_wrapper)
+
+
+async def run_notify_health(db: AsyncSession) -> dict:
+    """Raise an error-level alert when emails keep failing. Failures are individually
+    dead-lettered; this is what notices when they pile up (a revoked key, no credits left).
+    Reads only; the caller owns the commit."""
+    from core.config import notify_alert_threshold
+    from core.logging import get_logger
+
+    since = datetime.now(UTC) - timedelta(hours=1)
+    failing = await ops_service.count_recent_failures(db, "notify.send_email", since)
+    threshold = notify_alert_threshold()
+    alert = failing >= threshold
+    if alert:
+        get_logger("paintacles.notify").error(
+            "notify.failure_spike failing=%d threshold=%d window=1h", failing, threshold
+        )
+    return {"failing": failing, "threshold": threshold, "alert": alert}
+
+
+async def run_notify_health_wrapper() -> dict:
+    async with async_session_factory() as session:
+        try:
+            report = await run_notify_health(session)
+            await session.commit()
+            return report
+        except Exception as exc:
+            await session.rollback()
+            await ops_service.record_failure(
+                session, "sync.notify_health", "sweep", f"{type(exc).__name__}: {exc}", {}
+            )
+            await session.commit()
+            raise
+
+
+notify_health = broker.task(task_name="sync.notify_health")(run_notify_health_wrapper)
 
 
 async def run_image_renditions(db: AsyncSession) -> dict:

@@ -5,23 +5,25 @@ see every product in full; everyone else sees only active products, in the
 storefront view (no provider ids, cost, safety raw, or sync internals).
 """
 
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Request, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, Query, Request, Response, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.config import SUPPORTED_CURRENCIES
 from core.db import get_db
-from core.dependencies import admin_session_is_live, require_admin, require_customer
+from core.dependencies import admin_session_is_live, require_admin
 from core.errors import AppError
 from core.pagination import PaginatedResponse, PaginationParams, pagination
 from core.rate_limit import limit
 from core.security import Role, TokenPayload, verify_token
+from domains.admin import audit
+from domains.admin.deps import current_admin
+from domains.admin.models import Admin
 from domains.catalog import artwork_service, repository, service
 from domains.catalog.artwork_schemas import (
-    ArtworkResponse,
-    OrderArtworkResponse,
+    ProductArtworkResponse,
     UploadGrantRequest,
     UploadGrantResponse,
 )
@@ -69,11 +71,14 @@ from domains.catalog.schemas import (
     VariantResponse,
     VariantUpdate,
 )
-from domains.orders.errors import OrderNotFoundError
 from shared.fx import FxRate
 from shared.storage import r2
 
 router = APIRouter(prefix="/catalog", tags=["catalog"])
+
+# What a product's print file may weigh when it is posted to the API itself (the body is read
+# into memory). core.middleware.ARTWORK_BODY_LIMIT is this plus multipart framing.
+MAX_INLINE_ARTWORK_BYTES = 10 * 1024 * 1024
 
 
 def _error(status_code: int, code: str, message: str) -> AppError:
@@ -139,17 +144,18 @@ def _require_visible(product, is_admin: bool, ref: object) -> None:
 async def create_product(
     request: Request,
     body: ProductCreate,
-    payload: TokenPayload = Depends(require_admin),
+    admin: Admin = Depends(current_admin),
     db: AsyncSession = Depends(get_db),
 ) -> ProductResponse:
     _ = request
-    _ = payload
     try:
-        return await service.create(db, body)
+        product = await service.create(db, body)
     except SlugConflictError as exc:
         raise _error(status.HTTP_409_CONFLICT, "slug_conflict", str(exc)) from exc
     except (SkuConflictError, PositionConflictError) as exc:
         raise _error(status.HTTP_409_CONFLICT, "variant_conflict", str(exc)) from exc
+    await audit.record(db, admin, "product_created", "product", product.id, slug=product.slug)
+    return product
 
 
 @router.get("/products", response_model=PaginatedResponse[ProductResponse | dict])
@@ -157,14 +163,23 @@ async def create_product(
 async def list_products(
     request: Request,
     params: PaginationParams = Depends(pagination),
+    artwork: Literal["present", "missing"] | None = None,
     db: AsyncSession = Depends(get_db),
     fx: _Fx = Depends(storefront_currency),
 ):
+    """`artwork=missing|present` (admin only) filters by whether the product has
+    any print file."""
     # Resolved once: _optional_admin verifies a JWT, and the public view must
     # also exclude non-active products from the items AND the total.
     is_admin = await _optional_admin(request, db) is not None
+    if artwork is not None and not is_admin:
+        raise _error(status.HTTP_403_FORBIDDEN, "admin_required", "artwork filter is admin only")
     items, total = await service.list_products(
-        db, params.page, params.page_size, None if is_admin else ProductStatus.ACTIVE
+        db,
+        params.page,
+        params.page_size,
+        None if is_admin else ProductStatus.ACTIVE,
+        None if artwork is None else artwork == "present",
     )
     return PaginatedResponse.build([_view(p, is_admin, fx) for p in items], total, params)
 
@@ -236,15 +251,18 @@ async def update_product(
     request: Request,
     product_id: UUID,
     body: ProductUpdate,
-    payload: TokenPayload = Depends(require_admin),
+    admin: Admin = Depends(current_admin),
     db: AsyncSession = Depends(get_db),
 ) -> ProductResponse:
     _ = request
-    _ = payload
     try:
-        return await service.update(db, product_id, body)
+        product = await service.update(db, product_id, body)
     except ProductNotFoundError as exc:
         raise _error(status.HTTP_404_NOT_FOUND, "product_not_found", str(exc)) from exc
+    await audit.record(
+        db, admin, "product_updated", "product", product_id, fields=sorted(body.model_fields_set)
+    )
+    return product
 
 
 @router.post("/products/{product_id}/publish", response_model=ProductResponse)
@@ -252,13 +270,12 @@ async def update_product(
 async def publish_product(
     request: Request,
     product_id: UUID,
-    payload: TokenPayload = Depends(require_admin),
+    admin: Admin = Depends(current_admin),
     db: AsyncSession = Depends(get_db),
 ) -> ProductResponse:
     _ = request
-    _ = payload
     try:
-        return await service.transition(db, product_id, ProductStatus.ACTIVE)
+        product = await service.transition(db, product_id, ProductStatus.ACTIVE)
     except ProductNotFoundError as exc:
         raise _error(status.HTTP_404_NOT_FOUND, "product_not_found", str(exc)) from exc
     except IllegalStatusTransitionError as exc:
@@ -270,6 +287,8 @@ async def publish_product(
             message=str(exc),
             meta={"reasons": exc.reasons},
         ) from exc
+    await audit.record(db, admin, "product_published", "product", product_id)
+    return product
 
 
 @router.post("/products/{product_id}/archive", response_model=ProductResponse)
@@ -277,17 +296,18 @@ async def publish_product(
 async def archive_product(
     request: Request,
     product_id: UUID,
-    payload: TokenPayload = Depends(require_admin),
+    admin: Admin = Depends(current_admin),
     db: AsyncSession = Depends(get_db),
 ) -> ProductResponse:
     _ = request
-    _ = payload
     try:
-        return await service.transition(db, product_id, ProductStatus.ARCHIVED)
+        product = await service.transition(db, product_id, ProductStatus.ARCHIVED)
     except ProductNotFoundError as exc:
         raise _error(status.HTTP_404_NOT_FOUND, "product_not_found", str(exc)) from exc
     except IllegalStatusTransitionError as exc:
         raise _error(status.HTTP_409_CONFLICT, "illegal_transition", str(exc)) from exc
+    await audit.record(db, admin, "product_archived", "product", product_id)
+    return product
 
 
 @router.delete("/products/{product_id}", status_code=204)
@@ -295,17 +315,17 @@ async def archive_product(
 async def delete_product(
     request: Request,
     product_id: UUID,
-    payload: TokenPayload = Depends(require_admin),
+    admin: Admin = Depends(current_admin),
     db: AsyncSession = Depends(get_db),
 ) -> None:
     _ = request
-    _ = payload
     try:
         await service.delete_draft(db, product_id)
     except ProductNotFoundError as exc:
         raise _error(status.HTTP_404_NOT_FOUND, "product_not_found", str(exc)) from exc
     except IllegalStatusTransitionError as exc:
         raise _error(status.HTTP_409_CONFLICT, "illegal_transition", str(exc)) from exc
+    await audit.record(db, admin, "product_deleted", "product", product_id)
 
 
 @router.post("/products/{product_id}/images", response_model=ImageResponse, status_code=201)
@@ -314,19 +334,28 @@ async def add_image(
     request: Request,
     product_id: UUID,
     body: ImageCreate,
-    payload: TokenPayload = Depends(require_admin),
+    admin: Admin = Depends(current_admin),
     db: AsyncSession = Depends(get_db),
 ) -> ImageResponse:
     _ = request
-    _ = payload
     try:
-        return await service.add_image(db, product_id, body)
+        image = await service.add_image(db, product_id, body)
     except ProductNotFoundError as exc:
         raise _error(status.HTTP_404_NOT_FOUND, "product_not_found", str(exc)) from exc
     except ImageVariantMismatchError as exc:
         raise _error(
             status.HTTP_422_UNPROCESSABLE_CONTENT, "image_variant_mismatch", str(exc)
         ) from exc
+    await audit.record(
+        db,
+        admin,
+        "product_image_added",
+        "product",
+        product_id,
+        image_id=str(image.id),
+        url=image.url,
+    )
+    return image
 
 
 @router.post("/products/{product_id}/images/renditions", status_code=202)
@@ -334,17 +363,18 @@ async def add_image(
 async def rebuild_renditions(
     request: Request,
     product_id: UUID,
-    payload: TokenPayload = Depends(require_admin),
+    admin: Admin = Depends(current_admin),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     """Rebuild the resized copies of every image of a product (for example after changing the
     configured widths, or to retry images that failed)."""
     _ = request
-    _ = payload
     try:
-        return {"queued": await service.requeue_renditions(db, product_id)}
+        queued = await service.requeue_renditions(db, product_id)
     except ProductNotFoundError as exc:
         raise _error(status.HTTP_404_NOT_FOUND, "product_not_found", str(exc)) from exc
+    await audit.record(db, admin, "image_renditions_rebuilt", "product", product_id, queued=queued)
+    return {"queued": queued}
 
 
 @router.post("/products/{product_id}/variants", response_model=VariantResponse, status_code=201)
@@ -353,19 +383,28 @@ async def add_variant(
     request: Request,
     product_id: UUID,
     body: VariantAdd,
-    payload: TokenPayload = Depends(require_admin),
+    admin: Admin = Depends(current_admin),
     db: AsyncSession = Depends(get_db),
 ) -> VariantResponse:
     _ = request
-    _ = payload
     try:
-        return await service.add_variant(db, product_id, body)
+        variant = await service.add_variant(db, product_id, body)
     except ProductNotFoundError as exc:
         raise _error(status.HTTP_404_NOT_FOUND, "product_not_found", str(exc)) from exc
     except ProductArchivedError as exc:
         raise _error(status.HTTP_409_CONFLICT, "product_archived", str(exc)) from exc
     except (SkuConflictError, PositionConflictError) as exc:
         raise _error(status.HTTP_409_CONFLICT, "variant_conflict", str(exc)) from exc
+    await audit.record(
+        db,
+        admin,
+        "variant_added",
+        "variant",
+        variant.id,
+        product_id=str(product_id),
+        sku=variant.sku,
+    )
+    return variant
 
 
 @router.put("/products/{product_id}/variants/order", response_model=list[VariantResponse])
@@ -374,14 +413,13 @@ async def reorder_variants(
     request: Request,
     product_id: UUID,
     body: VariantOrder,
-    payload: TokenPayload = Depends(require_admin),
+    admin: Admin = Depends(current_admin),
     db: AsyncSession = Depends(get_db),
 ) -> list[VariantResponse]:
     """Set the complete display order. `variant_ids` must list every variant once."""
     _ = request
-    _ = payload
     try:
-        return await service.reorder_variants(db, product_id, body.variant_ids)
+        variants = await service.reorder_variants(db, product_id, body.variant_ids)
     except ProductNotFoundError as exc:
         raise _error(status.HTTP_404_NOT_FOUND, "product_not_found", str(exc)) from exc
     except ProductArchivedError as exc:
@@ -390,6 +428,8 @@ async def reorder_variants(
         raise _error(
             status.HTTP_422_UNPROCESSABLE_CONTENT, "variant_order_mismatch", str(exc)
         ) from exc
+    await audit.record(db, admin, "variants_reordered", "product", product_id)
+    return variants
 
 
 @router.patch("/variants/{variant_id}", response_model=VariantResponse)
@@ -398,12 +438,12 @@ async def update_variant(
     request: Request,
     variant_id: UUID,
     body: VariantUpdate,
-    payload: TokenPayload = Depends(require_admin),
+    admin: Admin = Depends(current_admin),
     db: AsyncSession = Depends(get_db),
 ) -> VariantResponse:
     _ = request
     try:
-        return await service.update_variant(db, variant_id, body, actor=f"admin:{payload.sub}")
+        variant = await service.update_variant(db, variant_id, body, actor=f"admin:{admin.id}")
     except VariantNotFoundError as exc:
         raise _error(status.HTTP_404_NOT_FOUND, "variant_not_found", str(exc)) from exc
     except ProductArchivedError as exc:
@@ -430,6 +470,12 @@ async def update_variant(
         ) from exc
     except InvalidVariantError as exc:
         raise _error(status.HTTP_422_UNPROCESSABLE_CONTENT, "invalid_variant", str(exc)) from exc
+    changed = sorted(body.model_fields_set - {"reason", "confirmed", "allow_below_cost"})
+    if changed:
+        await audit.record(
+            db, admin, "variant_updated", "variant", variant_id, fields=changed, reason=body.reason
+        )
+    return variant
 
 
 @router.delete("/variants/{variant_id}", status_code=204)
@@ -437,17 +483,17 @@ async def update_variant(
 async def delete_variant(
     request: Request,
     variant_id: UUID,
-    payload: TokenPayload = Depends(require_admin),
+    admin: Admin = Depends(current_admin),
     db: AsyncSession = Depends(get_db),
 ) -> None:
     _ = request
-    _ = payload
     try:
         await service.delete_variant(db, variant_id)
     except VariantNotFoundError as exc:
         raise _error(status.HTTP_404_NOT_FOUND, "variant_not_found", str(exc)) from exc
     except VariantNotDeletableError as exc:
         raise _error(status.HTTP_409_CONFLICT, "variant_not_deletable", str(exc)) from exc
+    await audit.record(db, admin, "variant_deleted", "variant", variant_id)
 
 
 @router.get(
@@ -471,49 +517,53 @@ async def variant_price_history(
     return PaginatedResponse.build(items, total, params)
 
 
-@router.post("/variants/{variant_id}/artwork", response_model=ArtworkResponse, status_code=201)
+@router.post(
+    "/products/{product_id}/artwork",
+    response_model=ProductArtworkResponse,
+    status_code=201,
+)
 @limit("default")
-async def upload_artwork(
+async def upload_product_artwork(
     request: Request,
-    variant_id: UUID,
+    product_id: UUID,
+    placement: str = Query(..., pattern=artwork_service.PLACEMENT_PATTERN),
     file: UploadFile = File(...),
-    payload: TokenPayload = Depends(require_admin),
+    admin: Admin = Depends(current_admin),
     db: AsyncSession = Depends(get_db),
-) -> ArtworkResponse:
+) -> ProductArtworkResponse:
+    """Set the print file for one position (front, back, ...) of a product. The
+    newest upload is the current file and is never replaced by a Printify sync."""
     _ = request
-    _ = payload
-    # Bounded read: never pull more than one byte past the limit into memory.
-    data = await file.read(r2.MAX_BYTES + 1)
-    if len(data) > r2.MAX_BYTES:
+    data = await file.read(MAX_INLINE_ARTWORK_BYTES + 1)
+    if len(data) > MAX_INLINE_ARTWORK_BYTES:
         raise _error(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             "artwork_rejected",
-            f"file too large: max {r2.MAX_BYTES} bytes",
+            f"file too large for a direct upload: max {MAX_INLINE_ARTWORK_BYTES} bytes; "
+            "use POST /catalog/media/upload-grant for larger files",
         )
     content_type = file.content_type or "application/octet-stream"
     try:
-        return await artwork_service.upload_asset(db, "variant", variant_id, data, content_type)
-    except VariantNotFoundError as exc:
-        raise _error(status.HTTP_404_NOT_FOUND, "variant_not_found", str(exc)) from exc
+        result = await artwork_service.upload_product_artwork(
+            db, product_id, placement, data, content_type
+        )
+    except ProductNotFoundError as exc:
+        raise _error(status.HTTP_404_NOT_FOUND, "product_not_found", str(exc)) from exc
     except r2.StorageUnavailableError as exc:
         raise _error(status.HTTP_503_SERVICE_UNAVAILABLE, "storage_unavailable", str(exc)) from exc
     except r2.StorageError as exc:
         raise _error(status.HTTP_422_UNPROCESSABLE_CONTENT, "artwork_rejected", str(exc)) from exc
-
-
-@router.get("/orders/{order_id}/artwork", response_model=list[OrderArtworkResponse])
-@limit("default")
-async def order_artwork(
-    request: Request,
-    order_id: UUID,
-    payload: TokenPayload = Depends(require_customer),
-    db: AsyncSession = Depends(get_db),
-) -> list[OrderArtworkResponse]:
-    _ = request
-    try:
-        return await artwork_service.list_order_artwork(db, UUID(payload.sub), order_id)
-    except OrderNotFoundError as exc:
-        raise _error(status.HTTP_404_NOT_FOUND, "order_not_found", str(exc)) from exc
+    await audit.record(
+        db,
+        admin,
+        "product_artwork_uploaded",
+        "product",
+        product_id,
+        placement=placement,
+        content_type=content_type,
+        bytes=len(data),
+    )
+    return result
 
 
 @router.post("/collections", response_model=CollectionResponse, status_code=201)
@@ -521,15 +571,18 @@ async def order_artwork(
 async def create_collection(
     request: Request,
     body: CollectionCreate,
-    payload: TokenPayload = Depends(require_admin),
+    admin: Admin = Depends(current_admin),
     db: AsyncSession = Depends(get_db),
 ) -> CollectionResponse:
     _ = request
-    _ = payload
     try:
-        return await service.create_collection(db, body)
+        collection = await service.create_collection(db, body)
     except SlugConflictError as exc:
         raise _error(status.HTTP_409_CONFLICT, "slug_conflict", str(exc)) from exc
+    await audit.record(
+        db, admin, "collection_created", "collection", collection.id, slug=collection.slug
+    )
+    return collection
 
 
 @router.get("/collections", response_model=PaginatedResponse[CollectionResponse])
@@ -604,13 +657,12 @@ async def add_collection_product(
     response: Response,
     collection_id: UUID,
     body: CollectionMemberAdd,
-    payload: TokenPayload = Depends(require_admin),
+    admin: Admin = Depends(current_admin),
     db: AsyncSession = Depends(get_db),
 ) -> CollectionMemberResponse:
     """Pin a product to a collection (a rule-driven one becomes a hybrid). 201 when added,
     200 if it was already in. Without `position` it goes after the last member."""
     _ = request
-    _ = payload
     try:
         member, created = await service.add_member(
             db, collection_id, body.product_id, body.position
@@ -619,6 +671,15 @@ async def add_collection_product(
         raise _error(status.HTTP_404_NOT_FOUND, "collection_not_found", str(exc)) from exc
     except ProductNotFoundError as exc:
         raise _error(status.HTTP_404_NOT_FOUND, "product_not_found", str(exc)) from exc
+    if created:
+        await audit.record(
+            db,
+            admin,
+            "collection_product_added",
+            "collection",
+            collection_id,
+            product_id=str(body.product_id),
+        )
     response.status_code = status.HTTP_201_CREATED if created else status.HTTP_200_OK
     return member
 
@@ -629,17 +690,24 @@ async def remove_collection_product(
     request: Request,
     collection_id: UUID,
     product_id: UUID,
-    payload: TokenPayload = Depends(require_admin),
+    admin: Admin = Depends(current_admin),
     db: AsyncSession = Depends(get_db),
 ) -> None:
     _ = request
-    _ = payload
     try:
         await service.remove_member(db, collection_id, product_id)
     except CollectionNotFoundError as exc:
         raise _error(status.HTTP_404_NOT_FOUND, "collection_not_found", str(exc)) from exc
     except MemberNotFoundError as exc:
         raise _error(status.HTTP_404_NOT_FOUND, "member_not_found", str(exc)) from exc
+    await audit.record(
+        db,
+        admin,
+        "collection_product_removed",
+        "collection",
+        collection_id,
+        product_id=str(product_id),
+    )
 
 
 @router.put(
@@ -650,21 +718,24 @@ async def reorder_collection_products(
     request: Request,
     collection_id: UUID,
     body: CollectionMemberOrder,
-    payload: TokenPayload = Depends(require_admin),
+    admin: Admin = Depends(current_admin),
     db: AsyncSession = Depends(get_db),
 ) -> list[CollectionMemberResponse]:
     """Set the complete order of the pinned members. `product_ids` must list every pinned
     member once; products a rule adds are not members and follow the pinned ones."""
     _ = request
-    _ = payload
     try:
-        return await service.reorder_members(db, collection_id, body.product_ids)
+        members = await service.reorder_members(db, collection_id, body.product_ids)
     except CollectionNotFoundError as exc:
         raise _error(status.HTTP_404_NOT_FOUND, "collection_not_found", str(exc)) from exc
     except MemberOrderMismatchError as exc:
         raise _error(
             status.HTTP_422_UNPROCESSABLE_CONTENT, "member_order_mismatch", str(exc)
         ) from exc
+    await audit.record(
+        db, admin, "collection_products_reordered", "collection", collection_id, count=len(members)
+    )
+    return members
 
 
 @router.patch("/collections/{collection_id}", response_model=CollectionResponse)
@@ -673,16 +744,15 @@ async def update_collection(
     request: Request,
     collection_id: UUID,
     body: CollectionUpdate,
-    payload: TokenPayload = Depends(require_admin),
+    admin: Admin = Depends(current_admin),
     db: AsyncSession = Depends(get_db),
 ) -> CollectionResponse:
     """Rename, re-slug, or change the rule (null removes it). A rule change that would add or
     drop live products answers 409 `collection_change_unconfirmed` with the counts in `meta`;
     repeat it with `confirm: true` to apply. Old slugs stop resolving."""
     _ = request
-    _ = payload
     try:
-        return await service.update_collection(db, collection_id, body)
+        collection = await service.update_collection(db, collection_id, body)
     except CollectionNotFoundError as exc:
         raise _error(status.HTTP_404_NOT_FOUND, "collection_not_found", str(exc)) from exc
     except SlugConflictError as exc:
@@ -691,6 +761,18 @@ async def update_collection(
         raise AppError(
             status.HTTP_409_CONFLICT, "collection_change_unconfirmed", str(exc), meta=exc.meta
         ) from exc
+    await audit.record(
+        db,
+        admin,
+        "collection_updated",
+        "collection",
+        collection.id,
+        changed=sorted(body.model_fields_set - {"confirm", "pin_current_matches"}),
+        kind=collection.kind,
+        pinned_matches=body.pin_current_matches or None,
+        slug=collection.slug,
+    )
+    return collection
 
 
 @router.delete("/collections/{collection_id}", status_code=204)
@@ -698,16 +780,16 @@ async def update_collection(
 async def delete_collection(
     request: Request,
     collection_id: UUID,
-    payload: TokenPayload = Depends(require_admin),
+    admin: Admin = Depends(current_admin),
     db: AsyncSession = Depends(get_db),
 ) -> None:
     """Delete the collection and its pinned members; the products are untouched."""
     _ = request
-    _ = payload
     try:
-        await service.delete_collection(db, collection_id)
+        slug = await service.delete_collection(db, collection_id)
     except CollectionNotFoundError as exc:
         raise _error(status.HTTP_404_NOT_FOUND, "collection_not_found", str(exc)) from exc
+    await audit.record(db, admin, "collection_deleted", "collection", collection_id, slug=slug)
 
 
 @router.post("/media/upload-grant", response_model=UploadGrantResponse)
@@ -715,10 +797,11 @@ async def delete_collection(
 async def upload_grant(
     request: Request,
     body: UploadGrantRequest,
-    payload: TokenPayload = Depends(require_admin),
+    admin: Admin = Depends(current_admin),
     db: AsyncSession = Depends(get_db),
 ) -> UploadGrantResponse:
-    """Signed PUT URL so a browser can send large artwork straight to storage.
+    """Signed PUT URL so a browser can send a large print file straight to storage, for one
+    print position (`placement`) of a product (`product_id`).
 
     The object is not artwork until `POST /media/upload-grant/{id}/finalize`
     inspects it. The client must send the same Content-Type it asked for.
@@ -726,16 +809,28 @@ async def upload_grant(
     _ = request
     try:
         grant, url = await artwork_service.create_grant(
-            db, body.variant_id, body.content_type, actor=f"admin:{payload.sub}"
+            db, body.product_id, body.placement, body.content_type, actor=f"admin:{admin.id}"
         )
-    except VariantNotFoundError as exc:
-        raise _error(status.HTTP_404_NOT_FOUND, "variant_not_found", str(exc)) from exc
+    except ProductNotFoundError as exc:
+        raise _error(status.HTTP_404_NOT_FOUND, "product_not_found", str(exc)) from exc
     except r2.StorageUnavailableError as exc:
         raise _error(status.HTTP_503_SERVICE_UNAVAILABLE, "storage_unavailable", str(exc)) from exc
     except r2.StorageError as exc:
         raise _error(status.HTTP_422_UNPROCESSABLE_CONTENT, "artwork_rejected", str(exc)) from exc
+    await audit.record(
+        db,
+        admin,
+        "artwork_upload_granted",
+        "product",
+        body.product_id,
+        grant_id=str(grant.id),
+        content_type=body.content_type,
+        placement=body.placement,
+    )
     return UploadGrantResponse(
         grant_id=grant.id,
+        product_id=body.product_id,
+        placement=body.placement,
         storage_key=grant.storage_key,
         upload_url=url,
         expires_at=grant.expires_at,
@@ -743,22 +838,22 @@ async def upload_grant(
     )
 
 
-@router.post("/media/upload-grant/{grant_id}/finalize", response_model=ArtworkResponse)
+@router.post("/media/upload-grant/{grant_id}/finalize", response_model=ProductArtworkResponse)
 @limit("default")
 async def finalize_upload(
     request: Request,
     response: Response,
     grant_id: UUID,
-    payload: TokenPayload = Depends(require_admin),
+    admin: Admin = Depends(current_admin),
     db: AsyncSession = Depends(get_db),
-) -> ArtworkResponse:
-    """Inspect an uploaded object and register it as the variant's newest artwork.
+) -> ProductArtworkResponse:
+    """Inspect an uploaded object and register it as the product's newest file at the grant's
+    print position.
 
     201 when a revision was created, 200 when the grant was already finalized or
-    the bytes are already the variant's current artwork.
+    the bytes are already that position's current file.
     """
     _ = request
-    _ = payload
     try:
         asset, created = await artwork_service.finalize_grant(db, grant_id)
     except GrantNotFoundError as exc:
@@ -773,5 +868,15 @@ async def finalize_upload(
         raise _error(status.HTTP_503_SERVICE_UNAVAILABLE, "storage_unavailable", str(exc)) from exc
     except r2.StorageError as exc:
         raise _error(status.HTTP_422_UNPROCESSABLE_CONTENT, "artwork_rejected", str(exc)) from exc
+    await audit.record(
+        db,
+        admin,
+        "artwork_upload_finalized",
+        "product",
+        asset.owner_id,
+        asset_id=str(asset.id),
+        placement=asset.placement,
+        created=created,
+    )
     response.status_code = status.HTTP_201_CREATED if created else status.HTTP_200_OK
     return asset

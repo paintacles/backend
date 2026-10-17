@@ -21,6 +21,8 @@ from pydantic import (
     model_validator,
 )
 
+from domains.catalog.artwork_schemas import ProductArtworkResponse
+
 SLUG_PATTERN = r"^[a-z0-9]+(?:-[a-z0-9]+)*$"
 
 # Postgres INT4 ceiling: price/position columns are Integer, so anything larger
@@ -43,6 +45,7 @@ RESERVED_VARIANT_ATTRS = frozenset(
         "economy_eligible",
     }
 )
+MAX_DESCRIPTION_CHARS = 20_000
 MAX_METAFIELDS_BYTES = 16_384
 MAX_ATTRIBUTES_BYTES = 4_096
 
@@ -72,6 +75,19 @@ def _allowed_image_hosts() -> set[str]:
     if base_host:
         hosts.add(base_host.lower())
     return hosts
+
+
+# Where Printify keeps the design files it prints from (a different host from its mockups).
+DEFAULT_ARTWORK_HOSTS = ("pfy-prod-image-storage.s3.us-east-2.amazonaws.com",)
+
+
+def _allowed_artwork_hosts() -> set[str]:
+    """Hosts the Printify sync may download design files from: ARTWORK_HOST_ALLOWLIST
+    (comma separated) when set, even to nothing, else Printify's own storage bucket."""
+    raw = os.getenv("ARTWORK_HOST_ALLOWLIST")
+    if raw is None:
+        return set(DEFAULT_ARTWORK_HOSTS)
+    return {h.strip().lower() for h in raw.split(",") if h.strip()}
 
 
 class VariantCreate(BaseModel):
@@ -190,7 +206,7 @@ class ImageCreate(BaseModel):
     url: str = Field(..., min_length=1, max_length=2048)
     alt: str | None = Field(None, max_length=255)
     variant_id: UUID | None = None
-    position: int = Field(0, ge=0)
+    position: int = Field(0, ge=0, le=INT4_MAX)
 
     @field_validator("url")
     @classmethod
@@ -231,7 +247,7 @@ class ImageResponse(BaseModel):
 class ProductCreate(BaseModel):
     slug: str = Field(..., min_length=1, max_length=255, pattern=SLUG_PATTERN)
     title: str = Field(..., min_length=1, max_length=255)
-    description: str | None = None
+    description: str | None = Field(None, max_length=MAX_DESCRIPTION_CHARS)
     metafields: dict = Field(default_factory=dict)
     variants: list[VariantCreate] = Field(default_factory=list, max_length=100)
 
@@ -245,7 +261,7 @@ class ProductCreate(BaseModel):
 
 class ProductUpdate(BaseModel):
     title: str | None = Field(None, min_length=1, max_length=255)
-    description: str | None = None
+    description: str | None = Field(None, max_length=MAX_DESCRIPTION_CHARS)
     metafields: dict | None = None
 
     @field_validator("metafields")
@@ -263,6 +279,10 @@ class ProductResponse(BaseModel):
     metafields: dict
     variants: list[VariantResponse] = Field(default_factory=list)
     images: list[ImageResponse] = Field(default_factory=list)
+    # The print files themselves, not the mockups in `images`. Admin views only.
+    has_artwork: bool = False
+    artwork: list[ProductArtworkResponse] = Field(default_factory=list)
+    artwork_missing_placements: list[str] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
 

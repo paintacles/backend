@@ -1,0 +1,9 @@
+{% extends "layouts/message.html.j2" %}
+{% import "macros/ui.html.j2" as ui with context %}
+{% set eyebrow = "Security notice" %}
+{% set heading = "Email change requested" %}
+{% block body %}
+{% call ui.paragraph() %}Hi {{ name }},{% endcall %}
+{% call ui.paragraph() %}Someone asked to change the email on your Paintacles account to {{ new_email }}. It only changes if that address confirms.{% endcall %}
+{% call ui.paragraph() %}If this was not you, change your password now.{% endcall %}
+{% endblock %}

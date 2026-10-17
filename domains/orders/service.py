@@ -650,12 +650,11 @@ async def checkout(
     cart.status = CartStatus.CONVERTED
     await repository.save(db, order, cart)
     await repository.record_event(db, order, OrderEventKind.CREATED, actor)
-    from domains.catalog import artwork_service
+    from domains.fulfillment import repository as fulfillment_repo
 
     await db.refresh(order, attribute_names=["items"])
-    await artwork_service.freeze_for_order(
+    await fulfillment_repo.freeze_print_files(
         db,
-        order.id,
         [(item.id, item.variant_id) for item in order.items if item.variant_id is not None],
         order.provider,
     )

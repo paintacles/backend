@@ -6,7 +6,12 @@ from uuid import UUID
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domains.fulfillment.models import Fulfillment, ProviderShippingProfile, ProviderVariantMap
+from domains.fulfillment.models import (
+    Fulfillment,
+    OrderPrintFile,
+    ProviderShippingProfile,
+    ProviderVariantMap,
+)
 from shared.providers import ShippingProfiles
 
 
@@ -185,3 +190,42 @@ async def list_for_orders(db: AsyncSession, order_ids: list[UUID]) -> dict[UUID,
         return {}
     rows = await db.execute(select(Fulfillment).where(Fulfillment.order_id.in_(order_ids)))
     return {f.order_id: f for f in rows.scalars()}
+
+
+async def freeze_print_files(
+    db: AsyncSession, lines: list[tuple[UUID, UUID]], provider: str
+) -> None:
+    """Freeze what fulfillment will print for an order, per (order_item_id, variant_id): a copy
+    of the provider mapping for `provider` (the provider variant id, print-file URLs and
+    provider refs), so editing the mapping later cannot change a sold order. Every line gets a
+    snapshot, even when the mapping is missing (empty), so a missing or empty mapping at
+    purchase stays missing and routing refuses it instead of quietly using whatever was added
+    afterwards."""
+    maps = {
+        m.variant_id: m
+        for m in await list_maps(db, [variant_id for _, variant_id in lines])
+        if m.provider == provider
+    }
+    for order_item_id, variant_id in lines:
+        mapping = maps.get(variant_id)
+        db.add(
+            OrderPrintFile(
+                order_item_id=order_item_id,
+                provider=provider,
+                provider_variant_id=mapping.provider_variant_id if mapping else None,
+                urls=[str(u) for u in (mapping.print_files or {}).get("urls", [])]
+                if mapping
+                else [],
+                provider_refs=dict(mapping.provider_refs or {}) if mapping else {},
+            )
+        )
+    await db.flush()
+
+
+async def get_frozen_print_file(db: AsyncSession, order_item_id: UUID) -> OrderPrintFile | None:
+    """The mapping data frozen onto an order line, or None for an order created before
+    snapshots existed (those route from the live mapping)."""
+    result = await db.execute(
+        select(OrderPrintFile).where(OrderPrintFile.order_item_id == order_item_id)
+    )
+    return result.scalar_one_or_none()

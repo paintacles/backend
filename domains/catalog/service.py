@@ -134,9 +134,15 @@ async def get_by_slug(db: AsyncSession, slug: str) -> Product:
 
 
 async def list_products(
-    db: AsyncSession, page: int, page_size: int, status: ProductStatus | None = None
+    db: AsyncSession,
+    page: int,
+    page_size: int,
+    status: ProductStatus | None = None,
+    has_artwork: bool | None = None,
 ) -> tuple[list[Product], int]:
-    return await repository.list_products(db, page_size, (page - 1) * page_size, status)
+    return await repository.list_products(
+        db, page_size, (page - 1) * page_size, status, has_artwork
+    )
 
 
 async def update(db: AsyncSession, product_id: UUID, data: ProductUpdate) -> Product:
@@ -388,10 +394,13 @@ async def update_collection(
     return collection
 
 
-async def delete_collection(db: AsyncSession, collection_id: UUID) -> None:
-    """Delete a collection and its pinned members. The products themselves are untouched."""
+async def delete_collection(db: AsyncSession, collection_id: UUID) -> str:
+    """Delete a collection and its pinned members; returns its slug. The products themselves
+    are untouched."""
     collection = await _locked_collection(db, collection_id)
+    slug = collection.slug
     await repository.delete(db, collection)
+    return slug
 
 
 async def add_member(

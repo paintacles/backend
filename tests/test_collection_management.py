@@ -8,6 +8,7 @@ confirmed; the refusal says how many.
 import uuid
 
 from domains.catalog.models import Collection
+from tests.test_catalog_audit import one, rows
 from tests.test_catalog_collections import _add, _c, _collection, _product_api, _rule
 
 P = "/api/v1/catalog"
@@ -417,3 +418,41 @@ async def test_a_stored_rule_that_no_longer_parses_selects_nothing(client, admin
     fixed = await _patch(client, admin_headers, str(broken.id), rule=None)
     assert fixed.status_code == 200  # nothing was showing, so nothing is lost by clearing it
     assert fixed.json()["kind"] == "manual"
+
+
+# --- audit trail -------------------------------------------------------------------------------
+
+
+async def test_collection_edits_reorders_and_deletes_are_audited(client, db, admin_headers):
+    coll = await _collection(client, admin_headers, slug="audited")
+    a = await _product_api(client, admin_headers, "A")
+    b = await _product_api(client, admin_headers, "B")
+    for product in (a, b):
+        await _add(client, admin_headers, coll["id"], product["id"])
+
+    await _patch(client, admin_headers, coll["id"], title="Renamed", slug="audited-2")
+    row = await one(db, "collection_updated", "collection", coll["id"])
+    assert row.meta == {"changed": ["slug", "title"], "kind": "manual", "slug": "audited-2"}
+
+    await client.put(
+        f"{P}/collections/{coll['id']}/products/order",
+        json={"product_ids": [b["id"], a["id"]]},
+        headers=admin_headers,
+    )
+    row = await one(db, "collection_products_reordered", "collection", coll["id"])
+    assert row.meta == {"count": 2}
+
+    await client.delete(f"{P}/collections/{coll['id']}", headers=admin_headers)
+    row = await one(db, "collection_deleted", "collection", coll["id"])
+    assert row.meta == {"slug": "audited-2"}
+
+
+async def test_a_refused_or_failed_collection_write_leaves_no_audit_row(client, db, admin_headers):
+    coll = await _collection(client, admin_headers, _rule(_c("tag", "equals", "a")))
+    await _product_api(client, admin_headers, "Match", tags=["a"])
+    refused = await _patch(client, admin_headers, coll["id"], rule=None)
+    assert refused.status_code == 409
+    missing = await client.delete(f"{P}/collections/{uuid.uuid4()}", headers=admin_headers)
+    assert missing.status_code == 404
+    assert await rows(db, "collection_updated") == []
+    assert await rows(db, "collection_deleted") == []

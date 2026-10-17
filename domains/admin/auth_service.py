@@ -9,6 +9,7 @@ all answer the same way.
 """
 
 import hashlib
+import ipaddress
 import secrets
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -47,6 +48,9 @@ from domains.admin.models import (
 from workers import dispatch
 
 ISSUER = "Paintacles Admin"
+BACKUP_CODE_COUNT = 10
+_BACKUP_ALPHABET = "abcdefghjkmnprstuvwxyz23456789"  # no look-alikes: i l o q 0 1
+MAX_KNOWN_DEVICES = 30
 REFRESH_GRACE = timedelta(seconds=30)
 RESEND_COOLDOWN = timedelta(seconds=60)
 _dummy_hash: str | None = None
@@ -66,6 +70,14 @@ class Tokens:
 
 
 @dataclass(frozen=True)
+class LoginResult:
+    admin: Admin
+    tokens: Tokens
+    backup_codes: list[str]  # only on the sign-in that switches the account on
+    backup_codes_remaining: int
+
+
+@dataclass(frozen=True)
 class Enrolment:
     email: str
     totp_secret: str
@@ -78,6 +90,34 @@ def _digest(secret: str) -> str:
 
 def _new_secret() -> str:
     return secrets.token_urlsafe(32)
+
+
+def _new_backup_code() -> str:
+    pick = "".join(secrets.choice(_BACKUP_ALPHABET) for _ in range(10))
+    return f"{pick[:5]}-{pick[5:]}"
+
+
+def _backup_form(raw: str) -> str | None:
+    """The canonical `xxxxx-xxxxx` of something typed as a backup code, or None if it is not
+    one (so a six-digit authenticator code never gets here)."""
+    flat = "".join(ch for ch in raw.lower() if ch not in " -")
+    if len(flat) != 10 or any(ch not in _BACKUP_ALPHABET for ch in flat):
+        return None
+    return f"{flat[:5]}-{flat[5:]}"
+
+
+def _network(ip: str | None) -> str:
+    """The caller's /24 (IPv4) or /48 (IPv6): a changing last octet is not a new place."""
+    try:
+        addr = ipaddress.ip_address(ip or "")
+    except ValueError:
+        return "unknown"
+    return str(ipaddress.ip_network(f"{addr}/{24 if addr.version == 4 else 48}", strict=False))
+
+
+def fingerprint(client: ClientInfo | None) -> str:
+    client = client or ClientInfo()
+    return f"{client.device or 'unknown'}|{_network(client.ip)}"
 
 
 def _aware(moment: datetime) -> datetime:
@@ -221,6 +261,7 @@ async def send_mfa_setup(db: AsyncSession, admin: Admin) -> None:
     admin.totp_last_step = None
     admin.status = PENDING_MFA
     await repo.save(db, admin)
+    await repo.delete_backup_codes(db, admin.id)  # they were tied to the old authenticator
     await repo.revoke_sessions(db, admin.id, now, "mfa_reset")
     await repo.void_tokens(db, MFA_SETUP, now, admin_id=admin.id)
     hours = admin_invite_hours()
@@ -337,12 +378,39 @@ async def reset_password(db: AsyncSession, raw_token: str, new_password: str) ->
     )
 
 
+# -- backup codes ---------------------------------------------------------------------------
+
+
+async def issue_backup_codes(db: AsyncSession, admin: Admin) -> list[str]:
+    """A fresh set of single-use recovery codes; any older codes stop working. Returned once,
+    stored only as hashes."""
+    codes = [_new_backup_code() for _ in range(BACKUP_CODE_COUNT)]
+    await repo.replace_backup_codes(db, admin.id, [_digest(c) for c in codes], datetime.now(UTC))
+    return codes
+
+
+async def regenerate_backup_codes(
+    db: AsyncSession, admin: Admin, password: str, code: str
+) -> list[str]:
+    """Needs the password and a current authenticator code (a backup code will not do: this is
+    how you replace them)."""
+    await _check_password_only(db, admin, password)
+    step = totp.verify(admin.totp_secret or "", code, admin.totp_last_step)
+    if step is None:
+        await password_guard.fail(db, admin, AdminInvalidCredentialsError)
+    admin.totp_last_step = step
+    await repo.save(db, admin)
+    codes = await issue_backup_codes(db, admin)
+    await audit.record(db, admin, "backup_codes_regenerated", "admin", admin.id)
+    return codes
+
+
 # -- sign-in and sessions -------------------------------------------------------------------
 
 
 async def login(
     db: AsyncSession, email: str, password: str, code: str, client: ClientInfo | None = None
-) -> tuple[Admin, Tokens]:
+) -> LoginResult:
     admin = await repo.get_by_email(db, email)
     if admin is None or admin.status == DISABLED or not admin.totp_secret:
         await _burn(password)
@@ -357,20 +425,66 @@ async def login(
 
     if not await averify_password(admin.password_hash, password):
         await password_guard.fail(db, admin, AdminInvalidCredentialsError, on_lock)
-    step = totp.verify(admin.totp_secret, code, admin.totp_last_step)
-    if step is None:
-        await password_guard.fail(db, admin, AdminInvalidCredentialsError, on_lock)
-    assert step is not None
-    admin.totp_last_step = step
+    now = datetime.now(UTC)
+    backup = _backup_form(code)
+    used_backup = False
+    if backup is not None:
+        used_backup = await repo.spend_backup_code(db, admin.id, _digest(backup), now)
+        if not used_backup:
+            await password_guard.fail(db, admin, AdminInvalidCredentialsError, on_lock)
+    else:
+        step = totp.verify(admin.totp_secret, code, admin.totp_last_step)
+        if step is None:
+            await password_guard.fail(db, admin, AdminInvalidCredentialsError, on_lock)
+        admin.totp_last_step = step
+    first_activation = admin.status == PENDING_MFA
     admin.status = ACTIVE  # the first valid code proves the authenticator is set up
-    admin.last_login_at = datetime.now(UTC)
+    admin.last_login_at = now
     password_guard.clear(admin)
     await repo.save(db, admin)
     tokens = await start_session(db, admin.id, client)
     await audit.record(
-        db, admin, "login", "admin", admin.id, device=(client.device if client else None)
+        db,
+        admin,
+        "login_backup_code" if used_backup else "login",
+        "admin",
+        admin.id,
+        device=(client.device if client else None),
     )
-    return admin, tokens
+    await _announce_device(db, admin, client)
+    backup_codes = await issue_backup_codes(db, admin) if first_activation else []
+    remaining = len(backup_codes) or await repo.count_backup_codes(db, admin.id)
+    if used_backup:
+        await dispatch.enqueue_admin_email(
+            db,
+            kind="backup_code_used",
+            dedupe=f"backup:{admin.id}:{secrets.token_hex(6)}",
+            to_email=admin.email,
+            to_name=admin.name,
+            remaining=remaining,
+        )
+    return LoginResult(admin, tokens, backup_codes, remaining)
+
+
+async def _announce_device(db: AsyncSession, admin: Admin, client: ClientInfo | None) -> None:
+    """Remember where this sign-in came from; a place never seen before (other than on the very
+    first sign-in) earns the admin an email, so a stolen credential does not go unnoticed."""
+    seen = list(admin.known_devices or [])
+    current = fingerprint(client)
+    if current in seen:
+        return
+    admin.known_devices = [*seen, current][-MAX_KNOWN_DEVICES:]
+    await repo.save(db, admin)
+    if seen:
+        await dispatch.enqueue_admin_email(
+            db,
+            kind="new_signin",
+            dedupe=f"signin:{admin.id}:{secrets.token_hex(6)}",
+            to_email=admin.email,
+            to_name=admin.name,
+            device=(client.device if client else None) or "an unknown device",
+            network=_network(client.ip if client else None),
+        )
 
 
 def _access(admin_id: UUID, session_id: UUID) -> tuple[str, int]:
@@ -441,3 +555,18 @@ async def end_all_sessions(
     db: AsyncSession, admin_id: UUID, reason: str = "logout_all", keep: UUID | None = None
 ) -> None:
     await repo.revoke_sessions(db, admin_id, datetime.now(UTC), reason, keep=keep)
+
+
+async def list_sessions(db: AsyncSession, admin_id: UUID) -> list:
+    return await repo.list_sessions(db, admin_id, datetime.now(UTC))
+
+
+async def revoke_device(db: AsyncSession, admin: Admin, session_id: UUID) -> bool:
+    """End one of the admin's own sign-ins. False when it is not one of their live sessions."""
+    now = datetime.now(UTC)
+    row = await repo.get_session(db, session_id, admin.id)
+    if row is None or row.revoked_at is not None or _aware(row.expires_at) <= now:
+        return False
+    await repo.revoke_sessions(db, admin.id, now, "device_revoked", only=session_id)
+    await audit.record(db, admin, "device_revoked", "session", session_id)
+    return True

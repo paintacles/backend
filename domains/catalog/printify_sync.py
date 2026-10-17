@@ -108,6 +108,43 @@ def print_positions_by_variant(raw: dict) -> dict[str, list[str]]:
     return out
 
 
+def _placement_name(position: str) -> str:
+    return re.sub(r"[^a-z0-9_]+", "_", position.lower()).strip("_")[:32]
+
+
+def print_artwork(raw: dict) -> list[dict]:
+    """The design file placed on each print position (front, back, ...).
+
+    Printify lists the uploaded design (not the mockup) under
+    print_areas[].placeholders[].images[]. A product can place different files for
+    different variants (light art on dark shirts); the group covering the most
+    variants supplies the one file kept per position. Text layers carry no file.
+    """
+    areas = [a for a in raw.get("print_areas", []) or [] if isinstance(a, dict)]
+    areas.sort(key=lambda a: len(a.get("variant_ids", []) or []), reverse=True)
+    out: dict[str, dict] = {}
+    for area in areas:
+        for placeholder in area.get("placeholders", []) or []:
+            if not isinstance(placeholder, dict) or not isinstance(
+                placeholder.get("position"), str
+            ):
+                continue
+            placement = _placement_name(placeholder["position"])
+            if not placement or placement in out:
+                continue
+            for img in placeholder.get("images", []) or []:
+                if isinstance(img, dict) and img.get("id") and str(img.get("src", "")).strip():
+                    out[placement] = {
+                        "placement": placement,
+                        "printify_image_id": str(img["id"]),
+                        "name": str(img.get("name", "") or ""),
+                        "type": str(img.get("type", "") or ""),
+                        "src": str(img["src"]),
+                    }
+                    break
+    return [out[p] for p in sorted(out)]
+
+
 def normalize_product(raw: dict, size_guide: dict | None) -> dict:
     """Pure: Printify product JSON → normalized plan (no DB touched)."""
     options, by_value = normalize_options(raw.get("options", []) or [])
@@ -175,6 +212,7 @@ def normalize_product(raw: dict, size_guide: dict | None) -> dict:
         "variants": variants,
         "images": images,
         "print_positions": print_positions_by_variant(raw),
+        "artwork": print_artwork(raw),
         "updated_at": str(raw.get("updated_at", "") or ""),
     }
 
@@ -197,6 +235,8 @@ def _hashable_norm(norm: dict) -> dict:
         "blueprint_id": norm["blueprint_id"],
         # Refreshes write these onto the variant mappings (see _ensure_maps).
         "print_positions": norm["print_positions"],
+        # Which design file sits on which position (the signed-looking src is not stable).
+        "artwork": [(a["placement"], a["printify_image_id"]) for a in norm["artwork"]],
     }
 
 
@@ -262,6 +302,8 @@ def _metafields(norm: dict, previous: dict | None, now: str) -> dict:
         "tags": norm["tags"],
         "express": norm["express"],
         "images_meta": prev.get("images_meta", {}),
+        # Print positions Printify has a design on; the artwork flags compare against it.
+        "artwork_expected": [a["placement"] for a in norm["artwork"]],
         "sync": {
             **{k: v for k, v in prev_sync.items() if k in ("manage_price",)},
             "last_synced_at": now,
@@ -374,16 +416,19 @@ def present_public(product: Product, rate: FxRate | None = None, currency: str =
 
 
 async def _mirror_image(url: str) -> str:
-    """Copy a Printify mockup URL to R2; fall back to source on any failure."""
-    import httpx2
+    """Copy a Printify mockup URL to R2. Raises on any failure; callers keep the source URL.
 
+    Same rules as the resize sweep (https, allowlisted host, no redirects, size ceiling): the URL
+    comes from a provider payload and is not trusted to name where we connect."""
+    from core.config import image_max_source_bytes
+    from domains.catalog.schemas import _allowed_image_hosts
+    from shared import safe_fetch
     from shared.storage import r2
 
-    async with httpx2.AsyncClient() as client:
-        response = await client.get(url, timeout=httpx2.Timeout(15.0, connect=5.0))
-        response.raise_for_status()
-        data = response.read()
-    content_type = response.headers.get("content-type", "image/jpeg").split(";")[0].strip()
+    data, content_type = await safe_fetch.fetch(
+        url, allowed_hosts=_allowed_image_hosts(), max_bytes=image_max_source_bytes()
+    )
+    content_type = content_type or "image/jpeg"
     ext = r2.ALLOWED_CONTENT_TYPES.get(content_type, "jpg")
     r2.validate_upload(
         data, content_type if content_type in r2.ALLOWED_CONTENT_TYPES else "image/jpeg"
@@ -393,12 +438,90 @@ async def _mirror_image(url: str) -> str:
     return r2.public_url(key)
 
 
+MAX_ARTWORK_BYTES = 100 * 1024 * 1024
+
+
+async def _fetch_artwork(url: str, declared_type: str) -> tuple[bytes, str]:
+    """Download one design file. Returns (bytes, content type).
+
+    The URL comes from the provider payload, so it gets the same treatment as a product image
+    (https, allowlisted host, no redirects, size ceiling). Design files live on a different host
+    from mockups, so they have their own list: ARTWORK_HOST_ALLOWLIST."""
+    import httpx2
+
+    from domains.catalog.schemas import _allowed_artwork_hosts
+    from shared import safe_fetch
+    from shared.storage import r2
+
+    data, content_type = await safe_fetch.fetch(
+        url,
+        allowed_hosts=_allowed_artwork_hosts(),
+        max_bytes=MAX_ARTWORK_BYTES,
+        timeout=httpx2.Timeout(60.0, connect=5.0),
+    )
+    if content_type not in r2.ALLOWED_CONTENT_TYPES:
+        content_type = declared_type
+    return data, content_type
+
+
+async def pending_artwork(db: AsyncSession, product: Product, norm: dict) -> list[dict]:
+    """Design files Printify has that we do not hold yet: no file for the position, or
+    a different file than the one we fetched. A position an admin uploaded is theirs
+    and is never pending."""
+    from domains.catalog import artwork_service
+
+    pending = []
+    for art in norm["artwork"]:
+        current = await artwork_service.latest_for_placement(db, product.id, art["placement"])
+        if current is None or (
+            current.source == "printify"
+            and (current.meta or {}).get("printify_image_id") != art["printify_image_id"]
+        ):
+            pending.append(art)
+    return pending
+
+
+async def sync_artwork(db: AsyncSession, product: Product, norm: dict) -> dict:
+    """Fetch the design files Printify placed on the product into our storage. Best
+    effort per file: a failure is counted and logged, never fails the sync, and the
+    product simply stays flagged as missing that artwork until a later refresh."""
+    import httpx2
+
+    from domains.catalog import artwork_service
+    from shared import safe_fetch
+    from shared.storage import r2
+
+    fetched = 0
+    failed: list[str] = []
+    for art in await pending_artwork(db, product, norm):
+        try:
+            data, content_type = await _fetch_artwork(art["src"], art["type"])
+            await artwork_service.upload_asset(
+                db,
+                product.id,
+                art["placement"],
+                data,
+                content_type,
+                source="printify",
+                check_owner=False,
+                meta={"printify_image_id": art["printify_image_id"], "name": art["name"]},
+            )
+            fetched += 1
+        except (httpx2.HTTPError, safe_fetch.FetchError, r2.StorageError, ValueError) as exc:
+            artwork_service.log.warning(
+                "artwork fetch failed for product %s (%s): %s", product.id, art["placement"], exc
+            )
+            failed.append(art["placement"])
+    return {"artwork_fetched": fetched, "artwork_failed": failed}
+
+
 async def import_printify_product(
     db: AsyncSession,
     raw: dict,
     size_guide: dict | None,
     *,
     mirror_images: bool = False,
+    fetch_artwork: bool = False,
 ) -> tuple[Product, dict]:
     """Create a product from Printify JSON. Raises SlugConflictError/SkuConflictError."""
     from domains.catalog.errors import SkuConflictError, SlugConflictError
@@ -503,6 +626,9 @@ async def import_printify_product(
         "images_mirrored": mirrored,
         "below_cost": _below_cost_count(product),
     }
+    if fetch_artwork:
+        report.update(await sync_artwork(db, product, norm))
+        await db.refresh(product, attribute_names=["artwork_revisions"])
     return product, report
 
 
@@ -574,13 +700,23 @@ async def apply_content_sync(
     size_guide: dict | None,
     *,
     mirror_images: bool = False,
+    fetch_artwork: bool = False,
 ) -> dict:
     """Content sync: write ONLY changed rows. Returns a report dict."""
     norm = normalize_product(raw, size_guide)
     prev_sync = (product.metafields or {}).get("sync", {}) or {}
     provider_deleted = norm["is_deleted"]
     hash_matches = prev_sync.get("last_content_hash") == content_hash(_hashable_norm(norm))
-    if hash_matches and not (mirror_images and _unmirrored_count(product) > 0):
+    # Artwork we failed to fetch last time (or never fetched) keeps the product out of the
+    # "unchanged" shortcut, so a later refresh retries it.
+    artwork_pending = (
+        fetch_artwork and not provider_deleted and bool(await pending_artwork(db, product, norm))
+    )
+    if (
+        hash_matches
+        and not artwork_pending
+        and not (mirror_images and _unmirrored_count(product) > 0)
+    ):
         now = datetime.now(UTC).isoformat()
         meta = dict(product.metafields or {})
         meta["sync"] = {**prev_sync, "last_synced_at": now}
@@ -703,7 +839,7 @@ async def apply_content_sync(
     await catalog_repo.save(db, product)
     await db.refresh(product, attribute_names=["variants", "images"])
     await _ensure_maps(db, product, norm)
-    return {
+    report = {
         "unchanged": False,
         "variants_updated": updated,
         "variants_added": added,
@@ -711,6 +847,10 @@ async def apply_content_sync(
         "images_reconciled": images_reconciled,
         "below_cost": _below_cost_count(product),
     }
+    if fetch_artwork and not provider_deleted:
+        report.update(await sync_artwork(db, product, norm))
+        await db.refresh(product, attribute_names=["artwork_revisions"])
+    return report
 
 
 async def _reconcile_images(

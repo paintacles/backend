@@ -69,7 +69,7 @@ def client_ip(request: Request) -> str:
 
 # Surfaces whose limits protect money or accounts (credential stuffing, card
 # testing, checkout abuse, webhook floods). These are the ones worth sharing.
-SHARED_SURFACES = frozenset({"auth", "checkout", "card", "webhooks"})
+SHARED_SURFACES = frozenset({"auth", "checkout", "card", "card_ip", "webhooks"})
 KEY_PREFIX = "paintacles-rl"  # keeps our keys apart from anything else in the same Redis
 REDIS_TIMEOUT_SECONDS = 1
 
@@ -117,6 +117,10 @@ LIMITS = {
     "auth": "10/minute",
     "checkout": "20/minute",
     "card": "10/minute",  # card entry/authorization, per customer: card-testing defence
+    # The same routes per caller address, stacked on "card": a tester who rotates through fresh
+    # accounts gets a new per-customer allowance each time but stays one address. Only counts
+    # once the address is the caller's (see _card_ip_limit).
+    "card_ip": "30/minute",
     "webhooks": "60/minute",
     "default": "200/minute",
 }
@@ -124,10 +128,34 @@ LIMITS = {
 
 _KEY_FUNCS: dict[str, Callable[[Request], str]] = {"card": _customer_or_ip}
 
+_NEVER_REACHED = "1000000/minute"
+
+
+def _card_ip_limit() -> str:
+    """The per-address card ceiling, evaluated per request.
+
+    Without TRUSTED_PROXY_HEADER the address we see is the proxy's or gateway's own, so every
+    customer would share one bucket and a per-address cap would be a shop-wide checkout outage.
+    Until the edge header is configured the per-customer limit stands alone (the boot check
+    says so) and this one is set out of reach."""
+    return LIMITS["card_ip"] if os.getenv("TRUSTED_PROXY_HEADER", "").strip() else _NEVER_REACHED
+
+
+_LIMIT_VALUES: dict[str, Callable[[], str]] = {"card_ip": _card_ip_limit}
+
+
+# Counters are scoped by request path unless told otherwise, and the card routes carry an order
+# or payment id in theirs: left alone, every order would get its own allowance and a tester
+# would only need more orders. These surfaces count under one name across all their routes.
+_NAMED_SCOPE = frozenset({"card", "card_ip"})
+
 
 def limit(surface: str) -> Callable[..., Any]:
     chosen = shared_limiter if surface in SHARED_SURFACES else limiter
-    return chosen.limit(LIMITS[surface], key_func=_KEY_FUNCS.get(surface))
+    value = _LIMIT_VALUES.get(surface) or LIMITS[surface]
+    if surface in _NAMED_SCOPE:
+        return chosen.shared_limit(value, scope=surface, key_func=_KEY_FUNCS.get(surface))
+    return chosen.limit(value, key_func=_KEY_FUNCS.get(surface))
 
 
 def _retry_after_seconds(exc: RateLimitExceeded) -> str:

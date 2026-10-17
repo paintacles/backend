@@ -1,0 +1,9 @@
+{% extends "layouts/message.html.j2" %}
+{% import "macros/ui.html.j2" as ui with context %}
+{% set eyebrow = "Admin console" %}
+{% set heading = "New sign-in" %}
+{% block body %}
+{% call ui.paragraph() %}Hi {{ name }},{% endcall %}
+{% call ui.paragraph() %}Your account was just signed in from a new place: {{ device }} ({{ network }}).{% endcall %}
+{% call ui.paragraph() %}If this was you, nothing to do. If not, change your password now and tell an owner.{% endcall %}
+{% endblock %}

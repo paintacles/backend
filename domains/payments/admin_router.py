@@ -4,7 +4,9 @@ Also the payment review desk: decide charges that must not count as an order's p
 
 Every mutation needs the admin role, a written reason (10+ chars) AND an explicit
 `confirmed: true`, and leaves an order event naming the admin (principle 9: refunds
-need explicit intent and a reconcilable record). Approving is the only step that
+need explicit intent and a reconcilable record). Two actions need an owner: a direct refund
+(no customer request behind it) and attesting that a flagged charge was handled outside
+Paintacles, since neither has a second person's request or evidence to lean on. Approving is the only step that
 calls the payment provider; the money itself still settles asynchronously.
 """
 
@@ -19,6 +21,8 @@ from core.errors import AppError
 from core.pagination import PaginatedResponse, PaginationParams, pagination
 from core.rate_limit import limit
 from core.security import TokenPayload
+from domains.admin.deps import require_owner
+from domains.admin.models import Admin
 from domains.payments import service
 from domains.payments.errors import (
     ChargeCheckUnavailableError,
@@ -214,7 +218,7 @@ async def refund_directly(
     request: Request,
     payment_id: UUID,
     body: AdminRefundCreate,
-    payload: TokenPayload = Depends(require_admin),
+    owner: Admin = Depends(require_owner),
     db: AsyncSession = Depends(get_db),
 ) -> AdminRefundRequestResponse:
     """Refund without a customer request (e.g. a duplicate charge). Same safeguards."""
@@ -229,7 +233,7 @@ async def refund_directly(
                 body.note,
                 body.reason,
                 body.confirmed,
-                actor=f"admin:{payload.sub}",
+                actor=f"admin:{owner.id}",
             )
         )
     except (
@@ -340,14 +344,14 @@ async def close_review_external(
     request: Request,
     review_id: UUID,
     body: RefundDecisionRequest,
-    payload: TokenPayload = Depends(require_admin),
+    owner: Admin = Depends(require_owner),
     db: AsyncSession = Depends(get_db),
 ) -> AdminPaymentReviewResponse:
     """Attest the money was handled outside Paintacles. The reason must say what was done."""
     _ = request
     try:
         review, _payment = await service.close_review_external(
-            db, review_id, body.reason, body.confirmed, actor=f"admin:{payload.sub}"
+            db, review_id, body.reason, body.confirmed, actor=f"admin:{owner.id}"
         )
         return await _review_after(db, review)
     except (
