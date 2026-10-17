@@ -16,9 +16,11 @@ from core.rate_limit import limit
 from core.security import TokenPayload
 from domains.customers import account_service, service
 from domains.customers.errors import (
+    AccountLockedError,
     AddressInvalidError,
     AddressNotFoundError,
     EmailTakenError,
+    EmailUnchangedError,
     InvalidCredentialsError,
     InvalidEmailedTokenError,
     InvalidRefreshTokenError,
@@ -32,11 +34,13 @@ from domains.customers.schemas import (
     AuthResponse,
     CustomerProfileResponse,
     CustomerUpdate,
+    EmailChangeRequest,
     EmailedTokenRequest,
     ForgotPasswordRequest,
     LoginRequest,
     OnboardingRequest,
     PasswordChange,
+    PreferencesUpdate,
     RefreshRequest,
     RegisterRequest,
     ResetPasswordRequest,
@@ -60,6 +64,7 @@ async def _profile(db: AsyncSession, customer: Customer) -> CustomerProfileRespo
                     "last_name",
                     "phone",
                     "preferred_currency",
+                    "marketing_emails",
                     "email_verified",
                     "created_at",
                     "updated_at",
@@ -267,14 +272,96 @@ async def update_me(
     _ = request
     try:
         return await _profile(db, await service.update_profile(db, UUID(payload.sub), body))
-    except EmailTakenError:
-        raise AppError(
-            status.HTTP_409_CONFLICT, "email_taken", "Email already registered"
-        ) from None
     except InvalidCredentialsError:
         raise AppError(
             status.HTTP_401_UNAUTHORIZED, "account_gone", "Account no longer exists"
         ) from None
+
+
+@router.patch("/me/preferences", response_model=CustomerProfileResponse)
+@limit("default")
+async def update_preferences(
+    request: Request,
+    body: PreferencesUpdate,
+    payload: TokenPayload = Depends(require_customer),
+    db: AsyncSession = Depends(get_db),
+) -> CustomerProfileResponse:
+    """Currency used when a request names none, and the promotional-email opt-in."""
+    _ = request
+    try:
+        customer = await service.update_preferences(db, UUID(payload.sub), body)
+    except InvalidCredentialsError:
+        raise AppError(
+            status.HTTP_401_UNAUTHORIZED, "account_gone", "Account no longer exists"
+        ) from None
+    return await _profile(db, customer)
+
+
+def _locked(exc: AccountLockedError) -> AppError:
+    return AppError(
+        status.HTTP_429_TOO_MANY_REQUESTS,
+        "too_many_attempts",
+        str(exc),
+        meta={"retry_after_seconds": exc.retry_after_seconds},
+    )
+
+
+@router.post("/me/email", status_code=202)
+@limit("auth")
+async def request_email_change(
+    request: Request,
+    body: EmailChangeRequest,
+    payload: TokenPayload = Depends(require_customer),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Ask to change the email. Needs the current password; the address only changes once the
+    link sent to the NEW address is opened (see confirm-email-change)."""
+    _ = request
+    try:
+        customer = await service.get_profile(db, UUID(payload.sub))
+        await account_service.request_email_change(db, customer, body.new_email, body.password)
+    except InvalidCredentialsError:
+        raise AppError(
+            status.HTTP_401_UNAUTHORIZED, "invalid_credentials", "Password is wrong"
+        ) from None
+    except AccountLockedError as exc:
+        raise _locked(exc) from None
+    except EmailTakenError:
+        raise AppError(
+            status.HTTP_409_CONFLICT, "email_taken", "Email already registered", field="new_email"
+        ) from None
+    except EmailUnchangedError as exc:
+        raise AppError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "email_unchanged", str(exc), field="new_email"
+        ) from None
+    except ResendTooSoonError as exc:
+        raise AppError(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            "resend_too_soon",
+            str(exc),
+            meta={"retry_after_seconds": exc.retry_after_seconds},
+        ) from None
+    return {"pending_email": body.new_email}
+
+
+@router.post("/confirm-email-change", response_model=CustomerProfileResponse)
+@limit("auth")
+async def confirm_email_change(
+    request: Request,
+    body: EmailedTokenRequest,
+    db: AsyncSession = Depends(get_db),
+) -> CustomerProfileResponse:
+    """Spend the link sent to the new address; the account's email changes now."""
+    _ = request
+    try:
+        customer = await account_service.confirm_email_change(db, body.token)
+    except InvalidEmailedTokenError:
+        raise _invalid_emailed_token() from None
+    except EmailTakenError:
+        raise AppError(
+            status.HTTP_409_CONFLICT, "email_taken", "That email is now used by another account"
+        ) from None
+    return await _profile(db, customer)
 
 
 @router.post("/me/password", status_code=204)
@@ -294,6 +381,8 @@ async def change_password(
         raise AppError(
             status.HTTP_401_UNAUTHORIZED, "invalid_credentials", "Current password is wrong"
         ) from None
+    except AccountLockedError as exc:
+        raise _locked(exc) from None
 
 
 @router.post("/me/onboarding", response_model=CustomerProfileResponse)

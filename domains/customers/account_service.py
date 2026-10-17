@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.config import (
@@ -28,9 +29,13 @@ from core.config import (
     password_reset_minutes,
     refresh_token_days,
 )
-from core.security import Role, ahash_password, issue_token
+from core.security import Role, ahash_password, averify_password, issue_token
 from domains.customers import repository
 from domains.customers.errors import (
+    AccountLockedError,
+    EmailTakenError,
+    EmailUnchangedError,
+    InvalidCredentialsError,
     InvalidEmailedTokenError,
     InvalidRefreshTokenError,
     ResendTooSoonError,
@@ -40,6 +45,11 @@ from workers import dispatch
 
 VERIFY_EMAIL = "verify_email"
 RESET_PASSWORD = "reset_password"
+CHANGE_EMAIL = "change_email"
+
+MAX_FAILED_ATTEMPTS = 5  # wrong passwords within FAILURE_WINDOW lock the account for LOCK_FOR
+FAILURE_WINDOW = timedelta(minutes=15)
+LOCK_FOR = timedelta(minutes=15)
 
 REFRESH_GRACE = timedelta(seconds=30)  # two tabs refreshing together are not a theft
 RESEND_COOLDOWN = timedelta(seconds=60)
@@ -64,6 +74,61 @@ def _access(customer_id: UUID, session_id: UUID) -> tuple[str, int]:
     lifetime = timedelta(minutes=customer_access_minutes())
     token = issue_token(customer_id, Role.CUSTOMER, expires_in=lifetime, session_id=session_id)
     return token, int(lifetime.total_seconds())
+
+
+# -- passwords ------------------------------------------------------------------------------
+
+_dummy_hash: str | None = None
+
+
+async def burn_password_check(password: str) -> None:
+    """Spend the time of a real password check, so an unknown email cannot be told apart from
+    a wrong password by how long the answer takes."""
+    global _dummy_hash
+    if _dummy_hash is None:
+        _dummy_hash = await ahash_password("not-a-real-password")
+    await averify_password(_dummy_hash, password)
+
+
+async def check_password(db: AsyncSession, customer: Customer, password: str) -> None:
+    """The one place a password is checked (sign-in and every re-confirmation). Five wrong
+    answers inside 15 minutes lock the account for 15 minutes and email its owner; while it is
+    locked even the right password is refused. A reset clears the lock.
+
+    Raises AccountLockedError or InvalidCredentialsError. The counters are committed first,
+    since the caller's transaction rolls back on the error."""
+    now = datetime.now(UTC)
+    if customer.locked_until is not None and _aware(customer.locked_until) > now:
+        left = int((_aware(customer.locked_until) - now).total_seconds())
+        raise AccountLockedError(max(left, 1))
+    if await averify_password(customer.password_hash, password):
+        if customer.failed_login_count or customer.failed_login_at or customer.locked_until:
+            customer.failed_login_count = 0
+            customer.failed_login_at = None
+            customer.locked_until = None
+            await repository.save(db, customer)
+        return
+    recent = (
+        customer.failed_login_at is not None
+        and now - _aware(customer.failed_login_at) < FAILURE_WINDOW
+    )
+    count = (customer.failed_login_count if recent else 0) + 1
+    customer.failed_login_at = now
+    if count >= MAX_FAILED_ATTEMPTS:
+        customer.locked_until = now + LOCK_FOR
+        count = 0
+        await dispatch.enqueue_account_email(
+            db,
+            kind="locked",
+            dedupe=f"locked:{customer.id}:{secrets.token_hex(6)}",
+            to_email=customer.email,
+            to_name=_display_name(customer),
+            minutes=int(LOCK_FOR.total_seconds() // 60),
+        )
+    customer.failed_login_count = count
+    await repository.save(db, customer)
+    await db.commit()
+    raise InvalidCredentialsError()
 
 
 # -- sessions ------------------------------------------------------------------------------
@@ -128,13 +193,19 @@ async def end_other_sessions(
 
 
 async def _issue(
-    db: AsyncSession, customer: Customer, purpose: str, ttl: timedelta, now: datetime
+    db: AsyncSession,
+    customer: Customer,
+    purpose: str,
+    ttl: timedelta,
+    now: datetime,
+    email: str | None = None,
 ) -> tuple[AuthToken, str]:
-    """A fresh token; any earlier unused one of the same kind stops working."""
+    """A fresh token, bound to the address it is for (default: the current one); any earlier
+    unused one of the same kind stops working."""
     await repository.void_tokens(db, customer.id, purpose, now)
     raw = _new_secret()
     row = await repository.create_token(
-        db, customer.id, purpose, _digest(raw), customer.email, now, now + ttl
+        db, customer.id, purpose, _digest(raw), email or customer.email, now, now + ttl
     )
     return row, raw
 
@@ -220,6 +291,9 @@ async def reset_password(db: AsyncSession, raw_token: str, new_password: str) ->
     if customer is None or customer.email != row.email:
         raise InvalidEmailedTokenError()
     customer.password_hash = await ahash_password(new_password)
+    customer.failed_login_count = 0
+    customer.failed_login_at = None
+    customer.locked_until = None
     if customer.email_verified_at is None:
         customer.email_verified_at = now
     await repository.save(db, customer)
@@ -247,3 +321,62 @@ async def send_email_changed_notice(db: AsyncSession, customer: Customer, old_em
         to_name=_display_name(customer),
         new_email=customer.email,
     )
+
+
+# -- changing the email -----------------------------------------------------------------------
+
+
+async def request_email_change(
+    db: AsyncSession, customer: Customer, new_email: str, password: str
+) -> None:
+    """The address changes only after the new one is confirmed. Needs the current password, so a
+    stolen session cannot redirect the account's mail; the old address is told of the request."""
+    await check_password(db, customer, password)
+    if new_email == customer.email:
+        raise EmailUnchangedError()
+    if await repository.email_taken(db, new_email, except_id=customer.id):
+        raise EmailTakenError(new_email)
+    now = datetime.now(UTC)
+    if await repository.token_issued_since(db, customer.id, CHANGE_EMAIL, now - RESEND_COOLDOWN):
+        raise ResendTooSoonError(int(RESEND_COOLDOWN.total_seconds()))
+    hours = email_verify_hours()
+    row, raw = await _issue(db, customer, CHANGE_EMAIL, timedelta(hours=hours), now, new_email)
+    await dispatch.enqueue_account_email(
+        db,
+        kind="confirm_email_change",
+        dedupe=f"changeemail:{row.id}",
+        to_email=new_email,
+        to_name=_display_name(customer),
+        link=f"{frontend_base_url()}/confirm-email-change?token={raw}",
+        valid_hours=hours,
+    )
+    await dispatch.enqueue_account_email(
+        db,
+        kind="email_change_requested",
+        dedupe=f"changeemail-notice:{row.id}",
+        to_email=customer.email,
+        to_name=_display_name(customer),
+        new_email=new_email,
+    )
+
+
+async def confirm_email_change(db: AsyncSession, raw_token: str) -> Customer:
+    now = datetime.now(UTC)
+    row = await repository.consume_token(db, _digest(raw_token), CHANGE_EMAIL, now)
+    if row is None:
+        raise InvalidEmailedTokenError()
+    customer = await repository.get_customer(db, row.customer_id)
+    if customer is None or customer.deleted_at is not None:
+        raise InvalidEmailedTokenError()
+    if await repository.email_taken(db, row.email, except_id=customer.id):
+        raise EmailTakenError(row.email)
+    old_email = customer.email
+    customer.email = row.email
+    customer.email_verified_at = now  # the link reached the new mailbox
+    try:
+        await repository.save(db, customer)
+    except IntegrityError as exc:
+        await db.rollback()
+        raise EmailTakenError(row.email) from exc
+    await send_email_changed_notice(db, customer, old_email)
+    return customer

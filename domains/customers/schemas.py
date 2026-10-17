@@ -52,6 +52,7 @@ class RegisterRequest(BaseModel):
     first_name: str | None = Field(None, max_length=120)
     last_name: str | None = Field(None, max_length=120)
     preferred_currency: str = Field("USD", min_length=3, max_length=3)
+    marketing_emails: bool = False
 
     model_config = ConfigDict(str_strip_whitespace=True)
 
@@ -76,6 +77,7 @@ class CustomerResponse(BaseModel):
     last_name: str | None
     phone: str | None
     preferred_currency: str
+    marketing_emails: bool
     email_verified: bool
     created_at: datetime
     updated_at: datetime
@@ -133,17 +135,31 @@ class CustomerUpdate(BaseModel):
     first_name: str | None = Field(None, max_length=120)
     last_name: str | None = Field(None, max_length=120)
     phone: str | None = Field(None, max_length=40)
-    email: str | None = Field(None, min_length=3, max_length=320, pattern=EMAIL_PATTERN)
+
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+
+    # Omitted fields are skipped; an explicit null is a rejected attempt to clear them.
+    # Email has its own confirmed flow and preferences their own route: extra="forbid"
+    # makes sending them here an error instead of a silent no-op.
+    _phone = field_validator("phone", mode="before")(_phone)
+
+
+class PreferencesUpdate(BaseModel):
     preferred_currency: str | None = Field(None, min_length=3, max_length=3)
+    marketing_emails: bool | None = None
+
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+
+    _currency = field_validator("preferred_currency", mode="before")(_currency_or_reject)
+
+
+class EmailChangeRequest(BaseModel):
+    new_email: str = Field(..., min_length=3, max_length=320, pattern=EMAIL_PATTERN)
+    password: str = Field(..., min_length=1, max_length=128)
 
     model_config = ConfigDict(str_strip_whitespace=True)
 
-    # Omitted fields are skipped; an explicit null is a rejected attempt to clear them.
-    _email = field_validator("email", mode="before")(
-        lambda value: _lower(value) if isinstance(value, str) else value
-    )
-    _phone = field_validator("phone", mode="before")(_phone)
-    _currency = field_validator("preferred_currency", mode="before")(_currency_or_reject)
+    _email = field_validator("new_email")(_lower)
 
 
 class PasswordChange(BaseModel):

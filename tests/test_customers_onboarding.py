@@ -52,11 +52,10 @@ async def test_email_is_case_insensitive(client):
     assert login.status_code == 200 and login.json()["customer"]["email"] == "jane@example.com"
 
 
-async def test_changing_email_normalizes_and_checks_uniqueness(client):
-    await _register(client, email="taken@example.com")
+async def test_email_is_not_changed_through_the_profile_route(client):
     _, h = await _register(client)
-    r = await client.patch(f"{C}/me", json={"email": "TAKEN@example.com"}, headers=h)
-    assert r.status_code == 409
+    r = await client.patch(f"{C}/me", json={"email": "other@example.com"}, headers=h)
+    assert r.status_code == 422  # it has its own confirmed flow (test_account_controls)
 
 
 # -- phone ---------------------------------------------------------------------------------
@@ -99,10 +98,10 @@ async def test_phone_cannot_be_cleared_or_set_to_nonsense(client):
 async def test_preferred_currency(client):
     data, h = await _register(client)
     assert data["customer"]["preferred_currency"] == "USD"
-    ok = await client.patch(f"{C}/me", json={"preferred_currency": "ngn"}, headers=h)
+    ok = await client.patch(f"{C}/me/preferences", json={"preferred_currency": "ngn"}, headers=h)
     assert ok.status_code == 200 and ok.json()["preferred_currency"] == "NGN"
     for bad in ("JPY", None):
-        r = await client.patch(f"{C}/me", json={"preferred_currency": bad}, headers=h)
+        r = await client.patch(f"{C}/me/preferences", json={"preferred_currency": bad}, headers=h)
         assert r.status_code == 422 and ("preferred_currency", "unsupported_currency") in _types(r)
     reg = await client.post(f"{C}/register", json=_body(preferred_currency="EUR"))
     assert reg.json()["customer"]["preferred_currency"] == "EUR"

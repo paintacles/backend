@@ -7,6 +7,8 @@ Catalog availability pull (provider catalog → inventory levels) is a
 follow-up slice: it needs provider catalog endpoints pinned per adapter.
 """
 
+from datetime import timedelta
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -318,3 +320,29 @@ async def run_release_wrapper() -> dict:
 
 
 release_held_orders = broker.task(task_name="sync.release_held_orders")(run_release_wrapper)
+
+
+OUTBOX_RETENTION = timedelta(days=14)
+
+
+async def run_purge_outbox(db: AsyncSession) -> dict:
+    """Delete finished outbox rows past retention (they hold rendered emails). Flushes only."""
+    return {"purged": await ops_service.purge_finished(db, OUTBOX_RETENTION)}
+
+
+async def run_purge_wrapper() -> dict:
+    async with async_session_factory() as session:
+        try:
+            report = await run_purge_outbox(session)
+            await session.commit()
+            return report
+        except Exception as exc:
+            await session.rollback()
+            await ops_service.record_failure(
+                session, "sync.purge_outbox", "sweep", f"{type(exc).__name__}: {exc}", {}
+            )
+            await session.commit()
+            raise
+
+
+purge_outbox = broker.task(task_name="sync.purge_outbox")(run_purge_wrapper)

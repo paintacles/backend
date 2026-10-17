@@ -37,7 +37,12 @@ from domains.orders.errors import (
 from domains.orders.schemas import (
     CartItemAdd,
     CartItemSet,
+    CartMergeRequest,
+    CartMergeResponse,
+    CartPreviewRequest,
+    CartPreviewResponse,
     CartResponse,
+    CartSkippedLine,
     CheckoutRequest,
     FulfillmentSummary,
     OrderResponse,
@@ -109,6 +114,44 @@ async def create_cart(
     customer_id = UUID(payload.sub)
     return await _cart_response(
         db, customer_id, await service.create_cart(db, customer_id), currency
+    )
+
+
+@router.post("/cart-preview", response_model=CartPreviewResponse)
+@limit("default")
+async def preview_cart(
+    request: Request, body: CartPreviewRequest, db: AsyncSession = Depends(get_db)
+) -> CartPreviewResponse:
+    """Price and check a cart kept in the browser, no sign-in needed. The same prices and the same
+    availability rule as the real cart; no shipping (that needs an address)."""
+    _ = request
+    try:
+        return await service.preview_lines(db, body.items, body.currency)
+    except UnsupportedCurrencyError as exc:
+        raise _unsupported(exc) from exc
+
+
+@router.post("/carts/merge", response_model=CartMergeResponse)
+@limit("default")
+async def merge_cart(
+    request: Request,
+    body: CartMergeRequest,
+    currency: str | None = None,
+    payload: TokenPayload = Depends(require_customer),
+    db: AsyncSession = Depends(get_db),
+) -> CartMergeResponse:
+    """Right after sign-in or sign-up: fold the cart the browser kept into the account's cart.
+    Safe to repeat. Lines that cannot be bought come back in `skipped`, not in the cart."""
+    _ = request
+    customer_id = UUID(payload.sub)
+    try:
+        code = await service.resolve_currency(db, customer_id, currency)
+    except UnsupportedCurrencyError as exc:
+        raise _unsupported(exc) from exc
+    cart, skipped = await service.merge_items(db, customer_id, body.items, code)
+    return CartMergeResponse(
+        cart=await service.cart_view(db, cart, code),
+        skipped=[CartSkippedLine(variant_id=v, reason=r) for v, r in skipped],
     )
 
 

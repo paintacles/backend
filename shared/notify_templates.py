@@ -18,6 +18,11 @@ TEMPLATES = (
     "account_password_reset",
     "account_password_changed",
     "account_email_changed",
+    "account_confirm_email_change",
+    "account_email_change_requested",
+    "account_locked",
+    "account_data_exported",
+    "account_deleted",
 )
 
 _FONT = "Arial, Helvetica, sans-serif"
@@ -297,6 +302,68 @@ def _render_account(template: str, ctx: dict) -> tuple[str, str, str]:
         ]
         button = None
         heading = "Password changed"
+        text_link = ""
+    elif template == "account_confirm_email_change":
+        subject = "Confirm your new email"
+        paragraphs = [
+            f"Hi {name},",
+            (
+                "Confirm this address to make it the email on your Paintacles account. "
+                f"The link works for {e['valid_hours']} hours."
+            ),
+            "If you did not ask for this, ignore this email and nothing changes.",
+        ]
+        button = ("Confirm new email", link) if link else None
+        heading = "Confirm your new email"
+        text_link = link or ""
+    elif template == "account_email_change_requested":
+        subject = "Email change requested on your account"
+        paragraphs = [
+            f"Hi {name},",
+            (
+                f"Someone asked to change the email on your Paintacles account to "
+                f"{e['new_email']}. It only changes if that address confirms."
+            ),
+            "If this was not you, change your password now.",
+        ]
+        button = None
+        heading = "Email change requested"
+        text_link = ""
+    elif template == "account_locked":
+        subject = "Too many failed sign-in attempts"
+        paragraphs = [
+            f"Hi {name},",
+            (
+                f"There were several wrong password attempts on your account. Sign-in is paused "
+                f"for {e['minutes']} minutes."
+            ),
+            "If it was not you, reset your password to unlock the account right away.",
+        ]
+        button = None
+        heading = "Sign-in paused"
+        text_link = ""
+    elif template == "account_data_exported":
+        subject = "Your data was downloaded"
+        paragraphs = [
+            f"Hi {name},",
+            "A copy of your Paintacles account data was just downloaded from your account.",
+            "If this was not you, change your password now.",
+        ]
+        button = None
+        heading = "Data downloaded"
+        text_link = ""
+    elif template == "account_deleted":
+        subject = "Your Paintacles account was deleted"
+        paragraphs = [
+            f"Hi {name},",
+            (
+                "Your account and personal details were deleted. Records we must keep for tax "
+                "and accounting (orders and invoices) stay, without your contact details."
+            ),
+            "If this was not you, contact us right away.",
+        ]
+        button = None
+        heading = "Account deleted"
         text_link = ""
     else:  # account_email_changed
         subject = "Your account email was changed"

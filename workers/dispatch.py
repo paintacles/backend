@@ -17,6 +17,8 @@ from shared.notify_templates import render
 async def _send(
     db: AsyncSession, dedupe: str, template: str, to_email: str, to_name: str, context: dict
 ) -> None:
+    if to_email.endswith("@deleted.invalid"):
+        return  # the account was deleted: there is nobody to write to
     subject, html, text = render(template, context)
     await ops_service.enqueue(
         db,

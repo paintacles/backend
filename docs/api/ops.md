@@ -11,6 +11,7 @@ crons 1:1 — same run functions, inline execution.
 | `sync.reconcile_payments` every 10 min | `POST /internal/sync/reconcile-payments` | `*/10 * * * *` |
 | `sync.release_held_orders` every 15 min (backstop) | `POST /internal/sync/release-held-orders` | `*/15 * * * *` |
 | `sync.printify_shipping` daily | `POST /internal/sync/printify-shipping` | `0 3 * * *` |
+| `sync.purge_outbox` daily | `POST /internal/sync/purge-outbox` | `0 4 * * *` |
 
 Example (cron-job.org / GitHub Actions / systemd — any external cron):
 
@@ -85,3 +86,10 @@ a few `(blueprint, print provider)` pairs per run, least recently synced first (
 limited to 60 a minute). These rates are the **fallback** when Printify cannot be asked for a live
 quote, and are only used while younger than `SHIPPING_MAX_AGE_HOURS`. Importing a new product queues
 one sync for it. Failures dead-letter as `shipping.sync` and rate limiting ends the batch quietly.
+
+## Outbox retention
+
+`sync.purge_outbox` deletes finished (`done`) outbox rows older than 14 days. They hold the rendered
+emails, some with live links (confirm email, reset password) until those expire. Failed rows and dead
+letters are left for an operator. When a customer deletes their account their finished email rows are
+removed at once.

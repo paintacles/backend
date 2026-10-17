@@ -64,6 +64,9 @@ from domains.orders.pricing import PriceBreakdown, PricedLine, choose_provider, 
 from domains.orders.schemas import (
     CartItemAdd,
     CartItemResponse,
+    CartLine,
+    CartPreviewLine,
+    CartPreviewResponse,
     CartResponse,
     CheckoutRequest,
 )
@@ -171,6 +174,98 @@ async def add_item(
     await repository.save(db, cart)
     await db.refresh(cart, attribute_names=["items"])
     return cart
+
+
+async def _unavailable_reasons(
+    db: AsyncSession, variant_ids: list[UUID], currency: str
+) -> tuple[dict[UUID, tuple[object, str | None]], FxRate | None]:
+    """For each variant, (variant, reason it cannot be bought or None): the one rule that cart,
+    preview and checkout all apply."""
+    rate = await _rate_for(db, currency)
+    now = datetime.now(UTC)
+    found = await catalog_repo.get_variants_with_status(db, variant_ids)
+    out: dict[UUID, tuple[object, str | None]] = {}
+    for vid in variant_ids:
+        if vid not in found:
+            out[vid] = (None, "retired")
+            continue
+        variant, status = found[vid]
+        out[vid] = (
+            variant,
+            rules.unavailable_reason(variant, status, rate, currency=currency, now=now),
+        )
+    return out, rate
+
+
+def _combine(lines: list[CartLine]) -> dict[UUID, int]:
+    wanted: dict[UUID, int] = {}
+    for line in lines:
+        wanted[line.variant_id] = min(wanted.get(line.variant_id, 0) + line.quantity, 99)
+    return wanted
+
+
+async def merge_items(
+    db: AsyncSession, customer_id: UUID, lines: list[CartLine], currency: str
+) -> tuple[Cart, list[tuple[UUID, str]]]:
+    """Fold a cart built before sign-in into the account's active cart. Safe to repeat: a
+    variant already in the cart keeps the larger of the two quantities, so a retried merge
+    changes nothing. Lines that cannot be bought are skipped and reported, not added."""
+    cart = await create_cart(db, customer_id)
+    wanted = _combine(lines)
+    judged, _ = await _unavailable_reasons(db, list(wanted), currency)
+    skipped: list[tuple[UUID, str]] = []
+    have = {item.variant_id: item for item in cart.items}
+    for vid, quantity in wanted.items():
+        reason = judged[vid][1]
+        if reason is not None:
+            skipped.append((vid, reason))
+        elif vid in have:
+            have[vid].quantity = max(have[vid].quantity, quantity)
+        else:
+            db.add(CartItem(cart_id=cart.id, variant_id=vid, quantity=quantity))
+    await repository.save(db, cart)
+    await db.refresh(cart, attribute_names=["items"])
+    return cart, skipped
+
+
+async def preview_lines(
+    db: AsyncSession, lines: list[CartLine], currency: str
+) -> CartPreviewResponse:
+    """Price and judge a cart held in the browser (no account needed). Same rule and the same
+    prices as the real cart; shipping is not included (it needs an address)."""
+    code = currency.upper()
+    if code not in SUPPORTED_CURRENCIES:
+        raise UnsupportedCurrencyError(code)
+    wanted = _combine(lines)
+    judged, rate = await _unavailable_reasons(db, list(wanted), code)
+    items: list[CartPreviewLine] = []
+    subtotal = 0
+    for vid, quantity in wanted.items():
+        variant, reason = judged[vid]
+        unit = (
+            rules.price_for(variant, rate) if variant and reason != "currency_unavailable" else None
+        )
+        line = unit * quantity if unit is not None else None
+        if reason is None and line is not None:
+            subtotal += line
+        items.append(
+            CartPreviewLine(
+                variant_id=vid,
+                quantity=quantity,
+                sku=getattr(variant, "sku", None),
+                title=getattr(variant, "title", None),
+                unit_minor=unit,
+                line_total_minor=line,
+                available=reason is None,
+                unavailable_reason=reason,
+            )
+        )
+    return CartPreviewResponse(
+        currency=code,
+        items=items,
+        has_unavailable=any(not i.available for i in items),
+        subtotal_minor=subtotal,
+    )
 
 
 async def set_item_quantity(

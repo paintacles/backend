@@ -18,6 +18,21 @@ class CartItemAdd(BaseModel):
     quantity: int = Field(..., ge=1, le=99)
 
 
+class CartLine(BaseModel):
+    """A cart line held by the browser before sign-in: just the variant and how many."""
+
+    variant_id: UUID
+    quantity: int = Field(..., ge=1, le=99)
+
+
+class CartMergeRequest(BaseModel):
+    items: list[CartLine] = Field(..., min_length=1, max_length=50)
+
+
+class CartPreviewRequest(CartMergeRequest):
+    currency: str = Field("USD", min_length=3, max_length=3, pattern=r"^[A-Za-z]{3}$")
+
+
 class CartItemSet(BaseModel):
     quantity: int = Field(..., ge=1, le=99)
 
@@ -50,6 +65,34 @@ class CartResponse(BaseModel):
     updated_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class CartSkippedLine(BaseModel):
+    variant_id: UUID
+    reason: str
+
+
+class CartMergeResponse(BaseModel):
+    cart: CartResponse
+    skipped: list[CartSkippedLine] = Field(default_factory=list)
+
+
+class CartPreviewLine(BaseModel):
+    variant_id: UUID
+    quantity: int
+    sku: str | None = None
+    title: str | None = None
+    unit_minor: int | None = None
+    line_total_minor: int | None = None
+    available: bool
+    unavailable_reason: str | None = None
+
+
+class CartPreviewResponse(BaseModel):
+    currency: str
+    items: list[CartPreviewLine]
+    has_unavailable: bool
+    subtotal_minor: int
 
 
 class CheckoutRequest(BaseModel):

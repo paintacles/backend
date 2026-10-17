@@ -118,3 +118,18 @@ async def pull_release_held_orders(
     from workers.tasks.sync import run_release_held_orders
 
     return await run_release_held_orders(db)
+
+
+@router.post("/sync/purge-outbox", response_model=dict)
+@limit("default")
+async def pull_purge_outbox(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    x_task_secret: str | None = Header(None, alias="X-Task-Secret"),
+) -> dict:
+    """Serverless mirror of the daily purge of finished outbox rows."""
+    _ = request
+    _require_pull_secret(x_task_secret)
+    from workers.tasks.sync import run_purge_outbox
+
+    return await run_purge_outbox(db)

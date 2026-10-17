@@ -218,30 +218,6 @@ async def test_resend_is_throttled_and_replaces_the_old_link(client, db):
     assert len(await _mails(db, email)) == 2
 
 
-async def test_changing_the_email_needs_proof_again_and_warns_the_old_address(client, db):
-    data = await _signup(client)
-    old = data["customer"]["email"]
-    h = _bearer(data["token"])
-    await client.post(f"{C}/verify-email", json={"token": _token_in((await _mails(db, old))[0])})
-    new = f"moved-{uuid.uuid4().hex[:6]}@example.com"
-    r = await client.patch(f"{C}/me", json={"email": new}, headers=h)
-    assert r.status_code == 200 and r.json()["email_verified"] is False and r.json()["email"] == new
-    assert (
-        len(await _mails(db, new)) == 1
-        and "/verify-email?token=" in (await _mails(db, new))[0]["text"]
-    )
-    warning = (await _mails(db, old))[-1]
-    assert warning["subject"] == "Your account email was changed" and new in warning["text"]
-    # The link sent to the old address no longer proves anything about the new one.
-    stale = _token_in((await _mails(db, old))[0])
-    assert (await client.post(f"{C}/verify-email", json={"token": stale})).status_code == 400
-    assert (
-        await client.post(
-            f"{C}/verify-email", json={"token": _token_in((await _mails(db, new))[0])}
-        )
-    ).status_code == 204
-
-
 async def test_checkout_waits_for_a_confirmed_email(client, db, admin_headers, monkeypatch):
     monkeypatch.setenv("REQUIRE_VERIFIED_EMAIL", "true")
     h = await register(client)
