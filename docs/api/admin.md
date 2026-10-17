@@ -42,12 +42,19 @@ goes dark immediately reads as zero stock.
 
 | Method | Path | Body | Success | Errors |
 |---|---|---|---|---|
-| POST | `/sync/printify/import` | `{printify_product_id, reason, confirmed, mirror_images?}` | 200 report (`variants_imported`, `skipped_disabled`, `images_imported/mirrored`) | 404 `printify_product_not_found`, 409 `sync_conflict`, 422 `provider_payload_invalid`/`unconfirmed`, 503 `provider_unconfigured` |
-| POST | `/sync/printify/products/{id}/refresh` | `{reason, confirmed, mirror_images?}` | 200 report (`variants_updated/added/retired`, `images_reconciled`) | 404, 409 `sync_conflict` (a new variant's SKU is taken), 422 `provider_payload_invalid`/`sync_not_linked`/`unconfirmed`, 503 |
+| POST | `/sync/printify/import` | `{printify_product_id, reason, confirmed, mirror_images?}` | 200 report (`variants_imported`, `skipped_disabled`, `images_imported/mirrored`, `artwork_fetched`, `artwork_failed`) | 404 `printify_product_not_found`, 409 `sync_conflict`, 422 `provider_payload_invalid`/`unconfirmed`, 503 `provider_unconfigured` |
+| POST | `/sync/printify/products/{id}/refresh` | `{reason, confirmed, mirror_images?}` | 200 report (`variants_updated/added/retired`, `images_reconciled`, `artwork_fetched`, `artwork_failed`) | 404, 409 `sync_conflict` (a new variant's SKU is taken), 422 `provider_payload_invalid`/`sync_not_linked`/`unconfirmed`, 503 |
 | POST | `/sync/printify/products/{id}/availability` | `{reason, confirmed}` | 200 report (`flags_changed`, `levels_written`) — no content writes | 404, 422, 503 |
 
 `mirror_images: true` copies new mockups to R2 (slow); default keeps the
 Printify source URL with `images_meta` tracking what came from where.
+
+Import and refresh also fetch the design (print) files Printify placed on each print position
+into our storage. `artwork_fetched` is the number of files stored; `artwork_failed` lists the
+placements whose download failed (they stay flagged in `artwork_missing_placements` on the product
+and are retried on the next refresh; the sync itself still succeeds). Both keys are absent when
+the sync did not try (a refresh that found nothing changed and nothing missing, or a
+provider-deleted product). A placement an admin uploaded to is never replaced. See catalog.md.
 
 ## Currency rates
 
