@@ -58,9 +58,9 @@ warning because they move real money. Email matters more than it looks: sign-up 
 reset links travel by email, so a silent test sink would lock every new customer out of checkout.
 
 **Request size.** Bodies over 1 MiB are refused before they are read: `413` with the usual envelope,
-`error.code: "payload_too_large"` and `error.meta.max_bytes`. Webhooks allow 256 KiB, a variant's direct
-artwork upload 12 MiB (a 10 MiB file plus framing; bigger files use the upload grant) and a product's print
-file 101 MiB. A body that lies about its length, or streams with none, is stopped when it crosses the limit.
+`error.code: "payload_too_large"` and `error.meta.max_bytes`. Webhooks allow 256 KiB, and a direct artwork
+upload (a variant's or a product's) 12 MiB (a 10 MiB file plus framing; bigger files use the upload grant,
+which sends them straight to storage). A body that lies about its length, or streams with none, is stopped when it crosses the limit.
 
 **Admin console.** `ADMIN_BASE_URL` is where invitation, authenticator and password-reset links point
 (default `{FRONTEND_BASE_URL}/admin`). `ADMIN_ACCESS_MINUTES` (15), `ADMIN_SESSION_HOURS` (12) and
@@ -147,7 +147,8 @@ is counted in the sync report's `artwork_failed`. Downloads never follow redirec
 Production refuses to boot misconfigured (see Environment and startup checks); request bodies are capped
 (`413 payload_too_large`); Printful webhooks need `?token=`; direct refunds and closing a review as handled
 externally are owner-only (`403 owner_required`); the customer payment response no longer has
-`provider_ref`; a variant's direct artwork upload is 10 MiB (larger files use the grant); card routes are
+`provider_ref`; direct artwork uploads are 10 MiB (larger files use the grant, which now also covers a
+product's print file: `product_id` + `placement`); card routes are
 limited per address as well as per customer; admin catalog writes leave specific audit rows. See
 payments.md, catalog.md, webhooks.md.
 

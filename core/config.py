@@ -31,7 +31,6 @@ if "sslmode=" in DATABASE_URL or "channel_binding=" in DATABASE_URL:
     params = [(k, v) for k, v in parse_qsl(query) if k not in ("sslmode", "channel_binding")]
     DATABASE_URL = urlunsplit((scheme, netloc, path, urlencode(params), fragment))
     DB_CONNECT_ARGS = {"ssl": True}
-API_V1_PREFIX = getenv("API_V1_PREFIX", "/api/v1")
 
 
 class ConfigError(RuntimeError):

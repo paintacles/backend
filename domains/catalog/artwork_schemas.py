@@ -1,9 +1,10 @@
 """Artwork I/O contracts."""
 
 from datetime import datetime
+from typing import Self
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, computed_field
+from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
 
 from shared.storage import r2
 
@@ -18,6 +19,8 @@ class ArtworkResponse(BaseModel):
     content_type: str
     width_px: int | None  # None for PDFs (no raster size)
     height_px: int | None
+    placement: str | None = None  # product artwork only: the print position
+    source: str = "admin"
     created_at: datetime
     updated_at: datetime
 
@@ -61,18 +64,37 @@ class OrderArtworkResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
-class UploadGrantRequest(BaseModel):
-    """Ask for a signed upload for one variant's artwork."""
+PLACEMENT_PATTERN = r"^[a-z0-9_]{1,32}$"  # a print position: front, back, neck_label, ...
 
-    variant_id: UUID
+
+class UploadGrantRequest(BaseModel):
+    """Ask for a signed upload for one variant's artwork, or for one print position of a
+    product (`product_id` + `placement`). Exactly one owner."""
+
+    variant_id: UUID | None = None
+    product_id: UUID | None = None
+    placement: str | None = Field(None, pattern=PLACEMENT_PATTERN)
     content_type: str = Field(..., min_length=1, max_length=128)
     filename: str = Field(..., min_length=1, max_length=255)  # informational only, not stored
 
     model_config = ConfigDict(str_strip_whitespace=True)
 
+    @model_validator(mode="after")
+    def _one_owner(self) -> Self:
+        if (self.variant_id is None) == (self.product_id is None):
+            raise ValueError("provide exactly one of variant_id or product_id")
+        if self.product_id is not None and self.placement is None:
+            raise ValueError("placement is required with product_id")
+        if self.variant_id is not None and self.placement is not None:
+            raise ValueError("placement applies to product_id only")
+        return self
+
 
 class UploadGrantResponse(BaseModel):
     grant_id: UUID
+    owner_type: str  # "variant" or "product"
+    owner_id: UUID
+    placement: str | None  # product grants only
     storage_key: str
     upload_url: str
     expires_at: datetime  # finalize deadline; the signed URL itself lapses sooner

@@ -534,12 +534,13 @@ async def upload_product_artwork(
     """Set the print file for one position (front, back, ...) of a product. The
     newest upload is the current file and is never replaced by a Printify sync."""
     _ = request
-    data = await file.read(r2.MAX_BYTES + 1)
-    if len(data) > r2.MAX_BYTES:
+    data = await file.read(MAX_INLINE_ARTWORK_BYTES + 1)
+    if len(data) > MAX_INLINE_ARTWORK_BYTES:
         raise _error(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             "artwork_rejected",
-            f"file too large: max {r2.MAX_BYTES} bytes",
+            f"file too large for a direct upload: max {MAX_INLINE_ARTWORK_BYTES} bytes; "
+            "use POST /catalog/media/upload-grant with product_id and placement for larger files",
         )
     content_type = file.content_type or "application/octet-stream"
     try:
@@ -583,7 +584,7 @@ async def upload_artwork(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             "artwork_rejected",
             f"file too large for a direct upload: max {MAX_INLINE_ARTWORK_BYTES} bytes; "
-            "use POST /catalog/media/upload-grant for larger files",
+            "use POST /catalog/media/upload-grant with variant_id for larger files",
         )
     content_type = file.content_type or "application/octet-stream"
     try:
@@ -777,18 +778,29 @@ async def upload_grant(
     admin: Admin = Depends(current_admin),
     db: AsyncSession = Depends(get_db),
 ) -> UploadGrantResponse:
-    """Signed PUT URL so a browser can send large artwork straight to storage.
+    """Signed PUT URL so a browser can send large artwork straight to storage: a variant's
+    (`variant_id`) or one print position of a product (`product_id` + `placement`).
 
     The object is not artwork until `POST /media/upload-grant/{id}/finalize`
     inspects it. The client must send the same Content-Type it asked for.
     """
     _ = request
+    owner_type = "variant" if body.variant_id is not None else "product"
+    owner_id = body.variant_id or body.product_id
+    assert owner_id is not None  # the request schema allows exactly one
     try:
         grant, url = await artwork_service.create_grant(
-            db, body.variant_id, body.content_type, actor=f"admin:{admin.id}"
+            db,
+            owner_id,
+            body.content_type,
+            actor=f"admin:{admin.id}",
+            owner_type=owner_type,
+            placement=body.placement,
         )
     except VariantNotFoundError as exc:
         raise _error(status.HTTP_404_NOT_FOUND, "variant_not_found", str(exc)) from exc
+    except ProductNotFoundError as exc:
+        raise _error(status.HTTP_404_NOT_FOUND, "product_not_found", str(exc)) from exc
     except r2.StorageUnavailableError as exc:
         raise _error(status.HTTP_503_SERVICE_UNAVAILABLE, "storage_unavailable", str(exc)) from exc
     except r2.StorageError as exc:
@@ -797,13 +809,17 @@ async def upload_grant(
         db,
         admin,
         "artwork_upload_granted",
-        "variant",
-        body.variant_id,
+        owner_type,
+        owner_id,
         grant_id=str(grant.id),
         content_type=body.content_type,
+        placement=body.placement,
     )
     return UploadGrantResponse(
         grant_id=grant.id,
+        owner_type=owner_type,
+        owner_id=owner_id,
+        placement=grant.placement,
         storage_key=grant.storage_key,
         upload_url=url,
         expires_at=grant.expires_at,
@@ -820,10 +836,11 @@ async def finalize_upload(
     admin: Admin = Depends(current_admin),
     db: AsyncSession = Depends(get_db),
 ) -> ArtworkResponse:
-    """Inspect an uploaded object and register it as the variant's newest artwork.
+    """Inspect an uploaded object and register it as the owner's newest artwork (for a product,
+    the newest file at the grant's print position).
 
     201 when a revision was created, 200 when the grant was already finalized or
-    the bytes are already the variant's current artwork.
+    the bytes are already the owner's current artwork.
     """
     _ = request
     try:
@@ -847,6 +864,7 @@ async def finalize_upload(
         asset.owner_type,
         asset.owner_id,
         asset_id=str(asset.id),
+        placement=asset.placement,
         created=created,
     )
     response.status_code = status.HTTP_201_CREATED if created else status.HTTP_200_OK
