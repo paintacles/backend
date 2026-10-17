@@ -25,6 +25,7 @@ from core.config import (
     flutterwave_env_conflict,
     is_production,
 )
+from core.logging import configure as configure_logging
 from core.logging import get_logger
 from shared.notify import assert_notifier_safe
 
@@ -81,6 +82,10 @@ def problems(env: Mapping[str, str]) -> list[str]:
     if not _get(env, "PRINTIFY_WEBHOOK_SECRET"):
         out.append("PRINTIFY_WEBHOOK_SECRET is not set: Printify webhooks would be unauthenticated")
 
+    # Printful signs nothing: once it is in use its endpoint needs the secret in its URL.
+    if _get(env, "PRINTFUL_API_TOKEN") and not _get(env, "PRINTFUL_WEBHOOK_SECRET"):
+        out.append("PRINTFUL_WEBHOOK_SECRET is not set: Printful webhooks would be unauthenticated")
+
     # Fulfillment provider and object storage.
     for name in ("PRINTIFY_API_TOKEN", "PRINTIFY_SHOP_ID", *_R2_VARS):
         if not _get(env, name):
@@ -136,8 +141,6 @@ def advisories(env: Mapping[str, str]) -> list[str]:
         )
     if is_production(env) and not _get(env, "ADMIN_ALLOWED_IPS"):
         out.append("ADMIN_ALLOWED_IPS is not set: the admin API accepts any network")
-    if _get(env, "PRINTFUL_API_TOKEN"):
-        out.append("PRINTFUL_API_TOKEN is set: Printful webhooks carry no signature to verify")
     if is_production(env) and _get(env, "FLUTTERWAVE_SANDBOX_SCENARIO_KEY"):
         out.append("FLUTTERWAVE_SANDBOX_SCENARIO_KEY is set and ignored in production")
     return out
@@ -162,6 +165,9 @@ def run_boot_checks(environ: Mapping[str, str] | None = None) -> list[str]:
         if _ran:
             return []
         _ran = True
+        # Whichever entrypoint gets here first (the API imports the worker module while it
+        # loads its routers), the warnings below leave as JSON like every other log line.
+        configure_logging(os.getenv("LOG_LEVEL", "INFO"))
     env: Mapping[str, str] = os.environ if environ is None else environ
     found = list(dict.fromkeys(problems(env)))
     if is_production(env):

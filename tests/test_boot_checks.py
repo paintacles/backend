@@ -244,3 +244,10 @@ def test_admin_network_allowlist_must_parse_and_is_advised_in_production():
     assert "ADMIN_ALLOWED_IPS" in refusal({**PRODUCTION, "ADMIN_ALLOWED_IPS": "not-an-ip"})
     run_boot_checks({**PRODUCTION, "ADMIN_ALLOWED_IPS": "203.0.113.0/24"})
     assert any("ADMIN_ALLOWED_IPS" in w for w in run_boot_checks(PRODUCTION))
+
+
+def test_printful_in_use_needs_its_webhook_secret_in_production():
+    env = {**PRODUCTION, "PRINTFUL_API_TOKEN": "tok"}
+    assert "PRINTFUL_WEBHOOK_SECRET" in refusal(env)
+    run_boot_checks({**env, "PRINTFUL_WEBHOOK_SECRET": "p" * 40})
+    run_boot_checks(PRODUCTION)  # Printful unused: nothing to protect

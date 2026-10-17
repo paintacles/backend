@@ -1,5 +1,6 @@
-"""Webhook routes. Printify posts verify via HMAC; all providers go through
-fetch-and-confirm in the service. Claim reads/transitions are admin-only.
+"""Webhook routes. Printify posts verify via HMAC and Printful ones via a shared token in the
+URL; all providers go through fetch-and-confirm in the service. Claim reads/transitions are
+admin-only.
 """
 
 import json
@@ -28,9 +29,12 @@ router = APIRouter(prefix="/webhooks", tags=["webhooks"])
 
 async def _ingest(provider: str, request: Request, db: AsyncSession) -> dict:
     raw_body = await request.body()
-    if provider == "printify":
+    if provider in ("printify", "printful"):
         try:
-            service.check_printify_signature(raw_body, request.headers.get("X-Pfy-Signature"))
+            if provider == "printify":
+                service.check_printify_signature(raw_body, request.headers.get("X-Pfy-Signature"))
+            else:
+                service.check_printful_token(request.query_params.get("token"))
         except BadSharedSecretError:
             raise AppError(
                 status.HTTP_401_UNAUTHORIZED, "bad_webhook_signature", "Bad webhook signature"
@@ -39,7 +43,7 @@ async def _ingest(provider: str, request: Request, db: AsyncSession) -> dict:
             raise AppError(
                 status.HTTP_503_SERVICE_UNAVAILABLE,
                 "provider_unconfigured",
-                "Printify is not configured",
+                f"{provider.capitalize()} is not configured",
             ) from None
     try:
         body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
