@@ -15,7 +15,7 @@ token, 403 for non-admins).
 | Method | Path | Auth | Body | Success | Errors |
 |---|---|---|---|---|---|
 | POST | `/products` | admin | `ProductCreate` (slug, title, variants[]) | 201 product | 401/403, 409 `slug_conflict`, `variant_conflict`, 422 |
-| GET | `/products?page=&page_size=` | role-aware | none | 200 paginated (public: active only) | 422 `validation_error` |
+| GET | `/products?page=&page_size=&artwork=` | role-aware | none | 200 paginated (public: active only). `artwork=missing\|present` (admin only) keeps products without / with any print file | 403 `admin_required` (public with `artwork`), 422 `validation_error` |
 | GET | `/products/slug/{slug}` | role-aware | none | 200 product | 404 `product_not_found` (also for non-active, public) |
 | GET | `/products/slug/{slug}/storefront` | none | none | 200 public view (active only) | 404 `product_not_found` |
 | GET | `/products/{id}` | role-aware | none | 200 product | 404 `product_not_found` (also for non-active, public) |
@@ -122,10 +122,40 @@ variant with `available: false` is shown but cannot be carted or bought.
 
 | Method | Path | Auth | Body | Success | Errors |
 |---|---|---|---|---|---|
+| POST | `/products/{id}/artwork?placement=front` | admin, multipart file | none | 201 product artwork | 403, 404 `product_not_found`, 422 `artwork_rejected`, 503 `storage_unavailable` |
 | POST | `/variants/{id}/artwork` | admin, multipart file | none | 201 asset | 403, 404 `variant_not_found`, 422 `artwork_rejected`, 503 `storage_unavailable` |
 | POST | `/media/upload-grant` | admin | `{variant_id, content_type, filename}` | 200 `{grant_id, storage_key, upload_url, expires_at, max_bytes}` | 401/403, 404 `variant_not_found`, 422 `artwork_rejected`, 503 `storage_unavailable` |
 | POST | `/media/upload-grant/{grant_id}/finalize` | admin | none | 201 asset (200 if it already existed) | 404 `grant_not_found`, 409 `upload_missing`/`grant_rejected`, 410 `grant_expired`, 422 `artwork_rejected`, 503 `storage_unavailable` |
 | GET | `/orders/{order_id}/artwork` | customer (owner) | none | 200 snapshots | 404 `order_not_found` |
+
+### Product artwork (the print file, not the mockup)
+
+Admin product responses carry the actual design files alongside the mockup `images`:
+
+- `has_artwork` (bool): the product has at least one print file.
+- `artwork[]`: the current file per print position: `placement` (`front`, `back`, ...), `source`
+  (`admin` or `printify`), `content_type`, `byte_size`, `sha256`, `width_px`/`height_px`, and `url`, a
+  signed link that lasts one hour (`null` if storage is not configured).
+- `artwork_missing_placements[]`: positions Printify has a design on that we hold no file for.
+
+Never present on the storefront views: print files stay private.
+
+Filter the admin list with `GET /products?artwork=missing` (no print file at all) or `artwork=present`.
+A product with only some of its positions has `has_artwork: true` and a non-empty `artwork_missing_placements`.
+
+Where the files come from:
+
+- **Printify sync.** The product JSON from Printify lists the design file placed on each print
+  position (`print_areas[].placeholders[].images[]`, with its own download URL). Import and refresh
+  fetch these into our storage. A product whose designs differ per variant (light art on dark
+  shirts) keeps the file used by the most variants for each position. A download that fails is
+  reported (`artwork_failed`) and retried on the next refresh; it never fails the sync. When Printify
+  swaps the design file, the new file becomes current.
+- **Admin upload** (`POST /products/{id}/artwork?placement=`). Same validation as variant artwork.
+  The newest upload per position is current, and a Printify sync never replaces an admin upload.
+  History is kept as revisions.
+
+Checkout still freezes **variant** artwork only; product artwork is not yet used when printing an order.
 
 ### What an upload must satisfy
 
@@ -261,3 +291,10 @@ web-sized copies:
 
 - New: `width`, `height` and `renditions` on every image; `POST /products/{id}/images/renditions`.
 
+### Changelog 2026-10-17
+
+- New: `has_artwork`, `artwork[]`, `artwork_missing_placements[]` on admin product responses;
+  `GET /products?artwork=missing|present`; `POST /products/{id}/artwork`. Printify import and
+  refresh now fetch the design files (reports gain `artwork_fetched` and `artwork_failed`).
+- The first refresh after deploy re-syncs every Printify product once (the artwork ids joined the
+  content hash), which also backfills their artwork.

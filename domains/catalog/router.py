@@ -5,10 +5,10 @@ see every product in full; everyone else sees only active products, in the
 storefront view (no provider ids, cost, safety raw, or sync internals).
 """
 
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Request, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, Query, Request, Response, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.config import SUPPORTED_CURRENCIES
@@ -22,6 +22,7 @@ from domains.catalog import artwork_service, repository, service
 from domains.catalog.artwork_schemas import (
     ArtworkResponse,
     OrderArtworkResponse,
+    ProductArtworkResponse,
     UploadGrantRequest,
     UploadGrantResponse,
 )
@@ -154,14 +155,23 @@ async def create_product(
 async def list_products(
     request: Request,
     params: PaginationParams = Depends(pagination),
+    artwork: Literal["present", "missing"] | None = None,
     db: AsyncSession = Depends(get_db),
     fx: _Fx = Depends(storefront_currency),
 ):
+    """`artwork=missing|present` (admin only) filters by whether the product has
+    any print file."""
     # Resolved once: _optional_admin verifies a JWT, and the public view must
     # also exclude non-active products from the items AND the total.
     is_admin = await _optional_admin(request, db) is not None
+    if artwork is not None and not is_admin:
+        raise _error(status.HTTP_403_FORBIDDEN, "admin_required", "artwork filter is admin only")
     items, total = await service.list_products(
-        db, params.page, params.page_size, None if is_admin else ProductStatus.ACTIVE
+        db,
+        params.page,
+        params.page_size,
+        None if is_admin else ProductStatus.ACTIVE,
+        None if artwork is None else artwork == "present",
     )
     return PaginatedResponse.build([_view(p, is_admin, fx) for p in items], total, params)
 
@@ -466,6 +476,44 @@ async def variant_price_history(
     except VariantNotFoundError as exc:
         raise _error(status.HTTP_404_NOT_FOUND, "variant_not_found", str(exc)) from exc
     return PaginatedResponse.build(items, total, params)
+
+
+@router.post(
+    "/products/{product_id}/artwork",
+    response_model=ProductArtworkResponse,
+    status_code=201,
+)
+@limit("default")
+async def upload_product_artwork(
+    request: Request,
+    product_id: UUID,
+    placement: str = Query(..., pattern=artwork_service.PLACEMENT_PATTERN),
+    file: UploadFile = File(...),
+    payload: TokenPayload = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> ProductArtworkResponse:
+    """Set the print file for one position (front, back, ...) of a product. The
+    newest upload is the current file and is never replaced by a Printify sync."""
+    _ = request
+    _ = payload
+    data = await file.read(r2.MAX_BYTES + 1)
+    if len(data) > r2.MAX_BYTES:
+        raise _error(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "artwork_rejected",
+            f"file too large: max {r2.MAX_BYTES} bytes",
+        )
+    content_type = file.content_type or "application/octet-stream"
+    try:
+        return await artwork_service.upload_product_artwork(
+            db, product_id, placement, data, content_type
+        )
+    except ProductNotFoundError as exc:
+        raise _error(status.HTTP_404_NOT_FOUND, "product_not_found", str(exc)) from exc
+    except r2.StorageUnavailableError as exc:
+        raise _error(status.HTTP_503_SERVICE_UNAVAILABLE, "storage_unavailable", str(exc)) from exc
+    except r2.StorageError as exc:
+        raise _error(status.HTTP_422_UNPROCESSABLE_CONTENT, "artwork_rejected", str(exc)) from exc
 
 
 @router.post("/variants/{variant_id}/artwork", response_model=ArtworkResponse, status_code=201)

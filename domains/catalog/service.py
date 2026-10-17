@@ -131,9 +131,15 @@ async def get_by_slug(db: AsyncSession, slug: str) -> Product:
 
 
 async def list_products(
-    db: AsyncSession, page: int, page_size: int, status: ProductStatus | None = None
+    db: AsyncSession,
+    page: int,
+    page_size: int,
+    status: ProductStatus | None = None,
+    has_artwork: bool | None = None,
 ) -> tuple[list[Product], int]:
-    return await repository.list_products(db, page_size, (page - 1) * page_size, status)
+    return await repository.list_products(
+        db, page_size, (page - 1) * page_size, status, has_artwork
+    )
 
 
 async def update(db: AsyncSession, product_id: UUID, data: ProductUpdate) -> Product:

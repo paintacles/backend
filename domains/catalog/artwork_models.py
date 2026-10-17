@@ -32,6 +32,12 @@ class ArtworkAsset(IdMixin, TimestampMixin, Base):
     width_px: Mapped[int | None] = mapped_column(Integer, nullable=True)
     height_px: Mapped[int | None] = mapped_column(Integer, nullable=True)
     meta: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default="{}")
+    # Product artwork only: which print position (front, back, ...) this file fills.
+    # Each (owner, placement) has its own revision history; the newest row is current.
+    placement: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # Where the bytes came from: an admin upload, or fetched from the print provider.
+    # A provider sync never replaces a newer admin upload.
+    source: Mapped[str] = mapped_column(String(16), nullable=False, server_default="admin")
 
 
 class OrderArtwork(IdMixin, TimestampMixin, Base):
