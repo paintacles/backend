@@ -3,7 +3,9 @@
 from datetime import datetime
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, computed_field
+
+from shared.storage import r2
 
 
 class ArtworkResponse(BaseModel):
@@ -20,6 +22,32 @@ class ArtworkResponse(BaseModel):
     updated_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class ProductArtworkResponse(BaseModel):
+    """The current artwork file for one print position of a product (admin views)."""
+
+    id: UUID
+    placement: str
+    source: str  # "admin" (uploaded here) or "printify" (fetched by sync)
+    content_type: str
+    byte_size: int
+    sha256: str
+    width_px: int | None
+    height_px: int | None
+    storage_key: str
+    created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def url(self) -> str | None:
+        """Short-lived signed link to the print file; None when storage is not configured."""
+        try:
+            return r2.presigned_download_url(self.storage_key, expires_in=3600)
+        except r2.StorageError:
+            return None
 
 
 class OrderArtworkResponse(BaseModel):
