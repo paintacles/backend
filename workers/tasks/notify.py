@@ -5,7 +5,7 @@ cross-invocation state, and it lives behind a unique constraint.
 
 from core.db import async_session_factory
 from domains.notify import service as notify_service
-from shared.notify import notifier_from_env
+from shared.notify import mask_email, notifier_from_env
 from workers.taskiq_app import broker
 
 
@@ -39,7 +39,7 @@ async def run_send_email(
                 "notify.send_email",
                 dedupe_key,
                 f"{type(exc).__name__}: {exc}",
-                {"to": to_email, "subject": subject},
+                {"to": mask_email(to_email), "subject": subject},
             )
             await session.commit()
             raise

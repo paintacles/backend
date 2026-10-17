@@ -15,7 +15,7 @@ from domains.billing.models import CreditNote, Invoice
 from domains.ops.models import TaskOutbox
 from domains.orders.models import OrderEvent
 from domains.payments import service as payments_service
-from domains.payments.models import PaymentReview, PaymentTransaction
+from domains.payments.models import Payment, PaymentReview, PaymentTransaction
 from domains.payments.providers import ChargeResult, RefundResult
 from shared.providers import ProviderError
 from tests.support import ADMIN_ACTOR, ADMIN_ID, make_order, register
@@ -67,6 +67,12 @@ async def _emails(db) -> list[TaskOutbox]:
         select(TaskOutbox).where(TaskOutbox.dedupe_key.like("payment-review:%"))
     )
     return list(rows.scalars())
+
+
+async def _paid_charge_ref(db, payment_id) -> str:
+    """The provider charge that paid the order. The customer API does not expose it."""
+    payment = await db.get(Payment, UUID(str(payment_id)))
+    return payment.provider_ref
 
 
 async def _refund_txns(db, payment_id) -> list[PaymentTransaction]:
@@ -201,7 +207,7 @@ async def test_refunding_a_duplicate_returns_that_charge_and_leaves_the_order_pa
     )
 
     (call,) = scripted.refund_calls  # exactly one provider refund, aimed at the DUPLICATE
-    assert call["charge_id"] == dup.provider_ref != pay["provider_ref"]
+    assert call["charge_id"] == dup.provider_ref != await _paid_charge_ref(db, pay["id"])
     assert call["amount_minor"] == pay["amount_minor"]
     (refund,) = await _refund_txns(db, pay["id"])
     assert refund.refund_of_id == dup.id and refund.reason == "duplicate_charge"
@@ -579,9 +585,8 @@ async def test_an_ordinary_refund_is_untouched_by_the_review_changes(
     )
     assert r.status_code == 201
     (refund,) = await _refund_txns(db, pay["id"])
-    assert (
-        refund.refund_of_id is None and scripted.refund_calls[0]["charge_id"] == pay["provider_ref"]
-    )
+    assert refund.refund_of_id is None
+    assert scripted.refund_calls[0]["charge_id"] == await _paid_charge_ref(db, pay["id"])
     scripted.settle_refund(refund.provider_ref)
     await payments_service.apply_refund_event(db, provider_ref=refund.provider_ref, actor=ACTOR)
     assert (await client.get(f"/api/v1/payments/orders/{order['id']}", headers=h)).json()[

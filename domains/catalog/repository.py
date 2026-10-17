@@ -111,6 +111,23 @@ async def iter_products(
         offset += batch
 
 
+async def get_products_by_ids(db: AsyncSession, ids: list[UUID]) -> list[Product]:
+    """These products with their detail loaded, in the order of `ids` (unknown ids drop out)."""
+    if not ids:
+        return []
+    rows = await db.execute(select(Product).options(*_DETAIL).where(Product.id.in_(ids)))
+    by_id = {product.id: product for product in rows.scalars()}
+    return [by_id[i] for i in ids if i in by_id]
+
+
+async def catalog_version(db: AsyncSession) -> tuple:
+    """A cheap fingerprint of everything a smart collection's rules read: how many products
+    and variants exist and when either last changed. Two aggregates, no row data."""
+    products = (await db.execute(select(func.count(), func.max(Product.updated_at)))).one()
+    variants = (await db.execute(select(func.count(), func.max(Variant.updated_at)))).one()
+    return (*products, *variants)
+
+
 async def get_variant(db: AsyncSession, variant_id: UUID) -> Variant | None:
     result = await db.execute(select(Variant).where(Variant.id == variant_id))
     return result.scalar_one_or_none()

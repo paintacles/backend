@@ -416,16 +416,19 @@ def present_public(product: Product, rate: FxRate | None = None, currency: str =
 
 
 async def _mirror_image(url: str) -> str:
-    """Copy a Printify mockup URL to R2; fall back to source on any failure."""
-    import httpx2
+    """Copy a Printify mockup URL to R2. Raises on any failure; callers keep the source URL.
 
+    Same rules as the resize sweep (https, allowlisted host, no redirects, size ceiling): the URL
+    comes from a provider payload and is not trusted to name where we connect."""
+    from core.config import image_max_source_bytes
+    from domains.catalog.schemas import _allowed_image_hosts
+    from shared import safe_fetch
     from shared.storage import r2
 
-    async with httpx2.AsyncClient() as client:
-        response = await client.get(url, timeout=httpx2.Timeout(15.0, connect=5.0))
-        response.raise_for_status()
-        data = response.read()
-    content_type = response.headers.get("content-type", "image/jpeg").split(";")[0].strip()
+    data, content_type = await safe_fetch.fetch(
+        url, allowed_hosts=_allowed_image_hosts(), max_bytes=image_max_source_bytes()
+    )
+    content_type = content_type or "image/jpeg"
     ext = r2.ALLOWED_CONTENT_TYPES.get(content_type, "jpg")
     r2.validate_upload(
         data, content_type if content_type in r2.ALLOWED_CONTENT_TYPES else "image/jpeg"
@@ -439,31 +442,25 @@ MAX_ARTWORK_BYTES = 100 * 1024 * 1024
 
 
 async def _fetch_artwork(url: str, declared_type: str) -> tuple[bytes, str]:
-    """Download one design file. Returns (bytes, content type)."""
-    from urllib.parse import urlsplit
+    """Download one design file. Returns (bytes, content type).
 
+    The URL comes from the provider payload, so it gets the same treatment as a product image
+    (https, allowlisted host via IMAGE_HOST_ALLOWLIST, no redirects, size ceiling)."""
     import httpx2
 
+    from domains.catalog.schemas import _allowed_image_hosts
+    from shared import safe_fetch
     from shared.storage import r2
 
-    if urlsplit(url).scheme != "https":
-        raise ValueError("artwork url must be https")
-    data = bytearray()
-    async with (
-        httpx2.AsyncClient() as client,
-        client.stream(
-            "GET", url, timeout=httpx2.Timeout(60.0, connect=5.0), follow_redirects=False
-        ) as response,
-    ):
-        response.raise_for_status()
-        content_type = response.headers.get("content-type", "").split(";")[0].strip()
-        async for chunk in response.aiter_bytes():
-            data.extend(chunk)
-            if len(data) > MAX_ARTWORK_BYTES:
-                raise ValueError("artwork file too large")
+    data, content_type = await safe_fetch.fetch(
+        url,
+        allowed_hosts=_allowed_image_hosts(),
+        max_bytes=MAX_ARTWORK_BYTES,
+        timeout=httpx2.Timeout(60.0, connect=5.0),
+    )
     if content_type not in r2.ALLOWED_CONTENT_TYPES:
         content_type = declared_type
-    return bytes(data), content_type
+    return data, content_type
 
 
 async def pending_artwork(db: AsyncSession, product: Product, norm: dict) -> list[dict]:
@@ -492,6 +489,7 @@ async def sync_artwork(db: AsyncSession, product: Product, norm: dict) -> dict:
     import httpx2
 
     from domains.catalog import artwork_service
+    from shared import safe_fetch
     from shared.storage import r2
 
     fetched = 0
@@ -511,7 +509,7 @@ async def sync_artwork(db: AsyncSession, product: Product, norm: dict) -> dict:
                 meta={"printify_image_id": art["printify_image_id"], "name": art["name"]},
             )
             fetched += 1
-        except (httpx2.HTTPError, r2.StorageError, ValueError) as exc:
+        except (httpx2.HTTPError, safe_fetch.FetchError, r2.StorageError, ValueError) as exc:
             artwork_service.log.warning(
                 "artwork fetch failed for product %s (%s): %s", product.id, art["placement"], exc
             )
