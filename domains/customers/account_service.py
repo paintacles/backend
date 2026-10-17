@@ -22,6 +22,7 @@ from uuid import UUID
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core import password_guard
 from core.config import (
     customer_access_minutes,
     email_verify_hours,
@@ -47,9 +48,6 @@ VERIFY_EMAIL = "verify_email"
 RESET_PASSWORD = "reset_password"
 CHANGE_EMAIL = "change_email"
 
-MAX_FAILED_ATTEMPTS = 5  # wrong passwords within FAILURE_WINDOW lock the account for LOCK_FOR
-FAILURE_WINDOW = timedelta(minutes=15)
-LOCK_FOR = timedelta(minutes=15)
 
 REFRESH_GRACE = timedelta(seconds=30)  # two tabs refreshing together are not a theft
 RESEND_COOLDOWN = timedelta(seconds=60)
@@ -99,44 +97,27 @@ async def burn_password_check(password: str) -> None:
 
 
 async def check_password(db: AsyncSession, customer: Customer, password: str) -> None:
-    """The one place a password is checked (sign-in and every re-confirmation). Five wrong
-    answers inside 15 minutes lock the account for 15 minutes and email its owner; while it is
-    locked even the right password is refused. A reset clears the lock.
+    """The one place a customer's password is checked (sign-in and every re-confirmation); see
+    core.password_guard for the lockout. A reset clears the lock."""
 
-    Raises AccountLockedError or InvalidCredentialsError. The counters are committed first,
-    since the caller's transaction rolls back on the error."""
-    now = datetime.now(UTC)
-    if customer.locked_until is not None and _aware(customer.locked_until) > now:
-        left = int((_aware(customer.locked_until) - now).total_seconds())
-        raise AccountLockedError(max(left, 1))
-    if await averify_password(customer.password_hash, password):
-        if customer.failed_login_count or customer.failed_login_at or customer.locked_until:
-            customer.failed_login_count = 0
-            customer.failed_login_at = None
-            customer.locked_until = None
-            await repository.save(db, customer)
-        return
-    recent = (
-        customer.failed_login_at is not None
-        and now - _aware(customer.failed_login_at) < FAILURE_WINDOW
-    )
-    count = (customer.failed_login_count if recent else 0) + 1
-    customer.failed_login_at = now
-    if count >= MAX_FAILED_ATTEMPTS:
-        customer.locked_until = now + LOCK_FOR
-        count = 0
+    async def notify_lock() -> None:
         await dispatch.enqueue_account_email(
             db,
             kind="locked",
             dedupe=f"locked:{customer.id}:{secrets.token_hex(6)}",
             to_email=customer.email,
             to_name=_display_name(customer),
-            minutes=int(LOCK_FOR.total_seconds() // 60),
+            minutes=int(password_guard.LOCK_FOR.total_seconds() // 60),
         )
-    customer.failed_login_count = count
-    await repository.save(db, customer)
-    await db.commit()
-    raise InvalidCredentialsError()
+
+    await password_guard.check_password(
+        db,
+        customer,
+        password,
+        wrong=InvalidCredentialsError,
+        locked=AccountLockedError,
+        on_lock=notify_lock,
+    )
 
 
 # -- sessions ------------------------------------------------------------------------------
@@ -328,9 +309,7 @@ async def reset_password(db: AsyncSession, raw_token: str, new_password: str) ->
     if customer is None or customer.email != row.email:
         raise InvalidEmailedTokenError()
     customer.password_hash = await ahash_password(new_password)
-    customer.failed_login_count = 0
-    customer.failed_login_at = None
-    customer.locked_until = None
+    password_guard.clear(customer)
     if customer.email_verified_at is None:
         customer.email_verified_at = now
     await repository.save(db, customer)

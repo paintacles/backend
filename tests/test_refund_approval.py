@@ -10,7 +10,7 @@ from domains.orders.models import OrderEvent
 from domains.payments import service as payments_service
 from domains.payments.models import PaymentTransaction, RefundRequest
 from shared.providers import ProviderError
-from tests.support import make_order, pay_body, register
+from tests.support import ADMIN_ACTOR, make_order, pay_body, register
 from tests.test_payments_async import _paid, _txn
 
 ASK = "/api/v1/payments/{}/refund-requests"
@@ -115,7 +115,7 @@ async def test_approval_calls_the_provider_once_and_records_who_and_why(
     )
     assert r.status_code == 200, r.text
     out = r.json()
-    assert out["status"] == "approved" and out["decided_by"] == "admin:pytest-admin"
+    assert out["status"] == "approved" and out["decided_by"] == ADMIN_ACTOR
     assert out["decision_reason"] == APPROVAL["reason"] and out["decided_at"]
     assert out["payment_status"] == "confirmed" and out["order_id"] == order["id"]
     assert out["requested_by"].startswith("customer:") and out["payment_transaction_id"]
@@ -129,7 +129,7 @@ async def test_approval_calls_the_provider_once_and_records_who_and_why(
         await db.scalars(select(OrderEvent).where(OrderEvent.order_id == uuid.UUID(order["id"])))
     ).all()
     approved = [e for e in ledger if (e.meta or {}).get("refund_approved")]
-    assert len(approved) == 1 and approved[0].actor == "admin:pytest-admin"
+    assert len(approved) == 1 and approved[0].actor == ADMIN_ACTOR
     assert approved[0].meta["decision_reason"] == APPROVAL["reason"]
     # ...while the customer sees the outcome only, never who decided or why.
     events = (await client.get(f"/api/v1/orders/{order['id']}", headers=h)).json()["events"]
@@ -290,7 +290,7 @@ async def test_admin_direct_refund_has_the_same_safeguards(client, db, admin_hea
 
     r = await client.post(url, json=body, headers=admin_headers)
     assert r.status_code == 201 and r.json()["status"] == "approved"
-    assert r.json()["requested_by"] == r.json()["decided_by"] == "admin:pytest-admin"
+    assert r.json()["requested_by"] == r.json()["decided_by"] == ADMIN_ACTOR
     assert len(scripted.refund_calls) == 1 and scripted.refund_calls[0]["amount_minor"] == 700
     events = (await client.get(f"/api/v1/orders/{order['id']}", headers=h)).json()["events"]
     assert any((e["meta"] or {}).get("refund_approved") for e in events)

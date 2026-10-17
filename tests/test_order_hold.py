@@ -18,7 +18,7 @@ from domains.ops.models import DeadLetter, TaskOutbox
 from domains.orders.models import Order
 from domains.payments.models import PaymentTransaction
 from shared.providers import ProviderRateLimited
-from tests.support import make_order, map_variant, register
+from tests.support import ADMIN_ACTOR, make_order, map_variant, register
 from tests.test_payments_async import _pay
 
 F = "/api/v1/fulfillment"
@@ -184,7 +184,7 @@ async def test_an_admin_can_release_early_only_with_explicit_confirmation(
         .scalars()
         .all()
     )
-    assert any((e.meta or {}).get("hold_bypassed_by") == "admin:pytest-admin" for e in events)
+    assert any((e.meta or {}).get("hold_bypassed_by") == ADMIN_ACTOR for e in events)
 
 
 async def test_held_orders_are_shown_as_held_and_become_problems_only_when_overdue(

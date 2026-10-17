@@ -253,6 +253,27 @@ def refresh_token_days() -> int:
     return _env_int("REFRESH_TOKEN_DAYS", 30, 1, 365)
 
 
+def admin_access_minutes() -> int:
+    return _env_int("ADMIN_ACCESS_MINUTES", 15, 1, 120)
+
+
+def admin_session_hours() -> int:
+    """An admin session lapses after this many idle hours (each refresh renews it)."""
+    return _env_int("ADMIN_SESSION_HOURS", 12, 1, 24 * 14)
+
+
+def admin_invite_hours() -> int:
+    return _env_int("ADMIN_INVITE_HOURS", 72, 1, 24 * 14)
+
+
+def admin_base_url(environ: Mapping[str, str] | None = None) -> str:
+    """Where the admin console lives; invite and reset links point here. Defaults to /admin
+    under the storefront, so it only needs setting when the console is on its own host."""
+    env_map = os.environ if environ is None else environ
+    raw = (env_map.get("ADMIN_BASE_URL") or "").strip().rstrip("/")
+    return raw or f"{frontend_base_url(environ)}/admin"
+
+
 def email_verify_hours() -> int:
     return _env_int("EMAIL_VERIFY_HOURS", 24, 1, 168)
 

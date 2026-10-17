@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.config import SUPPORTED_CURRENCIES
 from core.db import get_db
-from core.dependencies import require_admin, require_customer
+from core.dependencies import admin_session_is_live, require_admin, require_customer
 from core.errors import AppError
 from core.pagination import PaginatedResponse, PaginationParams, pagination
 from core.rate_limit import limit
@@ -77,9 +77,9 @@ def _error(status_code: int, code: str, message: str) -> AppError:
     return AppError(status_code=status_code, code=code, message=message)
 
 
-def _optional_admin(request: Request) -> TokenPayload | None:
+async def _optional_admin(request: Request, db: AsyncSession) -> TokenPayload | None:
     """Best-effort admin identity for role-aware reads. Never raises:
-    missing/invalid tokens read as public."""
+    missing/invalid tokens, and admin tokens whose session ended, read as public."""
     header = request.headers.get("Authorization", "")
     scheme, _, token = header.partition(" ")
     if scheme.lower() != "bearer" or not token:
@@ -88,7 +88,9 @@ def _optional_admin(request: Request) -> TokenPayload | None:
         payload = verify_token(token)
     except Exception:  # noqa: BLE001 — any token problem reads as public
         return None
-    return payload if payload.role == Role.ADMIN else None
+    if payload.role != Role.ADMIN or not await admin_session_is_live(db, payload):
+        return None
+    return payload
 
 
 class _Fx(NamedTuple):
@@ -157,7 +159,7 @@ async def list_products(
 ):
     # Resolved once: _optional_admin verifies a JWT, and the public view must
     # also exclude non-active products from the items AND the total.
-    is_admin = _optional_admin(request) is not None
+    is_admin = await _optional_admin(request, db) is not None
     items, total = await service.list_products(
         db, params.page, params.page_size, None if is_admin else ProductStatus.ACTIVE
     )
@@ -174,7 +176,7 @@ async def get_product_by_slug(
     db: AsyncSession = Depends(get_db),
     fx: _Fx = Depends(storefront_currency),
 ):
-    is_admin = _optional_admin(request) is not None
+    is_admin = await _optional_admin(request, db) is not None
     try:
         product = await service.get_by_slug(db, slug)
     except ProductNotFoundError as exc:
@@ -216,7 +218,7 @@ async def get_product(
     db: AsyncSession = Depends(get_db),
     fx: _Fx = Depends(storefront_currency),
 ):
-    is_admin = _optional_admin(request) is not None
+    is_admin = await _optional_admin(request, db) is not None
     try:
         product = await service.get_by_id(db, product_id)
     except ProductNotFoundError as exc:
@@ -559,7 +561,7 @@ async def list_collection_products(
 ):
     """The collection's products. Like every product read: admins see all of them
     in full, everyone else only active products in the storefront view."""
-    is_admin = _optional_admin(request) is not None
+    is_admin = await _optional_admin(request, db) is not None
     try:
         collection = await service.get_collection(db, collection_id)
     except CollectionNotFoundError as exc:

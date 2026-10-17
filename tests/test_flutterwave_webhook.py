@@ -158,8 +158,9 @@ async def test_unknown_charge_and_unknown_type_are_acknowledged(client, db, scri
 
 
 async def test_refund_completed_event_settles_pending_refund(client, db, admin_headers, scripted):
-    from tests.test_payments_async import _paid, _refund, _txn
+    from tests.test_payments_async import _paid, _refund, _txn, bind_admin
 
+    bind_admin(admin_headers)
     h = await register(client)
     order, pay = await _paid(client, db, h, admin_headers)
     await _refund(client, h, pay["id"], 1000)

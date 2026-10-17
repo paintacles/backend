@@ -12,7 +12,7 @@ import pytest
 from sqlalchemy import select
 
 from domains.catalog.models import Product, Variant, VariantPriceChange
-from tests.support import map_variant
+from tests.support import ADMIN_ACTOR, map_variant
 
 P = "/api/v1/catalog"
 REASON = "customer-approved price correction"
@@ -182,7 +182,7 @@ async def test_price_on_a_draft_needs_no_ceremony_but_is_recorded(client, admin_
         await db.execute(select(VariantPriceChange).where(VariantPriceChange.variant_id == vid))
     ).scalar_one()
     assert (row.old_price_minor, row.new_price_minor) == (2500, 3100)
-    assert row.actor == "admin:pytest-admin" and row.reason is None
+    assert row.actor == ADMIN_ACTOR and row.reason is None
 
 
 async def test_price_on_a_live_product_needs_a_reason_and_confirmation(client, admin_headers):
@@ -233,7 +233,7 @@ async def test_price_history_records_who_why_and_what(client, admin_headers):
     assert r.status_code == 200 and body["total"] == 2
     newest = body["items"][0]
     assert (newest["old_price_minor"], newest["new_price_minor"]) == (2700, 2900)
-    assert newest["actor"] == "admin:pytest-admin" and newest["reason"] == REASON
+    assert newest["actor"] == ADMIN_ACTOR and newest["reason"] == REASON
     assert newest["sku"] == p["variants"][0]["sku"]
 
 

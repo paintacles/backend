@@ -254,3 +254,24 @@ async def enqueue_account_email(
         to_name,
         {"name": to_name, **context},
     )
+
+
+async def enqueue_admin_email(
+    db: AsyncSession,
+    *,
+    kind: str,
+    dedupe: str,
+    to_email: str,
+    to_name: str,
+    **context: object,
+) -> None:
+    """Admin console emails (invitation, authenticator re-enrolment, password recovery). `kind`
+    is the template without its `admin_` prefix."""
+    await _send(
+        db,
+        f"admin:{dedupe}",
+        f"admin_{kind}",
+        to_email,
+        to_name,
+        {"name": to_name, **context},
+    )

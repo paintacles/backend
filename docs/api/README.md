@@ -15,6 +15,7 @@ Mutating checkout/payment routes require `Idempotency-Key` semantics (see orders
 | fulfillment | [fulfillment.md](fulfillment.md) — routing, variant maps, cancel |
 | webhooks | [webhooks.md](webhooks.md) — provider ingestion, claims, events |
 | admin | [admin.md](admin.md) — review queue, overrides, force actions, Printify sync |
+| admin-auth | [admin-auth.md](admin-auth.md): invite-only admin accounts, sign-in with authenticator, team, audit log |
 | account | [account.md](account.md): export all data, delete the account |
 | meta | [meta.md](meta.md) — countries (with address rules) and currencies for forms |
 | ops | [ops.md](ops.md) — serverless cron surface (task pull + sweeps) |
@@ -43,6 +44,11 @@ keeps its link in the outbox payload until the link expires, so the lifetimes ar
 without `BREVO_API_KEY` and `BREVO_SENDER_EMAIL`), `FRONTEND_BASE_URL` is missing or not https, or
 `PII_ENCRYPTION_KEYS` is missing. Email matters more than it looks: sign-up confirmation and password
 reset links travel by email, so a silent test sink would lock every new customer out of checkout.
+
+**Admin console.** `ADMIN_BASE_URL` is where invitation, authenticator and password-reset links point
+(default `{FRONTEND_BASE_URL}/admin`). `ADMIN_ACCESS_MINUTES` (15), `ADMIN_SESSION_HOURS` (12) and
+`ADMIN_INVITE_HOURS` (72) set the lifetimes. Create the first owner once with
+`scripts/create_first_admin.py` (admin-auth.md); everyone else is invited.
 
 **PII encryption.** `PII_ENCRYPTION_KEYS` is a comma-separated key ring of `id:base64-32-byte-key`
 entries. The first key encrypts, every key decrypts. Required outside local/test (boot fails
@@ -113,6 +119,11 @@ product image URL may use; with neither set every image URL is rejected.
 Multi-currency (USD, EUR, GBP, NGN), carts and price quote, onboarding with a required encrypted phone,
 country-validated addresses (`/meta`), Printify live shipping with fallback, a production hold with
 automatic refund on cancel, admin currency rates and customer lookup. See each domain's changelog.
+
+### 2026-10-18
+
+Admin accounts (invite-only, authenticator codes, audit log) and the cross-domain console routes. Admin
+tokens can no longer be minted by hand. See admin-auth.md and admin.md.
 
 ### 2026-10-17 (account controls)
 

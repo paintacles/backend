@@ -77,8 +77,22 @@ async def require_customer(
     return payload
 
 
-def require_admin(
+async def admin_session_is_live(db: AsyncSession, payload: TokenPayload) -> bool:
+    """An admin token counts only while its session is live AND the admin is still active:
+    disabling an admin, signing out or a password change ends their tokens at once."""
+    from domains.admin import auth_repository as admin_repo
+
+    try:
+        return payload.sid is not None and await admin_repo.session_is_live(
+            db, UUID(payload.sid), UUID(payload.sub), datetime.now(UTC)
+        )
+    except ValueError:
+        return False
+
+
+async def require_admin(
     payload: TokenPayload = Depends(get_current_payload),
+    db: AsyncSession = Depends(get_db),
 ) -> TokenPayload:
     if payload.role != Role.ADMIN:
         raise _error(
@@ -86,4 +100,6 @@ def require_admin(
             "forbidden_role",
             "Admin role required",
         )
+    if not await admin_session_is_live(db, payload):
+        raise _error(status.HTTP_401_UNAUTHORIZED, "session_ended", "Session ended, sign in again")
     return payload

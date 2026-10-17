@@ -191,6 +191,7 @@ async def rotate_refresh(
             ip_address=func.coalesce(ip_address, AuthSession.ip_address),
             updated_at=now,
         )
+        .execution_options(synchronize_session=False)
         .returning(AuthSession.id, AuthSession.customer_id)
     )
     row = result.first()
@@ -303,6 +304,7 @@ async def consume_token(
             AuthToken.expires_at > now,
         )
         .values(used_at=now)
+        .execution_options(synchronize_session=False)
         .returning(AuthToken.id)
     )
     token_id = result.scalar_one_or_none()

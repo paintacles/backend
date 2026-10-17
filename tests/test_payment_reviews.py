@@ -18,7 +18,7 @@ from domains.payments import service as payments_service
 from domains.payments.models import PaymentReview, PaymentTransaction
 from domains.payments.providers import ChargeResult, RefundResult
 from shared.providers import ProviderError
-from tests.support import make_order, register
+from tests.support import ADMIN_ACTOR, ADMIN_ID, make_order, register
 from tests.test_payments_async import _alerts, _paid, _pay, _pending_3ds, _txn
 
 ACTOR = "provider:flutterwave"
@@ -194,7 +194,7 @@ async def test_refunding_a_duplicate_returns_that_charge_and_leaves_the_order_pa
     assert r.status_code == 200, r.text
     out = r.json()
     assert out["status"] == "refunding" and out["refund_status"] == "pending"
-    assert out["decided_by"] == "admin:pytest-admin" and out["decision_reason"] == SECRET
+    assert out["decided_by"] == ADMIN_ACTOR and out["decision_reason"] == SECRET
     assert (
         out["charged_minor"] == pay["amount_minor"]
         and out["provider_charge_ref"] == dup.provider_ref
@@ -254,11 +254,11 @@ async def test_the_customer_is_told_once_and_never_sees_the_operator_reason(
     p = mail.payload
     assert order["order_number"] in p["subject"] and "$" in p["subject"]
     assert "charged twice" in p["html"] and "3 to 15 days" in p["html"]
-    for leaked in (SECRET, "9911", "pytest-admin", _dup.provider_ref):
+    for leaked in (SECRET, "9911", str(ADMIN_ID), _dup.provider_ref):
         assert leaked not in p["html"] and leaked not in p["text"] and leaked not in p["subject"]
     # the customer's timeline hides every review event and the admin's identity
     body = (await client.get(f"/api/v1/orders/{order['id']}", headers=h)).text
-    assert "payment_review" not in body and SECRET not in body and "pytest-admin" not in body
+    assert "payment_review" not in body and SECRET not in body and str(ADMIN_ID) not in body
     # the customer's ledger shows their money coming back
     ledger = (await client.get(f"/api/v1/payments/{pay['id']}/transactions", headers=h)).json()
     assert any(t["kind"] == "refund" and t["reason"] == "duplicate_charge" for t in ledger["items"])
@@ -446,10 +446,10 @@ async def test_closing_externally_records_the_attestation_and_frees_the_customer
     assert r.status_code == 200, r.text
     out = r.json()
     assert out["status"] == "closed_external" and out["decision_reason"] == reason
-    assert out["decided_by"] == "admin:pytest-admin" and out["resolved_at"]
+    assert out["decided_by"] == ADMIN_ACTOR and out["resolved_at"]
     assert scripted.refund_calls == [] and await _refund_txns(db, pay["id"]) == []  # no money moved
     (event,) = await _ledger(db, order["id"], "payment_review_closed_external")
-    assert event.actor == "admin:pytest-admin" and event.meta["decision_reason"] == reason
+    assert event.actor == ADMIN_ACTOR and event.meta["decision_reason"] == reason
     assert (await client.get(f"/api/v1/payments/orders/{order['id']}", headers=h)).json()[
         "failure_code"
     ] == "review_resolved"
