@@ -18,6 +18,7 @@ from domains.admin.console_schemas import (
     DashboardResponse,
     DeadLetterRow,
     OutboxSummary,
+    SuppressionRow,
 )
 from domains.admin.deps import current_admin
 from domains.admin.errors import UnconfirmedError
@@ -251,3 +252,64 @@ async def dismiss_dead_letter(
         raise _unconfirmed(exc) from None
     except service.DeadLetterNotFoundError as exc:
         raise _not_found("dead_letter_not_found", exc) from None
+
+
+@router.post("/ops/dead-letters/{dead_letter_id}/replay", status_code=204)
+@limit("default")
+async def replay_dead_letter(
+    request: Request,
+    dead_letter_id: UUID,
+    body: ReasonedRequest,
+    admin: Admin = Depends(current_admin),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    """Queue a failed email again (e.g. after the provider account is fixed). Other jobs are
+    re-driven by repeating the action that created them."""
+    _ = request
+    try:
+        await service.replay_notification(db, admin, dead_letter_id, body.reason, body.confirmed)
+    except UnconfirmedError as exc:
+        raise _unconfirmed(exc) from None
+    except service.DeadLetterNotFoundError as exc:
+        raise _not_found("dead_letter_not_found", exc) from None
+    except service.ReplayUnavailableError as exc:
+        raise AppError(status.HTTP_409_CONFLICT, "replay_unavailable", str(exc)) from None
+
+
+# -- email suppressions -------------------------------------------------------------------------
+
+
+@router.get("/notify/suppressions", response_model=PaginatedResponse[SuppressionRow])
+@limit("default")
+async def list_suppressions(
+    request: Request,
+    email: str | None = None,
+    params: PaginationParams = Depends(pagination),
+    _admin: Admin = Depends(current_admin),
+    db: AsyncSession = Depends(get_db),
+) -> PaginatedResponse[SuppressionRow]:
+    """Addresses we stopped writing to after a bounce, complaint or block."""
+    _ = request
+    rows, total = await service.list_suppressions(
+        db, email, params.page_size, (params.page - 1) * params.page_size
+    )
+    return PaginatedResponse.build([SuppressionRow.model_validate(r) for r in rows], total, params)
+
+
+@router.post("/notify/suppressions/{suppression_id}/lift", status_code=204)
+@limit("default")
+async def lift_suppression(
+    request: Request,
+    suppression_id: UUID,
+    body: ReasonedRequest,
+    admin: Admin = Depends(current_admin),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    """Allow mail to an address again, once its owner has fixed the cause."""
+    _ = request
+    try:
+        await service.lift_suppression(db, admin, suppression_id, body.reason, body.confirmed)
+    except UnconfirmedError as exc:
+        raise _unconfirmed(exc) from None
+    except service.SuppressionNotFoundError as exc:
+        raise _not_found("suppression_not_found", exc) from None

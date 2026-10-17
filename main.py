@@ -36,6 +36,7 @@ from domains.customers.router import router as customers_router
 from domains.fulfillment.router import router as fulfillment_router
 from domains.inventory.router import router as inventory_router
 from domains.meta.router import router as meta_router
+from domains.notify.router import router as notify_router
 from domains.ops.router import router as ops_router
 from domains.orders.router import router as orders_router
 from domains.payments.admin_router import router as payments_admin_router
@@ -121,6 +122,7 @@ app.include_router(admin_team_router, prefix="/api/v1")
 app.include_router(admin_console_router, prefix="/api/v1")
 app.include_router(admin_router, prefix="/api/v1")
 app.include_router(customers_router, prefix="/api/v1")
+app.include_router(notify_router, prefix="/api/v1")
 app.include_router(account_router, prefix="/api/v1")
 app.include_router(meta_router, prefix="/api/v1")
 app.include_router(orders_router, prefix="/api/v1")

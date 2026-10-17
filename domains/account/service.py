@@ -25,6 +25,8 @@ from domains.customers import account_service, repository
 from domains.customers.errors import InvalidCredentialsError
 from domains.customers.models import Address, AuthSession, AuthToken, Customer, CustomerAccessLog
 from domains.fulfillment import repository as fulfillment_repo
+from domains.notify import service as notify_service
+from domains.notify.models import CustomerEmailPreference
 from domains.ops import service as ops_service
 from domains.orders import repository as orders_repo
 from domains.orders import service as orders_service
@@ -125,6 +127,7 @@ async def export_data(db: AsyncSession, customer_id: UUID, password: str) -> dic
     )
     payment_order = {p.id: numbers.get(p.order_id) for p in payments}
     devices = await account_service.list_sessions(db, customer.id)
+    email_preferences = await notify_service.customer_preferences(db, customer.id)
 
     document = {
         "exported_at": datetime.now(UTC).isoformat(),
@@ -140,6 +143,7 @@ async def export_data(db: AsyncSession, customer_id: UUID, password: str) -> dic
             "marketing_consent_at": _iso(customer.marketing_consent_at),
             "created_at": _iso(customer.created_at),
         },
+        "email_preferences": email_preferences,
         "addresses": [
             {
                 "label": a.label,
@@ -299,6 +303,9 @@ async def delete_account(db: AsyncSession, customer_id: UUID, password: str) -> 
     await db.execute(delete(Address).where(Address.customer_id == customer.id))
     await db.execute(delete(AuthSession).where(AuthSession.customer_id == customer.id))
     await db.execute(delete(AuthToken).where(AuthToken.customer_id == customer.id))
+    await db.execute(
+        delete(CustomerEmailPreference).where(CustomerEmailPreference.customer_id == customer.id)
+    )
     await ops_service.forget_recipient(db, old_email)
 
     customer.email = f"deleted-{customer.id.hex}@deleted.invalid"

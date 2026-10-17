@@ -15,8 +15,9 @@ request_id_ctx: contextvars.ContextVar[str] = contextvars.ContextVar("request_id
 
 _configured = False
 
-# The Printful webhook secret is the last segment of its URL, and servers log request lines.
-_URL_SECRET = re.compile(r"(/webhooks/printful/)[^\s/?\"']+")
+# The Printful and Brevo webhook secrets are the last segment of their URLs, and servers log
+# request lines.
+_URL_SECRET = re.compile(r"(/webhooks/(?:printful|brevo)/)[^\s/?\"']+")
 
 
 def redact(text: str) -> str:

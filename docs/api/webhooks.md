@@ -14,6 +14,7 @@ with `{applied, note}` — providers retry webhooks, so nothing 500-loops.
 | POST | `/printful/{token}` | path token + 60/min | provider body | 202 applied / duplicate / quarantined / unrecognized; 401 bad token; 503 unconfigured |
 | POST | `/printify` | HMAC + 60/min | provider body | 202 (same); 401 bad signature; 503 unconfigured |
 | POST | `/flutterwave` | HMAC + 60/min | provider body | **200** `{applied, note}` / 401 bad signature / 503 retry later |
+| POST | `/brevo/{token}` | path token + 60/min | Brevo event (or an array of up to 100) | **200** `{applied, received}`; 400 bad body; 401 bad token; 503 unconfigured. See notify.md |
 | POST | `/test` | 60/min | test shape | 202 (dev and test only; 404 in production) |
 | GET | `/claims?page=&page_size=` | admin | — | 200 paginated claims |
 | POST | `/claims/{id}/status` | admin | `{status: approved\|denied}` (once) | 200 claim / 404 / 409 |

@@ -3,33 +3,59 @@ user content — no template engine dependency. One template per order event.
 """
 
 import html
+from typing import NamedTuple
 
-TEMPLATES = (
-    "order_confirmation",
-    "order_shipped",
-    "order_delivered",
-    "order_cancelled",
-    "order_receipt",
-    "credit_note_issued",
-    "refund_approved",
-    "refund_declined",
-    "charge_returned",
-    "account_verify_email",
-    "account_password_reset",
-    "account_password_changed",
-    "account_email_changed",
-    "account_confirm_email_change",
-    "account_email_change_requested",
-    "account_locked",
-    "account_data_exported",
-    "account_deleted",
-    "admin_invite",
-    "admin_mfa_reset",
-    "admin_password_reset",
-    "admin_password_changed",
-    "admin_new_signin",
-    "admin_backup_code_used",
-)
+# What each template is for, which decides whether a customer can switch it off. Mandatory mail
+# is the money trail and the account's security: it is never gated by a preference. Optional
+# mail is gated per category (see CATEGORY_DEFAULTS). Audience says who receives it.
+ORDER_UPDATES = "order_updates"
+ORDER_MONEY = "order_money"
+ACCOUNT_SECURITY = "account_security"
+ADMIN = "admin"
+MARKETING = "marketing"
+
+CUSTOMER = "customer"
+STAFF = "staff"
+
+
+class TemplateMeta(NamedTuple):
+    audience: str
+    category: str
+    mandatory: bool
+
+
+TEMPLATE_META: dict[str, TemplateMeta] = {
+    "order_confirmation": TemplateMeta(CUSTOMER, ORDER_MONEY, True),
+    "order_shipped": TemplateMeta(CUSTOMER, ORDER_UPDATES, False),
+    "order_delivered": TemplateMeta(CUSTOMER, ORDER_UPDATES, False),
+    "order_cancelled": TemplateMeta(CUSTOMER, ORDER_MONEY, True),
+    "order_receipt": TemplateMeta(CUSTOMER, ORDER_MONEY, True),
+    "credit_note_issued": TemplateMeta(CUSTOMER, ORDER_MONEY, True),
+    "refund_approved": TemplateMeta(CUSTOMER, ORDER_MONEY, True),
+    "refund_declined": TemplateMeta(CUSTOMER, ORDER_MONEY, True),
+    "charge_returned": TemplateMeta(CUSTOMER, ORDER_MONEY, True),
+    "account_verify_email": TemplateMeta(CUSTOMER, ACCOUNT_SECURITY, True),
+    "account_password_reset": TemplateMeta(CUSTOMER, ACCOUNT_SECURITY, True),
+    "account_password_changed": TemplateMeta(CUSTOMER, ACCOUNT_SECURITY, True),
+    "account_email_changed": TemplateMeta(CUSTOMER, ACCOUNT_SECURITY, True),
+    "account_confirm_email_change": TemplateMeta(CUSTOMER, ACCOUNT_SECURITY, True),
+    "account_email_change_requested": TemplateMeta(CUSTOMER, ACCOUNT_SECURITY, True),
+    "account_locked": TemplateMeta(CUSTOMER, ACCOUNT_SECURITY, True),
+    "account_data_exported": TemplateMeta(CUSTOMER, ACCOUNT_SECURITY, True),
+    "account_deleted": TemplateMeta(CUSTOMER, ACCOUNT_SECURITY, True),
+    "admin_invite": TemplateMeta(STAFF, ADMIN, True),
+    "admin_mfa_reset": TemplateMeta(STAFF, ADMIN, True),
+    "admin_password_reset": TemplateMeta(STAFF, ADMIN, True),
+    "admin_password_changed": TemplateMeta(STAFF, ADMIN, True),
+    "admin_new_signin": TemplateMeta(STAFF, ADMIN, True),
+    "admin_backup_code_used": TemplateMeta(STAFF, ADMIN, True),
+}
+TEMPLATES = tuple(TEMPLATE_META)
+
+# The categories a customer can switch, and whether each is on until they say otherwise.
+# Marketing is opt-in and lives on the customer row (marketing_emails), not in the preference
+# table, so there is one source of truth for the consent and its timestamp.
+CATEGORY_DEFAULTS: dict[str, bool] = {ORDER_UPDATES: True, MARKETING: False}
 
 _FONT = "Arial, Helvetica, sans-serif"
 _TH = (
@@ -469,6 +495,19 @@ def _safe_url(url: object) -> str | None:
     return text if text.startswith(("https://", "http://")) else None
 
 
+def _unsubscribe_note(ctx: dict) -> tuple[str, str] | None:
+    """The line that lets a customer stop an optional email: (html, text), or None when the
+    dispatcher gave no link (the message then goes without one)."""
+    url = _safe_url(ctx.get("unsubscribe_url"))
+    if url is None:
+        return None
+    href = html.escape(url, quote=True)
+    return (
+        f'Do not want these updates? <a href="{href}">Stop these emails</a>.',
+        f"Stop these emails: {url}",
+    )
+
+
 def _render_order_shipped(ctx: dict) -> tuple[str, str, str]:
     e = {k: html.escape(str(v)) for k, v in ctx.items()}
     subject = f"Order {e['order_number']} has shipped"
@@ -477,8 +516,11 @@ def _render_order_shipped(ctx: dict) -> tuple[str, str, str]:
     paragraphs = [f"Good news, order {e['order_number']} is on its way{carrier}.{number}"]
     url = _safe_url(ctx.get("tracking_url"))
     button = ("Track your parcel", html.escape(url, quote=True)) if url else None
-    page = _simple_page(subject, "Your order has shipped", paragraphs, button)
     text = html.unescape(paragraphs[0]) + (f"\nTrack it: {url}" if url else "") + "\n"
+    if note := _unsubscribe_note(ctx):
+        paragraphs.append(note[0])
+        text += note[1] + "\n"
+    page = _simple_page(subject, "Your order has shipped", paragraphs, button)
     return subject, page, text
 
 
@@ -583,5 +625,10 @@ def render(template: str, context: dict) -> tuple[str, str, str]:
             )
         else:
             body = f"Order {order_no} was cancelled. You were not charged."
-    page = _simple_page(subject, subject, [body])
-    return subject, page, html.unescape(body) + "\n"
+    paragraphs = [body]
+    text = html.unescape(body) + "\n"
+    if template == "order_delivered" and (note := _unsubscribe_note(context)):
+        paragraphs.append(note[0])
+        text += note[1] + "\n"
+    page = _simple_page(subject, subject, paragraphs)
+    return subject, page, text

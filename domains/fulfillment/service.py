@@ -468,6 +468,7 @@ async def _email_customer(db: AsyncSession, fulfillment: Fulfillment, kind: str)
             carrier=fulfillment.carrier,
             tracking_number=fulfillment.tracking_number,
             tracking_url=fulfillment.tracking_url,
+            customer_id=order.customer_id,
         )
     else:
         await dispatch.enqueue_order_delivered(
@@ -476,6 +477,7 @@ async def _email_customer(db: AsyncSession, fulfillment: Fulfillment, kind: str)
             order_number=order.order_number,
             to_email=contact[0],
             to_name=contact[1],
+            customer_id=order.customer_id,
         )
 
 

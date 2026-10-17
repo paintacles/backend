@@ -340,6 +340,17 @@ def admin_base_url(environ: Mapping[str, str] | None = None) -> str:
     return raw or f"{frontend_base_url(environ)}/admin"
 
 
+def api_base_url(environ: Mapping[str, str] | None = None) -> str:
+    """Where this API is reachable from the internet. Optional: it is only needed for the
+    one-click unsubscribe header on optional emails, which mail clients POST to. Empty means
+    those emails go without the header (their body link still works). https outside local/test."""
+    env_map = os.environ if environ is None else environ
+    raw = (env_map.get("API_BASE_URL") or "").strip().rstrip("/")
+    if raw and app_env(env_map) not in ("local", "test") and not raw.startswith("https://"):
+        raise ConfigError("API_BASE_URL must use https outside local and test")
+    return raw
+
+
 def admin_allowed_networks(
     environ: Mapping[str, str] | None = None,
 ) -> list[ipaddress.IPv4Network | ipaddress.IPv6Network]:
@@ -350,6 +361,11 @@ def admin_allowed_networks(
     return [
         ipaddress.ip_network(part.strip(), strict=False) for part in raw.split(",") if part.strip()
     ]
+
+
+def notify_alert_threshold() -> int:
+    """Failed emails within an hour at which the health sweep raises an error-level alert."""
+    return _env_int("NOTIFY_ALERT_THRESHOLD", 5, 1, 10_000)
 
 
 def email_verify_hours() -> int:

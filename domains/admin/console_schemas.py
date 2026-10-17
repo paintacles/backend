@@ -4,7 +4,7 @@ the dashboard and background-job health."""
 from datetime import datetime
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, field_validator
 
 
 class AdminOrderSummary(BaseModel):
@@ -117,6 +117,20 @@ class DeadLetterRow(BaseModel):
     updated_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class SuppressionRow(BaseModel):
+    id: UUID
+    email: str
+    reason: str
+    created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+    @field_validator("reason", mode="before")
+    @classmethod
+    def _reason_value(cls, value: object) -> object:
+        return getattr(value, "value", value)
 
 
 class OutboxSummary(BaseModel):

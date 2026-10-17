@@ -135,6 +135,21 @@ async def pull_purge_outbox(
     return await run_purge_outbox(db)
 
 
+@router.post("/sync/notify-health", response_model=dict)
+@limit("default")
+async def pull_notify_health(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    x_task_secret: str | None = Header(None, alias="X-Task-Secret"),
+) -> dict:
+    """Serverless mirror of the hourly email failure check."""
+    _ = request
+    _require_pull_secret(x_task_secret)
+    from workers.tasks.sync import run_notify_health
+
+    return await run_notify_health(db)
+
+
 @router.post("/sync/image-renditions", response_model=dict)
 @limit("default")
 async def pull_image_renditions(

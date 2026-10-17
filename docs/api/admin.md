@@ -98,6 +98,9 @@ Read routes need any admin; writes are reasoned + confirmed and audited.
 | GET | `/ops/dead-letters?task=&page=` | none | 200 paginated `{id, task_name, dedupe_key, attempts, last_error, ...}` (payloads are never shown) | n/a |
 | GET | `/ops/outbox` | none | 200 `{by_status, oldest_pending_at}` (a growing `pending` with an old `oldest_pending_at` means the worker or pull cron is not running) | n/a |
 | POST | `/ops/dead-letters/{id}/dismiss` | `{reason, confirmed}` | 204 | 404 |
+| POST | `/ops/dead-letters/{id}/replay` | `{reason, confirmed}` | 204. Queues a failed email again | 404, 409 `replay_unavailable`, 422 |
+| GET | `/notify/suppressions?email=&page=` | none | 200 paginated `{id, email, reason, created_at}` | n/a |
+| POST | `/notify/suppressions/{id}/lift` | `{reason, confirmed}` | 204. Allows mail to the address again | 404 `suppression_not_found`, 422 |
 
 What an admin can do where, in one place: **catalog** (catalog.md: products, variants, artwork, collections,
 Printify import/refresh), **orders** (above, plus override-total, force-fulfilled, cancel-after-route),
