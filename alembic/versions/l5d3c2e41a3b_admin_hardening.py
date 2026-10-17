@@ -3,7 +3,7 @@
 Admin backup codes and the known-device fingerprints behind new-device alerts.
 
 Revision ID: l5d3c2e41a3b
-Revises: k4c2b1d30f2a
+Revises: l5d3c2e41a0b
 Create Date: 2026-10-19 10:00:00.000000
 
 """
@@ -15,7 +15,7 @@ from sqlalchemy.dialects import postgresql
 
 
 revision: str = 'l5d3c2e41a3b'
-down_revision: str | Sequence[str] | None = 'k4c2b1d30f2a'
+down_revision: str | Sequence[str] | None = 'l5d3c2e41a0b'
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
