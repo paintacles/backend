@@ -30,6 +30,7 @@ from domains.customers import account_service
 from domains.customers import repository as customers_repo
 from domains.customers.models import Customer
 from domains.fulfillment.models import Fulfillment
+from domains.notify import service as notify_service
 from domains.ops.models import DeadLetter, OutboxStatus, TaskOutbox
 from domains.orders import repository as orders_repo
 from domains.orders import service as orders_service
@@ -42,6 +43,7 @@ from domains.payments.models import (
     RefundRequest,
     RefundRequestStatus,
 )
+from shared.notify import mask_email
 
 
 class CustomerNotFoundError(Exception):
@@ -52,6 +54,15 @@ class CustomerNotFoundError(Exception):
 class DeadLetterNotFoundError(Exception):
     def __init__(self, dead_letter_id: object) -> None:
         super().__init__(f"dead letter not found: {dead_letter_id}")
+
+
+class SuppressionNotFoundError(Exception):
+    def __init__(self, suppression_id: object) -> None:
+        super().__init__(f"suppression not found: {suppression_id}")
+
+
+class ReplayUnavailableError(Exception):
+    """The email cannot be queued again; the message says why."""
 
 
 def _confirm(confirmed: bool) -> None:
@@ -388,6 +399,77 @@ async def dismiss_dead_letter(
     )
     await db.delete(row)
     await db.flush()
+
+
+async def replay_notification(
+    db: AsyncSession, admin: Admin, dead_letter_id: UUID, reason: str, confirmed: bool
+) -> None:
+    """Queue a failed email again. The dead letter keeps no message (only a masked recipient), so
+    the replay re-queues the original outbox row, which holds it until the retention purge. Safe
+    to repeat: the send ledger skips an email that already went out."""
+    _confirm(confirmed)
+    letter = await db.get(DeadLetter, dead_letter_id)
+    if letter is None:
+        raise DeadLetterNotFoundError(dead_letter_id)
+    if letter.task_name != "notify.send_email":
+        raise ReplayUnavailableError("only failed emails can be replayed here")
+    row = (
+        await db.execute(
+            select(TaskOutbox)
+            .where(
+                TaskOutbox.task_name == "notify.send_email",
+                TaskOutbox.dedupe_key == letter.dedupe_key,
+            )
+            .order_by(TaskOutbox.created_at.desc(), TaskOutbox.id)
+            .limit(1)
+            .with_for_update()
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        raise ReplayUnavailableError(
+            "the original message has been purged; trigger the action that sends it again"
+        )
+    if row.status in (OutboxStatus.PENDING, OutboxStatus.CLAIMED):
+        raise ReplayUnavailableError("this email is already queued")
+    await audit.record(
+        db,
+        admin,
+        "notification_replayed",
+        "dead_letter",
+        letter.id,
+        key=letter.dedupe_key,
+        reason=reason,
+    )
+    row.status = OutboxStatus.PENDING
+    row.run_at = datetime.now(UTC)
+    row.claimed_by = None
+    await db.flush()
+
+
+async def list_suppressions(
+    db: AsyncSession, email: str | None, limit: int, offset: int
+) -> tuple[list, int]:
+    return await notify_service.list_suppressions(db, limit=limit, offset=offset, email=email)
+
+
+async def lift_suppression(
+    db: AsyncSession, admin: Admin, suppression_id: UUID, reason: str, confirmed: bool
+) -> None:
+    """Allow mail to an address again. A person's decision, recorded with who and why."""
+    _confirm(confirmed)
+    row = await notify_service.lift_suppression(db, suppression_id)
+    if row is None:
+        raise SuppressionNotFoundError(suppression_id)
+    await audit.record(
+        db,
+        admin,
+        "email_suppression_lifted",
+        "email_suppression",
+        row.id,
+        email=mask_email(row.email),
+        was=row.reason.value,
+        reason=reason,
+    )
 
 
 async def outbox_summary(db: AsyncSession) -> OutboxSummary:

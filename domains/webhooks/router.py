@@ -94,6 +94,51 @@ async def printify_hook(request: Request, db: AsyncSession = Depends(get_db)) ->
     return await _ingest("printify", request, db)
 
 
+@router.post("/brevo/{token}", response_model=dict, status_code=200)
+@limit("webhooks")
+async def brevo_hook(request: Request, token: str, db: AsyncSession = Depends(get_db)) -> dict:
+    """Brevo delivery events (bounces, spam complaints, blocks). Brevo retries anything but a
+    2xx, so 200 means "handled, duplicate or ignored"."""
+    return await _brevo(request, db, token)
+
+
+@router.post("/brevo", response_model=dict, status_code=200, include_in_schema=False)
+@limit("webhooks")
+async def brevo_hook_no_token(request: Request, db: AsyncSession = Depends(get_db)) -> dict:
+    # Dev convenience when no secret is set; with one set this is a 401 like any bad token.
+    return await _brevo(request, db, None)
+
+
+async def _brevo(request: Request, db: AsyncSession, token: str | None) -> dict:
+    raw_body = await request.body()
+    try:
+        service.check_brevo_token(token)
+    except BadSharedSecretError:
+        raise AppError(
+            status.HTTP_401_UNAUTHORIZED, "bad_webhook_signature", "Bad webhook signature"
+        ) from None
+    except RuntimeError:  # ConfigError: no secret in production, fail closed
+        raise AppError(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "provider_unconfigured", "Brevo is not configured"
+        ) from None
+    try:
+        body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+    except json.JSONDecodeError, UnicodeDecodeError:
+        raise AppError(
+            status.HTTP_400_BAD_REQUEST, "bad_webhook_body", "Body must be JSON"
+        ) from None
+    events = body if isinstance(body, list) else [body]
+    if not events or not all(isinstance(event, dict) for event in events) or len(events) > 100:
+        raise AppError(
+            status.HTTP_400_BAD_REQUEST, "bad_webhook_body", "Body must be a JSON object"
+        )
+    applied = 0
+    for event in events:
+        done, _ = await service.ingest_brevo(db, event)
+        applied += int(done)
+    return {"applied": applied, "received": len(events)}
+
+
 @router.post("/flutterwave", response_model=dict, status_code=200)
 @limit("webhooks")
 async def flutterwave_hook(request: Request, db: AsyncSession = Depends(get_db)) -> dict:

@@ -5,20 +5,50 @@ the order — a rolled-back order never notifies). Worker mode relays outbox
 rows to Redis tasks on a schedule; route mode executes them inline on pull.
 """
 
+import uuid
 from datetime import UTC, datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.logging import get_logger
+from domains.notify import service as notify_service
+from domains.notify import unsubscribe
 from domains.ops import service as ops_service
 from shared.money import format_money
-from shared.notify_templates import render
+from shared.notify_templates import TEMPLATE_META, render
+
+log = get_logger("paintacles.notify")
 
 
 async def _send(
-    db: AsyncSession, dedupe: str, template: str, to_email: str, to_name: str, context: dict
+    db: AsyncSession,
+    dedupe: str,
+    template: str,
+    to_email: str,
+    to_name: str,
+    context: dict,
+    customer_id: uuid.UUID | None = None,
 ) -> None:
+    """The one way an email reaches the outbox: every message passes the same gate (deleted
+    account, suppressed address, the customer's choices) before anything is queued."""
     if to_email.endswith("@deleted.invalid"):
         return  # the account was deleted: there is nobody to write to
+    reason = await notify_service.skip_reason(
+        db, template=template, to_email=to_email, customer_id=customer_id
+    )
+    if reason is not None:
+        log.info("notify.skipped template=%s reason=%s", template, reason)
+        return
+    meta = TEMPLATE_META[template]
+    unsubscribe_url = None
+    if not meta.mandatory and customer_id is not None:
+        # Optional mail carries its own way out: a link in the body, and the one-click header
+        # when the API's public address is configured.
+        context = {
+            **context,
+            "unsubscribe_url": unsubscribe.link_for_page(customer_id, meta.category),
+        }
+        unsubscribe_url = unsubscribe.link_for_one_click(customer_id, meta.category)
     subject, html, text = render(template, context)
     await ops_service.enqueue(
         db,
@@ -30,6 +60,8 @@ async def _send(
             "subject": subject,
             "html": html,
             "text": text,
+            "unsubscribe_url": unsubscribe_url,
+            "template": template,
         },
         dedupe_key=dedupe,
     )
@@ -75,6 +107,7 @@ async def enqueue_order_shipped(
     carrier: str | None,
     tracking_number: str | None,
     tracking_url: str | None,
+    customer_id: uuid.UUID | None = None,
 ) -> None:
     await _send(
         db,
@@ -88,11 +121,18 @@ async def enqueue_order_shipped(
             "tracking": tracking_number or "",
             "tracking_url": tracking_url or "",
         },
+        customer_id,
     )
 
 
 async def enqueue_order_delivered(
-    db: AsyncSession, *, order_id: object, order_number: str, to_email: str, to_name: str
+    db: AsyncSession,
+    *,
+    order_id: object,
+    order_number: str,
+    to_email: str,
+    to_name: str,
+    customer_id: uuid.UUID | None = None,
 ) -> None:
     await _send(
         db,
@@ -101,6 +141,7 @@ async def enqueue_order_delivered(
         to_email,
         to_name,
         {"order_number": order_number},
+        customer_id,
     )
 
 
@@ -132,20 +173,13 @@ async def enqueue_receipt(
     context: dict,
 ) -> None:
     """Receipt email, atomic with the invoice (outbox row commits or rolls back with it)."""
-    subject, html, text = render("order_receipt", {**context, "name": to_name})
-    dedupe = f"invoice:{invoice_id}:receipt"
-    await ops_service.enqueue(
+    await _send(
         db,
-        "notify.send_email",
-        {
-            "dedupe_key": dedupe,
-            "to_email": to_email,
-            "to_name": to_name,
-            "subject": subject,
-            "html": html,
-            "text": text,
-        },
-        dedupe_key=dedupe,
+        f"invoice:{invoice_id}:receipt",
+        "order_receipt",
+        to_email,
+        to_name,
+        {**context, "name": to_name},
     )
 
 
@@ -157,20 +191,8 @@ async def enqueue_credit_note(
     to_name: str,
     context: dict,
 ) -> None:
-    subject, html, text = render("credit_note_issued", context)
-    dedupe = f"credit-note:{credit_note_id}:issued"
-    await ops_service.enqueue(
-        db,
-        "notify.send_email",
-        {
-            "dedupe_key": dedupe,
-            "to_email": to_email,
-            "to_name": to_name,
-            "subject": subject,
-            "html": html,
-            "text": text,
-        },
-        dedupe_key=dedupe,
+    await _send(
+        db, f"credit-note:{credit_note_id}:issued", "credit_note_issued", to_email, to_name, context
     )
 
 
@@ -186,20 +208,13 @@ async def enqueue_refund_decision(
     """Tell the customer how their refund request was decided, atomically with the decision.
     One email per request outcome (the dedupe key includes the outcome)."""
     outcome = "approved" if approved else "declined"
-    subject, html, text = render(f"refund_{outcome}", context)
-    dedupe = f"refund-request:{request_id}:{outcome}"
-    await ops_service.enqueue(
+    await _send(
         db,
-        "notify.send_email",
-        {
-            "dedupe_key": dedupe,
-            "to_email": to_email,
-            "to_name": to_name,
-            "subject": subject,
-            "html": html,
-            "text": text,
-        },
-        dedupe_key=dedupe,
+        f"refund-request:{request_id}:{outcome}",
+        f"refund_{outcome}",
+        to_email,
+        to_name,
+        context,
     )
 
 
@@ -217,20 +232,13 @@ async def enqueue_charge_returned(
     the operator's decision. One email per refund decision (a refund the provider fails and an
     operator re-decides gets its own)."""
     _ = kind
-    subject, html, text = render("charge_returned", context)
-    dedupe = f"payment-review:{review_id}:{refund_txn_id}"
-    await ops_service.enqueue(
+    await _send(
         db,
-        "notify.send_email",
-        {
-            "dedupe_key": dedupe,
-            "to_email": to_email,
-            "to_name": to_name,
-            "subject": subject,
-            "html": html,
-            "text": text,
-        },
-        dedupe_key=dedupe,
+        f"payment-review:{review_id}:{refund_txn_id}",
+        "charge_returned",
+        to_email,
+        to_name,
+        context,
     )
 
 
@@ -245,7 +253,12 @@ async def enqueue_account_email(
 ) -> None:
     """Account emails (verify, reset, notices). `kind` is the template without its
     `account_` prefix. The outbox row keeps the rendered message, so a link in it is live
-    until it expires: keep their lifetimes short."""
+    until it expires: keep their lifetimes short.
+
+    `dedupe` decides how often the same event may email: a key built from the thing itself
+    (a token row, an account id) sends once, however often it is queued; a key with a random
+    suffix (notices of a password change, a lockout, an export) sends every time the event
+    happens, which is what those mean."""
     await _send(
         db,
         f"account:{dedupe}",

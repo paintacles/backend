@@ -39,6 +39,9 @@ async def main() -> None:
     # Finished outbox rows (rendered emails) are deleted after two weeks.
     # Serverless mirror: POST /internal/sync/purge-outbox.
     await sync.purge_outbox.schedule_by_cron(source, "0 4 * * *")
+    # Email failure check: alert when failed sends pile up (revoked key, no credits).
+    # Serverless mirror: POST /internal/sync/notify-health.
+    await sync.notify_health.schedule_by_cron(source, "5 * * * *")
     # Payment/refund reconcile: webhook-miss backstop every 10 min.
     # Serverless mirror: POST /internal/sync/reconcile-payments.
     await sync.reconcile_payments.schedule_by_cron(source, "*/10 * * * *")

@@ -19,6 +19,7 @@ Mutating checkout/payment routes require `Idempotency-Key` semantics (see orders
 | account | [account.md](account.md): export all data, delete the account |
 | meta | [meta.md](meta.md) — countries (with address rules) and currencies for forms |
 | ops | [ops.md](ops.md) — serverless cron surface (task pull + sweeps) |
+| notify | [notify.md](notify.md): every email we send, customer email controls, bounce and complaint handling |
 
 ## Deployment notes
 

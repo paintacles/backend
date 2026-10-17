@@ -8,7 +8,7 @@ operators re-drive explicitly).
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -60,6 +60,26 @@ async def record_failure(
     await db.flush()
     await db.refresh(row)
     return row
+
+
+async def clear_failure(db: AsyncSession, task_name: str, dedupe_key: str) -> None:
+    """The item finally succeeded: its dead letter no longer describes anything broken."""
+    await db.execute(
+        delete(DeadLetter).where(
+            DeadLetter.task_name == task_name, DeadLetter.dedupe_key == dedupe_key
+        )
+    )
+
+
+async def count_recent_failures(db: AsyncSession, task_name: str, since: datetime) -> int:
+    """Dead letters for a task touched since `since` (a failure or another failed attempt)."""
+    return (
+        await db.scalar(
+            select(func.count())
+            .select_from(DeadLetter)
+            .where(DeadLetter.task_name == task_name, DeadLetter.updated_at >= since)
+        )
+    ) or 0
 
 
 async def enqueue(

@@ -21,6 +21,11 @@ class NotifyError(Exception):
     pass
 
 
+class NotifyPermanentError(NotifyError):
+    """The provider refused for a reason a retry cannot change (bad key, no credits, account
+    suspended). The task records it and stops instead of spending its retries."""
+
+
 def mask_email(address: str) -> str:
     """`alice@example.com` -> `a***@example.com`: enough to tell two failures apart in an
     operator's list without keeping anyone's address."""
@@ -31,18 +36,31 @@ def mask_email(address: str) -> str:
 
 
 class EmailMessage:
-    def __init__(self, to_email: str, to_name: str, subject: str, html: str, text: str) -> None:
+    def __init__(
+        self,
+        to_email: str,
+        to_name: str,
+        subject: str,
+        html: str,
+        text: str,
+        unsubscribe_url: str | None = None,
+    ) -> None:
         self.to_email = to_email
         self.to_name = to_name
         self.subject = subject
         self.html = html
         self.text = text
+        # Set on optional mail: becomes the List-Unsubscribe (one-click) headers.
+        self.unsubscribe_url = unsubscribe_url
 
 
 class NotificationPort:
     async def send_email(self, message: EmailMessage) -> str:
         """Send; returns the provider message id. Raises NotifyError."""
         raise NotImplementedError
+
+    async def aclose(self) -> None:
+        """Release the provider connection. The sender is built per task, so the task closes it."""
 
 
 class TestNotifier(NotificationPort):
@@ -77,25 +95,34 @@ class BrevoNotifier(NotificationPort):
         await self._client.aclose()
 
     async def send_email(self, message: EmailMessage) -> str:
+        payload: dict = {
+            "sender": {"name": self._sender_name, "email": self._sender_email},
+            "to": [{"email": message.to_email, "name": message.to_name}],
+            "subject": message.subject,
+            "htmlContent": message.html,
+            "textContent": message.text,
+            "tags": ["paintacles"],
+        }
+        if message.unsubscribe_url and message.unsubscribe_url.startswith("https://"):
+            # RFC 8058 one-click: mail clients show an unsubscribe button and POST to the URL.
+            payload["headers"] = {
+                "List-Unsubscribe": f"<{message.unsubscribe_url}>",
+                "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+            }
         try:
             response = await self._client.post(
                 "/v3/smtp/email",
                 headers={"api-key": self._api_key, "accept": "application/json"},
-                json={
-                    "sender": {"name": self._sender_name, "email": self._sender_email},
-                    "to": [{"email": message.to_email, "name": message.to_name}],
-                    "subject": message.subject,
-                    "htmlContent": message.html,
-                    "textContent": message.text,
-                    "tags": ["paintacles"],
-                },
+                json=payload,
             )
         except httpx2.HTTPError as exc:
             raise NotifyError(f"brevo transport error: {exc}") from exc
         if response.status_code == 401:
-            raise NotifyError("brevo auth failed: invalid api key")
+            raise NotifyPermanentError("brevo auth failed: invalid api key")
         if response.status_code == 402:
-            raise NotifyError("brevo quota exhausted: not enough email credits")
+            raise NotifyPermanentError("brevo quota exhausted: not enough email credits")
+        if response.status_code == 403:
+            raise NotifyPermanentError("brevo refused the account: permission denied")
         if response.status_code == 429:
             raise NotifyError("brevo rate limited")
         if response.status_code >= 400:

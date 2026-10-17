@@ -36,6 +36,8 @@ from domains.customers.schemas import (
     CustomerUpdate,
     EmailChangeRequest,
     EmailedTokenRequest,
+    EmailPreferencesResponse,
+    EmailPreferencesUpdate,
     ForgotPasswordRequest,
     LoginRequest,
     OnboardingRequest,
@@ -351,6 +353,45 @@ async def update_preferences(
             status.HTTP_401_UNAUTHORIZED, "account_gone", "Account no longer exists"
         ) from None
     return await _profile(db, customer)
+
+
+@router.get("/me/email-preferences", response_model=EmailPreferencesResponse)
+@limit("default")
+async def get_email_preferences(
+    request: Request,
+    payload: TokenPayload = Depends(require_customer),
+    db: AsyncSession = Depends(get_db),
+) -> EmailPreferencesResponse:
+    """Which optional emails this account receives, and which are always sent."""
+    _ = request
+    try:
+        return EmailPreferencesResponse(
+            **await service.get_email_preferences(db, UUID(payload.sub))
+        )
+    except InvalidCredentialsError:
+        raise AppError(
+            status.HTTP_401_UNAUTHORIZED, "account_gone", "Account no longer exists"
+        ) from None
+
+
+@router.patch("/me/email-preferences", response_model=EmailPreferencesResponse)
+@limit("default")
+async def update_email_preferences(
+    request: Request,
+    body: EmailPreferencesUpdate,
+    payload: TokenPayload = Depends(require_customer),
+    db: AsyncSession = Depends(get_db),
+) -> EmailPreferencesResponse:
+    """Switch optional emails on or off. Order and account messages cannot be switched off."""
+    _ = request
+    try:
+        return EmailPreferencesResponse(
+            **await service.update_email_preferences(db, UUID(payload.sub), body)
+        )
+    except InvalidCredentialsError:
+        raise AppError(
+            status.HTTP_401_UNAUTHORIZED, "account_gone", "Account no longer exists"
+        ) from None
 
 
 def _locked(exc: AccountLockedError) -> AppError:

@@ -164,6 +164,23 @@ class PreferencesUpdate(BaseModel):
     _currency = field_validator("preferred_currency", mode="before")(_currency_or_reject)
 
 
+class EmailPreferencesUpdate(BaseModel):
+    """Which optional emails to receive. Only these can be switched: the money trail and the
+    account's security messages are always sent, so naming one here is rejected, not ignored."""
+
+    order_updates: bool | None = None
+    marketing: bool | None = None
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class EmailPreferencesResponse(BaseModel):
+    order_updates: bool
+    marketing: bool
+    # Categories that cannot be switched off (receipts and refunds; sign-in and password mail).
+    always_sent: list[str]
+
+
 class EmailChangeRequest(BaseModel):
     new_email: str = Field(..., min_length=3, max_length=320, pattern=EMAIL_PATTERN)
     password: str = Field(..., min_length=1, max_length=128)
