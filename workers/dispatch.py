@@ -230,3 +230,25 @@ async def enqueue_charge_returned(
         },
         dedupe_key=dedupe,
     )
+
+
+async def enqueue_account_email(
+    db: AsyncSession,
+    *,
+    kind: str,
+    dedupe: str,
+    to_email: str,
+    to_name: str,
+    **context: object,
+) -> None:
+    """Account emails (verify, reset, notices). `kind` is the template without its
+    `account_` prefix. The outbox row keeps the rendered message, so a link in it is live
+    until it expires: keep their lifetimes short."""
+    await _send(
+        db,
+        f"account:{dedupe}",
+        f"account_{kind}",
+        to_email,
+        to_name,
+        {"name": to_name, **context},
+    )

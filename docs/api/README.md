@@ -29,6 +29,14 @@ bounds the saved-rates fallback; `SHIPPING_QUOTE_TIMEOUT_SECONDS` (3) and
 The app calls `api.printify.com` at quote and checkout time. Run the crons in ops.md, and in
 serverless mode hit `/internal/tasks/pull` at least every minute.
 
+**Accounts.** `FRONTEND_BASE_URL` is where emailed links point (required, https, outside local and
+test; boot fails without it): the storefront must serve `/verify-email` and `/reset-password`, each reading
+a `token` query parameter. `CUSTOMER_ACCESS_MINUTES` (15), `REFRESH_TOKEN_DAYS` (30),
+`EMAIL_VERIFY_HOURS` (24) and `PASSWORD_RESET_MINUTES` (60) set the lifetimes.
+`REQUIRE_VERIFIED_EMAIL` (default true) makes checkout wait for a confirmed email. The emails go through
+the outbox like every other: they need the worker or `/internal/tasks/pull` running. A sent message
+keeps its link in the outbox payload until the link expires, so the lifetimes are kept short.
+
 **PII encryption.** `PII_ENCRYPTION_KEYS` is a comma-separated key ring of `id:base64-32-byte-key`
 entries. The first key encrypts, every key decrypts. Required outside local/test (boot fails
 without it). To rotate: prepend a new key, deploy, keep the old key until no row uses it, then remove
@@ -98,3 +106,8 @@ product image URL may use; with neither set every image URL is rejected.
 Multi-currency (USD, EUR, GBP, NGN), carts and price quote, onboarding with a required encrypted phone,
 country-validated addresses (`/meta`), Printify live shipping with fallback, a production hold with
 automatic refund on cancel, admin currency rates and customer lookup. See each domain's changelog.
+
+### 2026-10-17
+
+Account security: refresh tokens and logout, email confirmation with a welcome email, password
+reset. See customers.md (breaking: access tokens are short-lived, clients must refresh).

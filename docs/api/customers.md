@@ -1,20 +1,70 @@
 # Customers — `/api/v1/customers`
 
-Register/login are public behind the 10/min auth ceiling. Everything else
-needs a customer token; address reads are owner-scoped (cross-owner → 404).
+Register, login, refresh, email confirmation and password reset are public behind the 10/min
+auth ceiling. Everything else needs a customer token; address reads are owner-scoped
+(cross-owner → 404).
 
 | Method | Path | Auth | Body | Success | Errors |
 |---|---|---|---|---|---|
-| POST | `/register` | — (10/min) | `{email, password≥12, phone, first/last?, preferred_currency?}` | 201 `{customer, token}` (hash never serialized) | 409 `email_taken`, 422 |
-| POST | `/login` | — (10/min) | `{email, password}` | 200 `{customer, token}` | 401 `invalid_credentials` (email-blind) |
+| POST | `/register` | public (10/min) | `{email, password≥12, phone, first/last?, preferred_currency?}` | 201 `{customer, token, refresh_token, expires_in}`; sends the welcome email with the confirmation link | 409 `email_taken`, 422 |
+| POST | `/login` | public (10/min) | `{email, password}` | 200 `{customer, token, refresh_token, expires_in}` | 401 `invalid_credentials` (email-blind) |
+| POST | `/refresh` | public (10/min) | `{refresh_token}` | 200 `{token, refresh_token, expires_in}` (the old refresh token stops working) | 401 `invalid_refresh_token` |
+| POST | `/logout` | customer | none | 204. Ends this session | 401 |
+| POST | `/logout-all` | customer | none | 204. Ends every session of the account | 401 |
+| POST | `/verify-email` | public (10/min) | `{token}` | 204. Confirms the address; works without signing in | 400 `invalid_or_expired_token` |
+| POST | `/me/verify-email/resend` | customer | none | 204 (a quiet no-op when already confirmed) | 429 `resend_too_soon` (`meta.retry_after_seconds`) |
+| POST | `/password/forgot` | public (10/min) | `{email}` | 204 **always**, whether or not the address has an account | 422 |
+| POST | `/password/reset` | public (10/min) | `{token, new_password≥12}` | 204. Signs out every session | 400 `invalid_or_expired_token`, 422 |
 | GET | `/me` | customer | — | 200 profile (with `onboarding`) | 401 |
 | PATCH | `/me` | customer | names, `phone`, `email`, `preferred_currency` | 200 profile | 409 `email_taken`, 422 |
 | POST | `/me/onboarding` | customer | `{address}` | 200 profile. Saves the first (default) address; safe to repeat | 422 |
-| POST | `/me/password` | customer | `{current_password, new_password≥12}` | 204 | 401 `invalid_credentials` |
+| POST | `/me/password` | customer | `{current_password, new_password≥12}` | 204. Signs out every other device; this one stays signed in | 401 `invalid_credentials` |
 | POST | `/me/addresses` | customer | `AddressCreate` | 201 address | 422 |
 | GET | `/me/addresses?page=&page_size=` | customer | — | 200 paginated | — |
 | PATCH | `/me/addresses/{id}` | customer | `AddressUpdate` (`is_default` switches atomically) | 200 address | 404 `address_not_found`, 422 |
 | DELETE | `/me/addresses/{id}` | customer | — | 204 | 404 `address_not_found` |
+
+## Signing in: access and refresh tokens
+
+`token` is a short-lived access token (`expires_in` seconds, 15 minutes by default). Send it as
+`Authorization: Bearer <token>`. `refresh_token` lasts 30 days from its last use. What to do:
+
+1. Keep both. On any `401` with `error.code` `token_expired`, call `POST /customers/refresh` once with the
+   refresh token, **replace both stored tokens with the response** (every refresh returns a new refresh token,
+   and the old one stops working), then retry the request. Do the same proactively shortly before
+   `expires_in` runs out so a customer on the 3DS page never gets bounced.
+2. Serialize refreshes: if several requests hit `token_expired` together, send one refresh and let the
+   others wait for its result. Two refreshes with the same token at once make one of them fail with
+   `401 invalid_refresh_token`; if that happens just re-read the stored tokens and retry. A refresh
+   token used again **later** after it was replaced is treated as stolen and ends the session.
+3. `401 session_ended` means the session was ended (logout, password change or reset, a stolen token
+   detected). Do not refresh; send the customer to sign in.
+4. `401 invalid_refresh_token` means the same: sign in again.
+5. `POST /logout` ends the session at once (the access token stops working immediately, not
+   when it expires). Clear both tokens locally after calling it.
+
+## Email confirmation and the welcome email
+
+Registering sends **one** email that both welcomes the customer and carries the confirmation link
+(valid 24 hours). `GET /me` has `email_verified`, and `onboarding` has `{has_address, email_verified,
+complete}`. **Checkout answers `409 email_not_verified` until the address is confirmed**, so show a
+"confirm your email" banner with a resend button (`POST /me/verify-email/resend`, at most one a
+minute) when `email_verified` is false. Browsing, carts and quotes need no confirmation.
+
+The link points at your storefront: `{FRONTEND_BASE_URL}/verify-email?token=...`. Build that page: read
+`token` from the URL, call `POST /customers/verify-email`, then show success or "link expired,
+send a new one". The link is single-use, and stops working if the email address is changed or a new
+link is requested. Changing the email (`PATCH /me`) clears `email_verified`, sends a confirmation
+to the new address and a heads-up to the old one.
+
+## Forgotten password
+
+`POST /customers/password/forgot` with the email always answers `204` (so it cannot be used to find out
+who has an account). If the address has an account it gets a reset email, valid 60 minutes and
+single-use, linking to `{FRONTEND_BASE_URL}/reset-password?token=...`. That page calls
+`POST /customers/password/reset` with `{token, new_password}`. A successful reset signs out every device,
+confirms the email address, emails a "password changed" notice, and does **not** sign the customer
+in: send them to the login page. Asking again within a minute of the last request sends nothing.
 
 ## Email
 
@@ -60,6 +110,19 @@ Editing an address re-checks it as a whole: changing only the country can fail o
 code (`error.code` is then the type above and `error.field` the field to fix).
 
 ## Changelog
+
+### 2026-10-17 BREAKING
+
+- Sign-in responses add `refresh_token` and `expires_in`; the access token now lives 15 minutes
+  (was 60), so clients must refresh. Customer tokens are tied to a session: logout, a password
+  change and a password reset end it immediately (`401 session_ended`).
+- New: `POST /refresh`, `/logout`, `/logout-all`, `/verify-email`, `/me/verify-email/resend`,
+  `/password/forgot`, `/password/reset`.
+- Registration sends a welcome email with the confirmation link. `email_verified` on the profile and
+  in `onboarding`; `onboarding.complete` now also needs a confirmed email. Checkout needs a
+  confirmed email (`409 email_not_verified`).
+- Changing the password signs out the other devices and emails a notice. Changing the email clears
+  confirmation and emails both addresses.
 
 ### 2026-10-16 BREAKING
 

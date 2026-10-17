@@ -243,6 +243,44 @@ def order_hold_minutes() -> int:
     return _env_int("ORDER_HOLD_MINUTES", 60, 0, 1440)
 
 
+def customer_access_minutes() -> int:
+    """Lifetime of a customer access token; the refresh token renews it."""
+    return _env_int("CUSTOMER_ACCESS_MINUTES", 15, 1, 1440)
+
+
+def refresh_token_days() -> int:
+    """A refresh token (and its session) lapses after this many days without use."""
+    return _env_int("REFRESH_TOKEN_DAYS", 30, 1, 365)
+
+
+def email_verify_hours() -> int:
+    return _env_int("EMAIL_VERIFY_HOURS", 24, 1, 168)
+
+
+def password_reset_minutes() -> int:
+    return _env_int("PASSWORD_RESET_MINUTES", 60, 5, 1440)
+
+
+def require_verified_email() -> bool:
+    """Checkout needs a confirmed email address (default on)."""
+    return os.getenv("REQUIRE_VERIFIED_EMAIL", "true").strip().lower() not in ("0", "false", "no")
+
+
+def frontend_base_url(environ: Mapping[str, str] | None = None) -> str:
+    """Where the storefront lives: emailed links (verify email, reset password) point here.
+    Local and test default to localhost; anywhere else it must be set and use https."""
+    env_map = os.environ if environ is None else environ
+    raw = (env_map.get("FRONTEND_BASE_URL") or "").strip().rstrip("/")
+    app_env = (env_map.get("ENV") or "local").lower()
+    if not raw:
+        if app_env in ("local", "test"):
+            return "http://localhost:3000"
+        raise ConfigError("FRONTEND_BASE_URL is required when ENV is not local or test")
+    if app_env not in ("local", "test") and not raw.startswith("https://"):
+        raise ConfigError("FRONTEND_BASE_URL must use https outside local and test")
+    return raw
+
+
 def fx_max_age_hours() -> int:
     """A rate older than this makes its currency unavailable (never a stale price)."""
     return _env_int("FX_MAX_AGE_HOURS", 72, 1, 24 * 30)
@@ -303,6 +341,11 @@ def pii_encryption_keys(environ: Mapping[str, str] | None = None) -> tuple[tuple
             raise ConfigError("PII_ENCRYPTION_KEYS key ids must be unique")
         keys.append((key_id, key))
     return tuple(keys)
+
+
+def assert_frontend_url_safe(environ: Mapping[str, str] | None = None) -> None:
+    """Startup guard: emailed links must not point at nothing (or at plain http)."""
+    frontend_base_url(environ)
 
 
 def assert_pii_key_safe(environ: Mapping[str, str] | None = None) -> None:

@@ -1,11 +1,13 @@
 """Customer data access. ORM only; address reads always carry the owner."""
 
+from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import func, select, update
+from sqlalchemy import delete as sql_delete
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domains.customers.models import Address, Customer
+from domains.customers.models import Address, AuthSession, AuthToken, Customer
 
 
 async def get_customer(db: AsyncSession, customer_id: UUID) -> Customer | None:
@@ -109,3 +111,167 @@ async def log_access(db: AsyncSession, customer_id: UUID, admin_actor: str, fiel
 
     db.add(CustomerAccessLog(customer_id=customer_id, admin_actor=admin_actor, field=field))
     await db.flush()
+
+
+# -- sessions ------------------------------------------------------------------------------
+
+
+async def create_session(
+    db: AsyncSession, customer_id: UUID, refresh_hash: str, now: datetime, expires_at: datetime
+) -> AuthSession:
+    row = AuthSession(
+        customer_id=customer_id,
+        refresh_hash=refresh_hash,
+        expires_at=expires_at,
+        created_at=now,
+        updated_at=now,
+    )
+    db.add(row)
+    await db.flush()
+    return row
+
+
+async def purge_dead_sessions(db: AsyncSession, customer_id: UUID, now: datetime) -> None:
+    """Expired or revoked sessions of this customer are of no further use."""
+    await db.execute(
+        sql_delete(AuthSession).where(
+            AuthSession.customer_id == customer_id,
+            or_(AuthSession.expires_at <= now, AuthSession.revoked_at.is_not(None)),
+        )
+    )
+
+
+async def session_is_live(
+    db: AsyncSession, session_id: UUID, customer_id: UUID, now: datetime
+) -> bool:
+    found = await db.scalar(
+        select(AuthSession.id).where(
+            AuthSession.id == session_id,
+            AuthSession.customer_id == customer_id,
+            AuthSession.revoked_at.is_(None),
+            AuthSession.expires_at > now,
+        )
+    )
+    return found is not None
+
+
+async def rotate_refresh(
+    db: AsyncSession, old_hash: str, new_hash: str, now: datetime, expires_at: datetime
+) -> tuple[UUID, UUID] | None:
+    """Swap the refresh hash atomically; only one of two concurrent callers wins. Returns
+    (session_id, customer_id) for the winner, None when the token is unknown, spent, revoked
+    or expired."""
+    result = await db.execute(
+        update(AuthSession)
+        .where(
+            AuthSession.refresh_hash == old_hash,
+            AuthSession.revoked_at.is_(None),
+            AuthSession.expires_at > now,
+        )
+        .values(
+            refresh_hash=new_hash,
+            prev_refresh_hash=old_hash,
+            rotated_at=now,
+            expires_at=expires_at,
+            updated_at=now,
+        )
+        .returning(AuthSession.id, AuthSession.customer_id)
+    )
+    row = result.first()
+    return (row.id, row.customer_id) if row else None
+
+
+async def get_session_by_prev_hash(db: AsyncSession, prev_hash: str) -> AuthSession | None:
+    result = await db.execute(select(AuthSession).where(AuthSession.prev_refresh_hash == prev_hash))
+    return result.scalar_one_or_none()
+
+
+async def revoke_sessions(
+    db: AsyncSession,
+    customer_id: UUID,
+    now: datetime,
+    reason: str,
+    *,
+    only: UUID | None = None,
+    keep: UUID | None = None,
+) -> None:
+    query = update(AuthSession).where(
+        AuthSession.customer_id == customer_id, AuthSession.revoked_at.is_(None)
+    )
+    if only is not None:
+        query = query.where(AuthSession.id == only)
+    if keep is not None:
+        query = query.where(AuthSession.id != keep)
+    await db.execute(query.values(revoked_at=now, revoked_reason=reason))
+
+
+# -- emailed tokens ------------------------------------------------------------------------
+
+
+async def create_token(
+    db: AsyncSession,
+    customer_id: UUID,
+    purpose: str,
+    token_hash: str,
+    email: str,
+    now: datetime,
+    expires_at: datetime,
+) -> AuthToken:
+    row = AuthToken(
+        customer_id=customer_id,
+        purpose=purpose,
+        token_hash=token_hash,
+        email=email,
+        expires_at=expires_at,
+        created_at=now,
+        updated_at=now,
+    )
+    db.add(row)
+    await db.flush()
+    return row
+
+
+async def void_tokens(db: AsyncSession, customer_id: UUID, purpose: str, now: datetime) -> None:
+    await db.execute(
+        update(AuthToken)
+        .where(
+            AuthToken.customer_id == customer_id,
+            AuthToken.purpose == purpose,
+            AuthToken.used_at.is_(None),
+        )
+        .values(used_at=now)
+    )
+
+
+async def token_issued_since(
+    db: AsyncSession, customer_id: UUID, purpose: str, since: datetime
+) -> bool:
+    found = await db.scalar(
+        select(AuthToken.id)
+        .where(
+            AuthToken.customer_id == customer_id,
+            AuthToken.purpose == purpose,
+            AuthToken.created_at > since,
+        )
+        .limit(1)
+    )
+    return found is not None
+
+
+async def consume_token(
+    db: AsyncSession, token_hash: str, purpose: str, now: datetime
+) -> AuthToken | None:
+    """Spend a token exactly once: the UPDATE only matches an unused, unexpired row."""
+    result = await db.execute(
+        update(AuthToken)
+        .where(
+            AuthToken.token_hash == token_hash,
+            AuthToken.purpose == purpose,
+            AuthToken.used_at.is_(None),
+            AuthToken.expires_at > now,
+        )
+        .values(used_at=now)
+        .returning(AuthToken.id)
+    )
+    token_id = result.scalar_one_or_none()
+    return await db.get(AuthToken, token_id) if token_id else None

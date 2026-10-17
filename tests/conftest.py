@@ -173,6 +173,8 @@ async def _fulfillment_adapters(monkeypatch):
     # No production hold by default, so tests that route an order can do so at once; the
     # hold's own tests set ORDER_HOLD_MINUTES themselves.
     monkeypatch.setenv("ORDER_HOLD_MINUTES", "0")
+    # Checkout does not ask for a confirmed email unless a test says so (test_account_security).
+    monkeypatch.setenv("REQUIRE_VERIFIED_EMAIL", "false")
     shipping.clear_cache()
     TestAdapter.reset_shipping()
     yield

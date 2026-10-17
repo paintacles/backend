@@ -10,8 +10,8 @@ from uuid import UUID
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from core.security import Role, ahash_password, averify_password, issue_token
-from domains.customers import repository
+from core.security import ahash_password, averify_password
+from domains.customers import account_service, repository
 from domains.customers.errors import (
     AddressInvalidError,
     AddressNotFoundError,
@@ -31,7 +31,9 @@ from domains.customers.schemas import (
 from shared import geo
 
 
-async def register(db: AsyncSession, data: RegisterRequest) -> tuple[Customer, str]:
+async def register(
+    db: AsyncSession, data: RegisterRequest
+) -> tuple[Customer, account_service.Tokens]:
     if await repository.email_taken(db, data.email):
         raise EmailTakenError(data.email)
     customer = Customer(
@@ -47,14 +49,18 @@ async def register(db: AsyncSession, data: RegisterRequest) -> tuple[Customer, s
     except IntegrityError as exc:
         await db.rollback()
         raise EmailTakenError(data.email) from exc
-    return customer, issue_token(customer.id, Role.CUSTOMER)
+    # One email does both jobs: it welcomes the customer and carries the confirmation link.
+    await account_service.send_email_verification(db, customer, welcome=True)
+    return customer, await account_service.start_session(db, customer.id)
 
 
-async def login(db: AsyncSession, email: str, password: str) -> tuple[Customer, str]:
+async def login(
+    db: AsyncSession, email: str, password: str
+) -> tuple[Customer, account_service.Tokens]:
     customer = await repository.get_by_email(db, email)
     if customer is None or not await averify_password(customer.password_hash, password):
         raise InvalidCredentialsError()
-    return customer, issue_token(customer.id, Role.CUSTOMER)
+    return customer, await account_service.start_session(db, customer.id)
 
 
 async def get_profile(db: AsyncSession, customer_id: UUID) -> Customer:
@@ -66,7 +72,10 @@ async def get_profile(db: AsyncSession, customer_id: UUID) -> Customer:
 
 async def onboarding_status(db: AsyncSession, customer: Customer) -> OnboardingStatus:
     has_address = await repository.count_addresses(db, customer.id) > 0
-    return OnboardingStatus(has_address=has_address, complete=has_address)
+    verified = customer.email_verified_at is not None
+    return OnboardingStatus(
+        has_address=has_address, email_verified=verified, complete=has_address and verified
+    )
 
 
 async def complete_onboarding(
@@ -95,7 +104,12 @@ async def update_profile(db: AsyncSession, customer_id: UUID, data: CustomerUpda
     if data.email is not None and data.email != customer.email:
         if await repository.email_taken(db, data.email, except_id=customer.id):
             raise EmailTakenError(data.email)
+        old_email = customer.email
         customer.email = data.email
+        customer.email_verified_at = None  # the new address has to be proven
+        await repository.save(db, customer)
+        await account_service.send_email_verification(db, customer)
+        await account_service.send_email_changed_notice(db, customer, old_email)
     if data.first_name is not None:
         customer.first_name = data.first_name
     if data.last_name is not None:
@@ -108,7 +122,10 @@ async def update_profile(db: AsyncSession, customer_id: UUID, data: CustomerUpda
     return customer
 
 
-async def change_password(db: AsyncSession, customer_id: UUID, data: PasswordChange) -> None:
+async def change_password(
+    db: AsyncSession, customer_id: UUID, data: PasswordChange, keep_session: UUID | None
+) -> None:
+    """Every other session ends; the one that made the change stays signed in."""
     customer = await repository.get_customer(db, customer_id)
     if customer is None or not await averify_password(
         customer.password_hash, data.current_password
@@ -116,6 +133,8 @@ async def change_password(db: AsyncSession, customer_id: UUID, data: PasswordCha
         raise InvalidCredentialsError()
     customer.password_hash = await ahash_password(data.new_password)
     await repository.save(db, customer)
+    await account_service.end_other_sessions(db, customer.id, keep_session, "password_change")
+    await account_service.send_password_changed_notice(db, customer)
 
 
 async def create_address(db: AsyncSession, customer_id: UUID, data: AddressCreate) -> Address:

@@ -26,10 +26,19 @@ class Customer(IdMixin, TimestampMixin, Base):
     preferred_currency: Mapped[str] = mapped_column(
         String(3), nullable=False, default="USD", server_default="USD"
     )
+    # Set when the customer proves they own the address (verification link or password reset
+    # link); cleared whenever the email changes. Checkout requires it.
+    email_verified_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
     addresses: Mapped[list[Address]] = relationship(
         back_populates="customer", cascade="all, delete-orphan", order_by="Address.created_at"
     )
+
+    @property
+    def email_verified(self) -> bool:
+        return self.email_verified_at is not None
 
 
 class Address(IdMixin, TimestampMixin, Base):
@@ -73,3 +82,37 @@ class CustomerAccessLog(IdMixin, Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+
+
+class AuthSession(IdMixin, TimestampMixin, Base):
+    """One sign-in. The refresh token is stored only as a hash and rotates on every use; the
+    previous hash is kept so a replayed (stolen) token is recognised and kills the session.
+    Access tokens carry the session id, so revoking the row ends them at once."""
+
+    __tablename__ = "auth_sessions"
+
+    customer_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("customers.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    refresh_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    prev_refresh_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    rotated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_reason: Mapped[str | None] = mapped_column(String(40), nullable=True)
+
+
+class AuthToken(IdMixin, TimestampMixin, Base):
+    """A single-use emailed token (verify_email, reset_password), stored as a hash. It is bound
+    to the address it was sent to, so a link for an old address stops working after a change."""
+
+    __tablename__ = "auth_tokens"
+
+    customer_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("customers.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    purpose: Mapped[str] = mapped_column(String(20), nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    email: Mapped[str] = mapped_column(String(320), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

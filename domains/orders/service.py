@@ -18,13 +18,18 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from core.config import SUPPORTED_CURRENCIES, order_hold_minutes, shipping_markup_percent
+from core.config import (
+    SUPPORTED_CURRENCIES,
+    order_hold_minutes,
+    require_verified_email,
+    shipping_markup_percent,
+)
 from core.crypto import encrypt_field
 from domains.catalog import repository as catalog_repo
 from domains.catalog import rules
 from domains.customers import repository as customers_repo
 from domains.customers import service as customers_service
-from domains.customers.errors import AddressNotFoundError
+from domains.customers.errors import AddressNotFoundError, EmailNotVerifiedError
 from domains.customers.models import Customer
 from domains.fulfillment import repository as fulfillment_repo
 from domains.fulfillment import shipping as shipping_service
@@ -507,6 +512,8 @@ async def checkout(
     existing = await repository.get_order_by_key(db, customer_id, idempotency_key)
     if existing is not None:
         return existing, False
+    if require_verified_email() and customer.email_verified_at is None:
+        raise EmailNotVerifiedError()
 
     cart = await repository.get_cart(db, customer_id, data.cart_id)
     if cart is None:
