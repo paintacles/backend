@@ -9,6 +9,8 @@ crons 1:1 — same run functions, inline execution.
 | `sync.reconcile_fulfillments` hourly | `POST /internal/tasks/pull` (queued rows) + `POST /internal/sync/reconcile-fulfillments` | hourly |
 | `sync.printify_availability` every 15 min | `POST /internal/sync/printify-availability` | `*/15 * * * *` |
 | `sync.reconcile_payments` every 10 min | `POST /internal/sync/reconcile-payments` | `*/10 * * * *` |
+| `sync.release_held_orders` every 15 min (backstop) | `POST /internal/sync/release-held-orders` | `*/15 * * * *` |
+| `sync.printify_shipping` daily | `POST /internal/sync/printify-shipping` | `0 3 * * *` |
 
 Example (cron-job.org / GitHub Actions / systemd — any external cron):
 
@@ -55,3 +57,31 @@ externally. A refund the provider fails raises `refund_failed` and reopens the r
 
 Dead letters are upserted by (task, key) and safe under concurrent sweeps: an overlapping sweep
 updates the row (attempts + 1) instead of failing.
+
+## Production hold: how paid orders reach print
+
+When payment is confirmed the order gets a `fulfillment_release_at` and a `fulfillment.release_order`
+outbox row scheduled for that time (written in the payment's transaction, so a rolled-back payment
+schedules nothing). The release itself:
+
+- **Primary path:** the outbox row. In worker mode the relay (every minute) pumps due rows to
+  taskiq; in serverless mode `POST /internal/tasks/pull` runs them. **Hit `/internal/tasks/pull`
+  at least once a minute** or holds will end late.
+- **Backstop:** `POST /internal/sync/release-held-orders` (or the taskiq cron) releases any order
+  whose time has passed, in case a task was lost. Both call the same locked per-order function,
+  so a second run on an already released or cancelled order does nothing.
+- **What it will not do automatically:** an order with an open refund request or payment review, or
+  whose routing rationale says no provider holds stock, is left for an admin (review queue).
+  A failure where nothing was sent (missing provider ids, rate limited) retries with backoff
+  (10 min, 20 min, ... capped at 6 h; dead letter `fulfillment.auto_release`). A failure whose
+  outcome is unknown (a timeout after the request left) is **never** retried automatically,
+  because a retry could create a second Printify order: the order is left for an admin
+  (dead letter `fulfillment.auto_release_ambiguous`, review-queue item).
+
+## Printify shipping rates
+
+`sync.printify_shipping` refreshes Printify's published shipping rates for the products we sell,
+a few `(blueprint, print provider)` pairs per run, least recently synced first (catalog calls are
+limited to 60 a minute). These rates are the **fallback** when Printify cannot be asked for a live
+quote, and are only used while younger than `SHIPPING_MAX_AGE_HOURS`. Importing a new product queues
+one sync for it. Failures dead-letter as `shipping.sync` and rate limiting ends the batch quietly.

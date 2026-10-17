@@ -6,7 +6,7 @@ event. There is no quiet admin path.
 
 | Method | Path | Body | Success | Errors |
 |---|---|---|---|---|
-| GET | `/review-queue` | none | 200 `{items: [{kind, order_id?, product_id?, detail}]}` kinds: `stale_unpaid`, `paid_unrouted`, `refund_requested`, `payment_under_review`, `duplicate_charge`, `open_claim`, `fulfillment_created`, `price_drift`, `below_cost`, `queue_truncated` (the payment kinds are decided in `docs/api/payments.md`) | 403 |
+| GET | `/review-queue` | none | 200 `{items: [{kind, order_id?, product_id?, detail}]}` kinds: `stale_unpaid`, `paid_unrouted`, `refund_requested`, `payment_under_review`, `duplicate_charge`, `open_claim`, `fulfillment_created`, `price_drift`, `below_cost`, `held`, `auto_release`, `auto_release_ambiguous`, `shipping_underquoted`, `queue_truncated` (the payment kinds are decided in `docs/api/payments.md`) | 403 |
 | POST | `/orders/{id}/override-total` | `{new_total_minor, reason, confirmed}` (pending-payment orders only) | 200 repriced order + adjustment event | 404, 409 `override_not_allowed`, 422 `unconfirmed`/short reason |
 | POST | `/orders/{id}/force-fulfilled` | `{reason, confirmed}` (routed/shipped only) | 200 fulfilled + events | 404, 409 `illegal_transition`, 422 `unconfirmed` |
 | POST | `/orders/{id}/cancel-after-route` | `{reason, confirmed}` | 200 cancelled fulfillment + event | 404, 409 `cancel_not_allowed`/`provider_cancel_failed`, 422 `unconfirmed` |
@@ -48,3 +48,29 @@ goes dark immediately reads as zero stock.
 
 `mirror_images: true` copies new mockups to R2 (slow); default keeps the
 Printify source URL with `images_meta` tracking what came from where.
+
+## Currency rates
+
+Non-USD prices are the USD price times a rate an admin sets. A currency with no rate, or one older
+than `FX_MAX_AGE_HOURS` (72), is unavailable: its products read `currency_unavailable` and checkout
+refuses it. Every change is audited with its reason.
+
+| Method | Path | Body | Success | Errors |
+|---|---|---|---|---|
+| PUT | `/currency-rates/{currency}` | `{per_usd, round_step_minor?, reason, confirmed, allow_large_change?}` (`EUR`, `GBP`, `NGN`; `per_usd` is units of that currency per 1 USD, as a decimal string; `round_step_minor` is the smallest price step prices round up to, e.g. 50 for 0.50 EUR) | 200 rate | 409 `rate_change_too_large` (more than 25% from the previous rate unless `allow_large_change`), 422 `unsupported_currency`/`unconfirmed`/short reason |
+| GET | `/currency-rates` | none | 200 rates with age and recent changes | 403 |
+
+## Customers (support)
+
+| Method | Path | Success | Errors |
+|---|---|---|---|
+| GET | `/customers?email=&page=&page_size=` | 200 paginated, email prefix search, phone masked (`+234••••5678`) | 403 |
+| GET | `/customers/{id}` | 200 profile with the **full decrypted phone**. Each read is written to the customer access log (admin, time, field) | 404 `customer_not_found`, 403 |
+
+## Held and failed releases
+
+`held` review items are paid orders waiting out their production hold (informational: they release
+on their own). `auto_release` is an order whose automatic release was skipped or failed and needs a
+person; `auto_release_ambiguous` is one whose provider outcome is unknown (never retried
+automatically, check the provider before routing by hand); `shipping_underquoted` is an order where
+Printify charged more shipping than we quoted. See ops.md.

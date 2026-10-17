@@ -390,7 +390,7 @@ async def test_line_without_artwork_prints_the_mapping_as_it_was_at_checkout(
 
 
 async def test_every_new_order_line_gets_a_frozen_mapping_row(client, admin_headers, db, storage):
-    order, _, _ = await _paid_order(
+    _order, _, _ = await _paid_order(
         client, admin_headers, db, artwork=None, map_urls=["https://files.example/a.png"]
     )
     rows = (await db.execute(select(OrderPrintFile))).scalars().all()
@@ -453,7 +453,7 @@ async def test_order_placed_before_snapshots_existed_routes_from_the_live_mappin
     monkeypatch.setattr(registry, "get", lambda name: _Capture())
     fulfillment = await fulfillment_service.route(db, UUID(order["id"]), "admin:pytest")
     assert _Capture.orders[0].lines[0].files == ["https://files.example/a.png"]
-    assert fulfillment.raw["files_source"] == {f"S-{slug}": "map_legacy"}
+    assert fulfillment.raw["files_source"] == {f"S-{slug}": "map_live"}
 
 
 async def test_mapping_missing_at_purchase_can_be_supplied_afterwards(

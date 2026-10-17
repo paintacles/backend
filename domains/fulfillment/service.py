@@ -1,7 +1,9 @@
 """Fulfillment logic: paid-gated routing, guarded provider updates.
 
 Money gate: route() calls payments.assert_paid first — no confirmed
-payment, no provider call, no partial rows. Routing is idempotent per
+payment, no provider call, no partial rows. Hold gate: a paid order is not
+routed before fulfillment_release_at (release_order does it on schedule; an
+admin needs an explicit early-release confirmation). Routing is idempotent per
 order (existing fulfillment returns as-is). Provider updates only move
 along the allow-list; anything else is recorded, never applied.
 """
@@ -103,7 +105,12 @@ def _aware(moment: datetime) -> datetime:
 
 
 async def route(
-    db: AsyncSession, order_id: UUID, actor: str, *, early_release: bool = False
+    db: AsyncSession,
+    order_id: UUID,
+    actor: str,
+    *,
+    early_release: bool = False,
+    now: datetime | None = None,
 ) -> Fulfillment:
     """Send a paid order to its provider, once it has waited out the production hold.
 
@@ -119,7 +126,7 @@ async def route(
         raise IllegalFulfillmentTransitionError(order.status.value, "routed")
     bypassed = False
     release_at = order.fulfillment_release_at
-    if release_at is not None and _aware(release_at) > datetime.now(UTC):
+    if release_at is not None and _aware(release_at) > (now or datetime.now(UTC)):
         if not actor.startswith("admin:"):
             raise HoldNotElapsedError(release_at)
         if not early_release:
@@ -132,7 +139,7 @@ async def route(
     files_source: dict[str, str] = {}
     for item in order.items:
         if item.variant_id is None:
-            # Legacy line whose variant was deleted: unroutable, loudly.
+            # The variant was deleted after the sale: unroutable, loudly.
             raise MissingVariantMapError(item.sku, order.provider)
         # What existed at checkout is frozen: the mapping is editable, and an order
         # already sold must not print differently because someone changed it later.
@@ -140,10 +147,9 @@ async def route(
         provider_variant_id = frozen.provider_variant_id if frozen else None
         mapped_files = [str(u) for u in frozen.urls] if frozen else []
         refs = dict(frozen.provider_refs or {}) if frozen else {}
-        mapped_source = "map_snapshot" if frozen else "map_legacy"
+        mapped_source = "map_snapshot" if frozen else "map_live"
         if not provider_variant_id or not mapped_files or not refs:
-            # Something was missing when the order was placed (or the order predates
-            # snapshots). An operator mapping it afterwards is the repair for a paid
+            # Something was missing when the order was placed. An operator mapping it afterwards is the repair for a paid
             # order that cannot otherwise be fulfilled, so the live mapping may supply
             # ONLY what is missing, and the record says so.
             live = await repository.get_map(db, item.variant_id, order.provider)
@@ -292,7 +298,7 @@ async def release_order(db: AsyncSession, order_id: UUID, now: datetime | None =
         return "noop"
     release_at = order.fulfillment_release_at
     if release_at is None:
-        return "manual"  # paid before holds existed, or handed to a person
+        return "manual"  # handed to a person (ambiguous release, or cleared by an admin)
     if _aware(release_at) > now:
         return "not_due"
     if await repository.get_for_order(db, order_id) is not None:
@@ -306,7 +312,7 @@ async def release_order(db: AsyncSession, order_id: UUID, now: datetime | None =
         return "review"
     try:
         async with db.begin_nested():
-            await route(db, order_id, "system:auto-release")
+            await route(db, order_id, "system:auto-release", now=now)
     except (
         MissingProviderRefsError,
         MissingVariantMapError,

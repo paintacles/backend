@@ -1,4 +1,7 @@
-"""Order logic: carts, deterministic checkout, explicit status machine.
+"""Order logic: carts, quote, deterministic checkout, explicit status machine.
+
+A paid order carries a production hold (`fulfillment_release_at`); cancelling inside it
+refunds automatically (payments.auto_refund_for_cancellation).
 
 Cross-domain reads flow one way (orders → catalog/customers/inventory),
 never the reverse. Checkout reprices from the catalog snapshot — client
@@ -21,7 +24,7 @@ from domains.catalog import repository as catalog_repo
 from domains.catalog import rules
 from domains.customers import repository as customers_repo
 from domains.customers import service as customers_service
-from domains.customers.errors import AddressNotFoundError, PhoneRequiredError
+from domains.customers.errors import AddressNotFoundError
 from domains.customers.models import Customer
 from domains.fulfillment import repository as fulfillment_repo
 from domains.fulfillment import shipping as shipping_service
@@ -447,7 +450,7 @@ async def _shipping_for(
 
 async def _destination(db: AsyncSession, customer: Customer, data: CheckoutRequest) -> Destination:
     """The saved address, or the inline one (saved too when asked). The phone is the
-    address's own, else the account's; checkout refuses without either."""
+    address's own, else the account's."""
     if data.address_id is not None:
         address = await customers_repo.get_address(db, customer.id, data.address_id)
         if address is None:
@@ -482,10 +485,8 @@ async def _destination(db: AsyncSession, customer: Customer, data: CheckoutReque
                 "country",
             }
         )
-        if data.save_address and phone:
+        if data.save_address:
             await customers_service.create_address(db, customer.id, inline)
-    if not phone:
-        raise PhoneRequiredError()
     return Destination(phone=phone, **values)
 
 

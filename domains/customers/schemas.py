@@ -83,7 +83,6 @@ class CustomerResponse(BaseModel):
 
 
 class OnboardingStatus(BaseModel):
-    has_phone: bool
     has_address: bool
     complete: bool
 
@@ -223,9 +222,7 @@ class AddressResponse(BaseModel):
 
 
 class OnboardingRequest(BaseModel):
-    """Phone and first address in one call: the account is not set up until both exist."""
+    """The first address: the account is set up once it has one (the phone comes with
+    registration)."""
 
-    phone: str = Field(..., max_length=40)
     address: AddressCreate
-
-    _phone = field_validator("phone", mode="before")(_phone)

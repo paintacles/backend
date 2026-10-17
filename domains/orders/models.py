@@ -113,7 +113,7 @@ class Order(IdMixin, TimestampMixin, Base):
     shipping_address: Mapped[dict] = mapped_column(JSONB, nullable=False)
     price_breakdown: Mapped[dict] = mapped_column(JSONB, nullable=False)
     # Set once when payment is confirmed. The order may go to print at this time and not
-    # before; NULL means no automatic hold applies (orders paid before holds existed).
+    # before; NULL until paid, and again when an admin must release it by hand.
     fulfillment_release_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True, index=True
     )

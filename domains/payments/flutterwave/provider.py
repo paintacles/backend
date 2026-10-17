@@ -1,4 +1,4 @@
-"""Flutterwave v4 implementation of the PaymentProvider port (card only, USD).
+"""Flutterwave v4 implementation of the PaymentProvider port (card only; USD, EUR, GBP, NGN).
 
 Flow per charge: ensure provider customer -> create payment method (new card:
 AES-encrypted fields; saved card: reuse the token) -> create charge. The

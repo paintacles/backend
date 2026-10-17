@@ -15,9 +15,24 @@ Mutating checkout/payment routes require `Idempotency-Key` semantics (see orders
 | fulfillment | [fulfillment.md](fulfillment.md) — routing, variant maps, cancel |
 | webhooks | [webhooks.md](webhooks.md) — provider ingestion, claims, events |
 | admin | [admin.md](admin.md) — review queue, overrides, force actions, Printify sync |
+| meta | [meta.md](meta.md) — countries (with address rules) and currencies for forms |
 | ops | [ops.md](ops.md) — serverless cron surface (task pull + sweeps) |
 
 ## Deployment notes
+
+**Orders, holds, money.** `ORDER_HOLD_MINUTES` (default 60, 0 to 1440) is how long a paid order
+waits before it goes to print; customers can cancel for an automatic full refund meanwhile.
+`FX_MAX_AGE_HOURS` (72) is how old an admin-set rate may be before its currency is unavailable.
+`SHIPPING_MARKUP_PERCENT` (20) is added to Printify's shipping price; `SHIPPING_MAX_AGE_HOURS` (72)
+bounds the saved-rates fallback; `SHIPPING_QUOTE_TIMEOUT_SECONDS` (3) and
+`SHIPPING_QUOTE_CACHE_SECONDS` (300) govern the live lookup; `FREE_SHIPPING_AT_USD_MINOR` (0 = off).
+The app calls `api.printify.com` at quote and checkout time. Run the crons in ops.md, and in
+serverless mode hit `/internal/tasks/pull` at least every minute.
+
+**PII encryption.** `PII_ENCRYPTION_KEYS` is a comma-separated key ring of `id:base64-32-byte-key`
+entries. The first key encrypts, every key decrypts. Required outside local/test (boot fails
+without it). To rotate: prepend a new key, deploy, keep the old key until no row uses it, then remove
+it. Losing every key makes stored phones unrecoverable.
 
 **Client IP and rate limits.** Limits are keyed by caller address (per customer
 on card routes). Behind a proxy, CDN or serverless gateway the socket address is
@@ -75,3 +90,11 @@ relies on it to refuse a file swapped after it was checked.
 `ARTWORK_MAX_PIXELS` (default 30000) bound artwork size. `IMAGE_HOST_ALLOWLIST`
 (comma-separated hosts) plus the host of `R2_PUBLIC_BASE` are the only hosts a
 product image URL may use; with neither set every image URL is rejected.
+
+## Changelog
+
+### 2026-10-16
+
+Multi-currency (USD, EUR, GBP, NGN), carts and price quote, onboarding with a required encrypted phone,
+country-validated addresses (`/meta`), Printify live shipping with fallback, a production hold with
+automatic refund on cancel, admin currency rates and customer lookup. See each domain's changelog.

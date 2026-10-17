@@ -1,24 +1,13 @@
 """Money helpers. Amounts are integers in minor units, computed server-side.
 
-`to_major`/`to_minor` are the legacy float helpers. Anything that crosses a
-provider boundary (decimal major units on the wire) must use the Decimal
-helpers below: floats can emit values like 19.989999.
+Anything that crosses a provider boundary (decimal major units on the wire) uses
+these Decimal helpers: floats can emit values like 19.989999.
 """
 
 from decimal import ROUND_HALF_EVEN, Decimal
 
-CURRENCY_SCALE = 100
-
 # Minor-unit exponent per supported currency (USD: 100 cents per dollar).
 CURRENCY_EXPONENT: dict[str, int] = {"USD": 2, "EUR": 2, "GBP": 2, "NGN": 2}
-
-
-def to_minor(amount: float, scale: int = CURRENCY_SCALE) -> int:
-    return round(amount * scale)
-
-
-def to_major(minor: int, scale: int = CURRENCY_SCALE) -> float:
-    return minor / scale
 
 
 def _exponent(currency: str) -> int:

@@ -16,7 +16,7 @@ from sqlalchemy.dialects import postgresql
 
 
 revision: str = 'e7b5a4c63f8b'
-down_revision: str | Sequence[str] | None = 'd6a4f3b52e7a'
+down_revision: str | Sequence[str] | None = 'c5f3e2a41d69'
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

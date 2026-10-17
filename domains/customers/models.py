@@ -21,9 +21,8 @@ class Customer(IdMixin, TimestampMixin, Base):
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     first_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
     last_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
-    # E.164, encrypted at rest. Nullable only because accounts created before the field was
-    # mandatory have none: new accounts must supply it and checkout refuses without it.
-    phone: Mapped[str | None] = mapped_column(EncryptedText("customer.phone"), nullable=True)
+    # E.164, encrypted at rest. Required at registration.
+    phone: Mapped[str] = mapped_column(EncryptedText("customer.phone"), nullable=False)
     preferred_currency: Mapped[str] = mapped_column(
         String(3), nullable=False, default="USD", server_default="USD"
     )

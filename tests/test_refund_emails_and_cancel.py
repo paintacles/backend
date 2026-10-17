@@ -7,7 +7,7 @@ from sqlalchemy import func, select
 
 from domains.ops.models import DeadLetter, TaskOutbox
 from domains.payments import service as payments_service
-from domains.payments.models import PaymentTransaction, RefundRequest
+from domains.payments.models import RefundRequest
 from domains.payments.providers import ChargeResult
 from shared.notify_templates import render
 from tests.support import make_order, register
