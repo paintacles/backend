@@ -134,10 +134,12 @@ def advisories(env: Mapping[str, str]) -> list[str]:
         out.append("CORS_ORIGINS is empty: no browser origin may call the API")
     if not _get(env, "IMAGE_HOST_ALLOWLIST"):
         out.append("IMAGE_HOST_ALLOWLIST is empty: product images cannot be added or resized")
+    if env.get("ARTWORK_HOST_ALLOWLIST") is not None and not _get(env, "ARTWORK_HOST_ALLOWLIST"):
+        out.append("ARTWORK_HOST_ALLOWLIST is empty: Printify design files cannot be fetched")
     if not _get(env, "TRUSTED_PROXY_HEADER"):
         out.append(
             "TRUSTED_PROXY_HEADER is not set: rate limits key on the socket address, which "
-            "behind a proxy is the proxy itself"
+            "behind a proxy is the proxy itself, and the per-address card limit is switched off"
         )
     if is_production(env) and not _get(env, "ADMIN_ALLOWED_IPS"):
         out.append("ADMIN_ALLOWED_IPS is not set: the admin API accepts any network")

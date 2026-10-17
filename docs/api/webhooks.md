@@ -19,6 +19,9 @@ with `{applied, note}` — providers retry webhooks, so nothing 500-loops.
 | POST | `/claims/{id}/status` | admin | `{status: approved\|denied}` (once) | 200 claim / 404 / 409 |
 | GET | `/events?page=&page_size=` | admin | — | 200 paginated ingest ledger |
 
+Each event is stored with its body up to 16 KiB; a larger body is kept as `{truncated, bytes, sha256}` (dedupe and processing
+use the parsed event, not the stored copy). A request body over 256 KiB is refused with `413 payload_too_large`.
+
 Claims (`defect`/`lost`) open automatically on matching refunds and carry
 evidence refs for the provider ticket.
 

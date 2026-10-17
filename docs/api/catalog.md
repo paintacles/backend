@@ -30,9 +30,16 @@ token, 403 for non-admins).
 
 ### Create and edit rules
 
+Every write on this page by an admin (products, variants, images, collections, artwork, upload grants) is
+recorded in the admin audit log (`GET /admin/team/audit-log`, owners) with the admin, the target and what
+changed (field names, never values; a price change also carries its `reason`). A request that fails, or
+an edit that changes nothing, leaves no row.
+
 - Variant positions are unique per product and SKUs are globally unique, both
   409 `variant_conflict` (including two variants with the same SKU in one
   request, and a lost race on either key).
+- `description` is at most 20,000 characters (create and edit; Printify sync stores its own cleaned text).
+- An image's `position` is `0 .. 2147483647`.
 - `price_minor` is an integer in minor units, `1 .. 2147483647`.
   `compare_at_minor` is optional and must be `>= price_minor`. `position` is
   `0 .. 10000`.
@@ -159,7 +166,11 @@ Checkout still freezes **variant** artwork only; product artwork is not yet used
 
 ### What an upload must satisfy
 
-- Type: png / jpeg / webp / tiff / pdf, at most 100 MiB. The file's leading
+- Type: png / jpeg / webp / tiff / pdf, at most 100 MiB. **A variant's direct upload
+  (`POST /variants/{id}/artwork`) is limited to 10 MiB**: a larger file gets `422 artwork_rejected`
+  whose message points to the upload grant below, and a request body over 12 MiB is refused with
+  `413 payload_too_large` before it is read. A product's print file
+  (`POST /products/{id}/artwork`) may be up to 100 MiB. The file's leading
   bytes must match its declared type (a renamed executable is rejected).
 - **Print size.** Raster images are measured from their file header and must be
   at least `ARTWORK_MIN_PIXELS` (default 1000) on the shortest side and at most

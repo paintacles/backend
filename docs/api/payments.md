@@ -170,7 +170,7 @@ Body: `application/json`. Unknown fields are rejected.
 |-------|------|----------|-------------|-------|
 | `amount_minor` | integer | Yes | `> 0` | Minor units. Must fit what is still refundable, counting refunds in flight and your other open requests |
 | `reason` | enum string | Yes | `defect`, `lost`, `preference`, `cancel_pre_production` | `defect`/`lost` also open a provider cost-recovery claim when approved |
-| `note` | string | No | max 500 chars | Plain text for the reviewer (what is wrong). Never rendered as HTML |
+| `note` | string | No | max 500 chars | Plain text for the reviewer (what is wrong). Untrusted: the API returns it as typed and the admin UI must escape it on display |
 
 **Response** `201`
 
@@ -202,6 +202,10 @@ Withdraws an undecided request. **Response** `200` the request with `status: can
 
 Base `/api/v1/payments/admin`. Admin token required (`403 forbidden_role` for customers). Every decision needs `reason` (10 to 1000 chars) AND `confirmed: true`, and writes an order event naming the admin. Decisions are final: a request is decided once.
 
+**Two actions need an owner**, because neither has a customer request or a second person's evidence behind it: `POST /admin/{payment_id}/refunds` (a direct refund) and `POST /admin/reviews/{review_id}/close-external` (attesting a flagged charge was dealt with outside Paintacles). Any other admin gets `403 owner_required`. Approving or rejecting a customer's request and refunding a flagged charge through the provider stay open to every admin. The admin UI should show those two actions to owners only.
+
+**Free text is untrusted.** `note` (written by a customer), `reason` and `decision_reason` (written by admins), and `requested_by` / `decided_by` are plain text. They are stored and returned as typed, never sanitized or rendered by the API, so the admin UI must escape them when it displays them (render as text, never as HTML).
+
 ### GET /admin/refund-requests
 
 The work queue. Query `status` (`requested` by default; `approved`, `rejected`, `cancelled`), `page`, `page_size`. Oldest first. Item (`AdminRefundRequest`): the customer fields plus `order_id`, `payment_status`, `requested_by`, `decided_by`, `decision_reason`, `payment_transaction_id`. Open requests also appear in `GET /api/v1/admin/review-queue` with `kind: refund_requested`.
@@ -222,7 +226,7 @@ Declines a request. Same body, same errors (minus the refund ones). **Response**
 
 Refunds directly without a customer request (for example a duplicate charge). Same safeguards: it is recorded as a request approved by its own author.
 
-Body: `{"amount_minor": 1000, "refund_reason": "lost", "note": null, "reason": "...", "confirmed": true}`. **Response** `201` `AdminRefundRequest` (`status: approved`). **Errors**: as approve, plus `404 payment_not_found`.
+Body: `{"amount_minor": 1000, "refund_reason": "lost", "note": null, "reason": "...", "confirmed": true}`. **Response** `201` `AdminRefundRequest` (`status: approved`). **Errors**: as approve, plus `404 payment_not_found` and `403 owner_required` (owners only).
 
 ## Payment review desk (admin)
 
@@ -299,7 +303,7 @@ If the provider fails the refund, the review goes back to `open` (the money is s
 
 Body: `{"reason": "...", "confirmed": true}`. **Response** `200`: the review with `status: closed_external`. A frozen
 mismatch attempt is released the same way as above. No customer email (we do not know what the customer was told).
-**Errors**: as above (`422`, `404`, `409 review_not_open`).
+**Errors**: as above (`422`, `404`, `409 review_not_open`), plus `403 owner_required` (owners only).
 
 ### GET /{payment_id}/transactions
 

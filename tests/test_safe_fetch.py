@@ -216,13 +216,42 @@ async def test_an_unmirrorable_mockup_keeps_its_source_url_on_import(db, net, st
 # -- the Printify design files ------------------------------------------------------------------
 
 
+async def test_design_files_have_their_own_allowlist_defaulting_to_printifys_bucket(monkeypatch):
+    from domains.catalog.schemas import DEFAULT_ARTWORK_HOSTS, _allowed_artwork_hosts
+
+    monkeypatch.delenv("ARTWORK_HOST_ALLOWLIST", raising=False)
+    assert _allowed_artwork_hosts() == set(DEFAULT_ARTWORK_HOSTS)
+    assert "pfy-prod-image-storage.s3.us-east-2.amazonaws.com" in _allowed_artwork_hosts()
+    monkeypatch.setenv("ARTWORK_HOST_ALLOWLIST", " A.example.com , b.example.com ")
+    assert _allowed_artwork_hosts() == {"a.example.com", "b.example.com"}
+    monkeypatch.setenv("ARTWORK_HOST_ALLOWLIST", "")
+    assert _allowed_artwork_hosts() == set()  # set but empty: nothing is allowed
+
+
+async def test_the_printify_sample_payloads_hosts_are_each_allowed_by_their_own_list(monkeypatch):
+    """The sample payload's design files and mockups live on different hosts; each list must
+    admit exactly its own, or the sync would silently fetch nothing."""
+    from urllib.parse import urlsplit
+
+    from domains.catalog.schemas import _allowed_artwork_hosts, _allowed_image_hosts
+
+    raw = json.loads(RAW.read_text())
+    monkeypatch.delenv("ARTWORK_HOST_ALLOWLIST", raising=False)
+    monkeypatch.setenv("IMAGE_HOST_ALLOWLIST", "images-api.printify.com")
+    art = printify_sync.print_artwork(raw)
+    assert art and {urlsplit(a["src"]).hostname for a in art} <= _allowed_artwork_hosts()
+    assert {urlsplit(i["src"]).hostname for i in raw["images"]} <= _allowed_image_hosts()
+    assert not {urlsplit(a["src"]).hostname for a in art} & _allowed_image_hosts()
+
+
 async def test_a_design_file_url_off_the_allowlist_is_never_requested(net):
     with pytest.raises(safe_fetch.FetchRejected):
         await REAL_FETCH_ARTWORK("https://evil.example.com/d.png", "image/png")
     assert net.requests == []
 
 
-async def test_a_design_file_falls_back_to_its_declared_type(net):
+async def test_a_design_file_falls_back_to_its_declared_type(net, monkeypatch):
+    monkeypatch.setenv("ARTWORK_HOST_ALLOWLIST", HOST)
     url = net.put("/d.png", imagefiles.png(), **{"content-type": "application/octet-stream"})
     data, content_type = await REAL_FETCH_ARTWORK(url, "image/png")
     assert data and content_type == "image/png"

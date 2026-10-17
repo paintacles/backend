@@ -445,16 +445,17 @@ async def _fetch_artwork(url: str, declared_type: str) -> tuple[bytes, str]:
     """Download one design file. Returns (bytes, content type).
 
     The URL comes from the provider payload, so it gets the same treatment as a product image
-    (https, allowlisted host via IMAGE_HOST_ALLOWLIST, no redirects, size ceiling)."""
+    (https, allowlisted host, no redirects, size ceiling). Design files live on a different host
+    from mockups, so they have their own list: ARTWORK_HOST_ALLOWLIST."""
     import httpx2
 
-    from domains.catalog.schemas import _allowed_image_hosts
+    from domains.catalog.schemas import _allowed_artwork_hosts
     from shared import safe_fetch
     from shared.storage import r2
 
     data, content_type = await safe_fetch.fetch(
         url,
-        allowed_hosts=_allowed_image_hosts(),
+        allowed_hosts=_allowed_artwork_hosts(),
         max_bytes=MAX_ARTWORK_BYTES,
         timeout=httpx2.Timeout(60.0, connect=5.0),
     )
