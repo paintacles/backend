@@ -30,13 +30,18 @@ _PROVIDERS = ("printful", "printify", "test")
 def check_printify_signature(raw_body: bytes, signature: str | None) -> None:
     """Verify `X-Pfy-Signature: sha256={hmac_hex(body, secret)}`.
 
-    Open gate when PRINTIFY_WEBHOOK_SECRET is unset (dev/test); enforce
-    with constant-time compare otherwise. Never log the secret.
+    Open gate when PRINTIFY_WEBHOOK_SECRET is unset outside production (dev/test; the boot
+    check warns). In production an unset secret fails closed: the app does not boot without
+    it, and this refuses every delivery should it ever be missing at runtime. Enforce with
+    constant-time compare otherwise. Never log the secret.
     """
+    from core.config import ConfigError, is_production
     from domains.fulfillment.adapters.printify import PrintifyAdapter
 
     secret = os.getenv("PRINTIFY_WEBHOOK_SECRET", "")
     if not secret:
+        if is_production():
+            raise ConfigError("PRINTIFY_WEBHOOK_SECRET is not set")
         return
     if not PrintifyAdapter.verify_signature(raw_body, signature, secret):
         raise BadSharedSecretError()
@@ -119,7 +124,10 @@ async def ingest_flutterwave(db: AsyncSession, body: dict) -> tuple[bool, str]:
 
 async def ingest(db: AsyncSession, provider: str, body: dict, actor: str) -> tuple[bool, str]:
     """Returns (applied, note). Never raises on provider-shaped problems."""
-    if provider not in _PROVIDERS:
+    from core.config import is_production
+
+    # The test adapter is a dev/test fixture: in production it does not exist.
+    if provider not in _PROVIDERS or (provider == "test" and is_production()):
         raise UnknownProviderError(provider)
     from domains.fulfillment.adapters import registry
 

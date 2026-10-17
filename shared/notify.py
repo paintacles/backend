@@ -93,13 +93,12 @@ class BrevoNotifier(NotificationPort):
 def assert_notifier_safe(environ: Mapping[str, str] | None = None) -> None:
     """Startup guard: production must send real email. Verification and password-reset links
     travel by email, so a silent test sink would lock every new customer out of checkout."""
-    from core.config import ConfigError
+    from core.config import ConfigError, is_production
 
     env_map = os.environ if environ is None else environ
     provider = (env_map.get("NOTIFY_PROVIDER") or "test").lower()
-    app_env = (env_map.get("ENV") or "local").lower()
     if provider == "test":
-        if app_env == "production":
+        if is_production(env_map):
             raise ConfigError("NOTIFY_PROVIDER=test is not allowed when ENV=production")
         return
     if provider != "brevo":

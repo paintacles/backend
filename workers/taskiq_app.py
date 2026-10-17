@@ -6,7 +6,10 @@ on transient failure and record permanent failure in the DB.
 from taskiq.middlewares.smart_retry_middleware import SmartRetryMiddleware
 from taskiq_redis import RedisAsyncResultBackend, RedisStreamBroker
 
+from core.boot import run_boot_checks
 from core.config import broker_url
+
+run_boot_checks()  # the worker is its own process: same refusal to start misconfigured
 
 BROKER_URL = broker_url()  # the one place the queue's Redis URL (and its default) is decided
 
