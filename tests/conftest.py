@@ -51,6 +51,7 @@ async def _schema():
 
     # Import every model module first: metadata only knows what is imported
     # (same rule as alembic/env.py MODELS_MODULES).
+    import domains.admin.models
     import domains.billing.models
     import domains.catalog.artwork_models
     import domains.catalog.models
@@ -126,10 +127,11 @@ async def customer_headers(client):
 
 
 @pytest_asyncio.fixture
-async def admin_headers():
-    from core.security import Role, issue_token
+async def admin_headers(db):
+    from tests.support import ADMIN_ID, add_admin
 
-    return {"Authorization": f"Bearer {issue_token('pytest-admin', Role.ADMIN)}"}
+    _, headers = await add_admin(db, email="pytest-admin@example.com", admin_id=ADMIN_ID)
+    return headers
 
 
 def pytest_configure(config):

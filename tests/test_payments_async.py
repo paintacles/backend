@@ -1,3 +1,5 @@
+import pytest
+
 """Asynchronous payment paths on a scripted PSP: 3DS/PIN/OTP, outages, mismatches,
 the reconcile sweep, and asynchronous refunds with credit notes."""
 
@@ -315,10 +317,22 @@ async def _paid(client, db, headers, admin_headers, qty=2):
     return order, pay
 
 
-def _admin() -> dict:
-    from core.security import Role, issue_token
+_ADMIN: dict = {}
 
-    return {"Authorization": f"Bearer {issue_token('pytest-admin', Role.ADMIN)}"}
+
+def bind_admin(headers: dict) -> None:
+    """The refund helpers below build their own requests as the fixture's admin."""
+    _ADMIN.clear()
+    _ADMIN.update(headers)
+
+
+@pytest.fixture(autouse=True)
+def _bind_admin(admin_headers):
+    bind_admin(admin_headers)
+
+
+def _admin() -> dict:
+    return dict(_ADMIN)
 
 
 async def _refund(client, headers, pay_id, amount, reason="preference"):

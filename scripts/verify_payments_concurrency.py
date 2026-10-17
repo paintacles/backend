@@ -15,14 +15,16 @@ import uuid
 if not os.environ.get("DATABASE_URL", "").startswith("postgresql"):
     raise SystemExit("DATABASE_URL must point at a migrated Postgres database")
 os.environ.setdefault("SECRET_KEY", "dev-only-test-secret-padded-to-32b")
+os.environ.setdefault("REQUIRE_VERIFIED_EMAIL", "false")  # this script is about money, not signup
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import httpx2
 from sqlalchemy import func, select
 
 from core.db import async_session_factory, engine
-from core.security import Role, issue_token
 from domains.billing.models import Invoice
+from domains.fulfillment.adapters import registry as adapter_registry
+from domains.fulfillment.adapters.test_adapter import TestAdapter
 from domains.ops.models import DeadLetter, TaskOutbox
 from domains.orders.models import OrderEvent
 from domains.payments import registry
@@ -30,8 +32,9 @@ from domains.payments import service as payments_service
 from domains.payments.models import PaymentReview, PaymentTransaction
 from domains.payments.providers import ChargeResult
 from main import app
-from tests.support import ScriptedProvider, make_order, pay_body, register
+from tests.support import ScriptedProvider, add_admin, make_order, pay_body, register
 
+adapter_registry.get = lambda name: TestAdapter()  # no live provider calls from this script
 failures: list[str] = []
 
 
@@ -53,7 +56,9 @@ async def count(model, *where) -> int:
 
 
 async def main() -> None:
-    admin = {"Authorization": f"Bearer {issue_token('conc-admin', Role.ADMIN)}"}
+    async with async_session_factory() as s:
+        _, admin = await add_admin(s, role="owner")
+        await s.commit()
     async with httpx2.AsyncClient(
         transport=httpx2.ASGITransport(app=app), base_url="http://t", timeout=30
     ) as c:

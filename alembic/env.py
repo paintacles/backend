@@ -27,6 +27,7 @@ from core.base import Base
 # Explicit registration order. Preserved as slices land; autogenerate
 # diffs depend on every built slice being imported here exactly once.
 MODELS_MODULES: tuple[str, ...] = (
+    "domains.admin.models",
     "domains.catalog.models",
     "domains.catalog.artwork_models",
     "domains.customers.models",

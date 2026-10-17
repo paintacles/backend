@@ -1,8 +1,8 @@
 # Admin — `/api/v1/admin`
 
 Human-in-the-loop operations. Every write needs a reason (≥ 10 chars) AND
-`confirmed: true`, the admin role, and writes an actor-attributed order
-event. There is no quiet admin path.
+`confirmed: true`, an admin session (sign in at `/admin/auth/login`, see admin-auth.md), and writes an
+actor-attributed record (order event, ledger row or the admin audit log). There is no quiet admin path.
 
 | Method | Path | Body | Success | Errors |
 |---|---|---|---|---|
@@ -74,3 +74,32 @@ on their own). `auto_release` is an order whose automatic release was skipped or
 person; `auto_release_ambiguous` is one whose provider outcome is unknown (never retried
 automatically, check the provider before routing by hand); `shipping_underquoted` is an order where
 Printify charged more shipping than we quoted. See ops.md.
+
+## Console: orders, customers, dashboard, background jobs
+
+Read routes need any admin; writes are reasoned + confirmed and audited.
+
+| Method | Path | Body / query | Success | Errors |
+|---|---|---|---|---|
+| GET | `/orders` | `status_filter`, `email` (prefix), `number` (prefix), `since`, `until`, `page`, `page_size` | 200 paginated `{id, order_number, status, currency, total_minor, customer_id, customer_email, fulfillment_release_at, created_at}` | 422 `invalid_status` |
+| GET | `/orders/{id}` | none | 200 everything: provider, full price breakdown, items with cost, the whole event ledger with actors, payments, refund requests, shipment, invoice number, and the recipient's phone (**that read is logged** against the customer) | 404 `order_not_found` |
+| POST | `/orders/{id}/cancel` | `{reason, confirmed}` | 200 `{order_id, status}`. Unpaid or paid-and-not-yet-printing; a paid one is refunded in full automatically (same as the customer's cancel) | 404, 409 `order_in_production` (use the fulfillment cancel), 422 `unconfirmed` |
+| POST | `/customers/{id}/sign-out` | `{reason, confirmed}` | 204. Ends every session | 404 `customer_not_found` |
+| POST | `/customers/{id}/unlock` | `{reason, confirmed}` | 204. Lifts the wrong-password pause | 404 |
+| POST | `/customers/{id}/confirm-email` | `{reason, confirmed}` | 204. Marks the email confirmed so they can check out | 404 |
+| GET | `/dashboard?days=30` | `days` 1 to 365 | 200 `{orders_by_status, paid_total_minor_by_currency, new_customers, held_orders, paid_awaiting_release, open_refund_requests, open_payment_reviews, dead_letters, pending_tasks}` | 422 `invalid_days` |
+| GET | `/ops/dead-letters?task=&page=` | none | 200 paginated `{id, task_name, dedupe_key, attempts, last_error, ...}` (payloads are never shown) | n/a |
+| GET | `/ops/outbox` | none | 200 `{by_status, oldest_pending_at}` (a growing `pending` with an old `oldest_pending_at` means the worker or pull cron is not running) | n/a |
+| POST | `/ops/dead-letters/{id}/dismiss` | `{reason, confirmed}` | 204 | 404 |
+
+What an admin can do where, in one place: **catalog** (catalog.md: products, variants, artwork, collections,
+Printify import/refresh), **orders** (above, plus override-total, force-fulfilled, cancel-after-route),
+**fulfillment** (route, cancel, variant map), **payments** (refund requests, direct refunds, payment
+reviews: payments.md), **billing** (invoices and credit notes), **inventory** (sync), **webhooks** (claims
+and processed events), **customers** (lookup with phone, the support actions above), **FX** (currency
+rates), **team** (admin-auth.md), **ops** (dead letters, queue health, review queue).
+
+### Changelog 2026-10-18
+
+- New console routes above. Every admin route now needs a live admin session (admin-auth.md).
+

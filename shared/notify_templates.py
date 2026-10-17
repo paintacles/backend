@@ -23,6 +23,10 @@ TEMPLATES = (
     "account_locked",
     "account_data_exported",
     "account_deleted",
+    "admin_invite",
+    "admin_mfa_reset",
+    "admin_password_reset",
+    "admin_password_changed",
 )
 
 _FONT = "Arial, Helvetica, sans-serif"
@@ -385,6 +389,60 @@ def _render_account(template: str, ctx: dict) -> tuple[str, str, str]:
     return subject, page, text + "\n"
 
 
+def _render_admin(template: str, ctx: dict) -> tuple[str, str, str]:
+    """Admin console emails: invitation, authenticator re-enrolment, password recovery."""
+    e = {k: html.escape(str(v)) for k, v in ctx.items()}
+    name = e.get("name") or "there"
+    link = _safe_url(ctx.get("link"))
+    if template == "admin_invite":
+        subject = "You are invited to the Paintacles admin console"
+        paragraphs = [
+            f"{e.get('invited_by') or 'A colleague'} invited you as {e['role']}.",
+            (
+                "Accept the invitation to choose a password and set up an authenticator app. "
+                f"The link works for {e['valid_hours']} hours and only once."
+            ),
+        ]
+        heading, button = "Admin invitation", ("Accept invitation", link) if link else None
+    elif template == "admin_mfa_reset":
+        subject = "Set up your authenticator again"
+        paragraphs = [
+            f"Hi {name},",
+            (
+                "An owner reset your authenticator and signed you out. Open the link, confirm your "
+                f"password and add the new secret to your app. The link works for "
+                f"{e['valid_hours']} hours and only once."
+            ),
+            "If you did not expect this, tell an owner.",
+        ]
+        heading, button = "Authenticator reset", ("Set up authenticator", link) if link else None
+    elif template == "admin_password_reset":
+        subject = "Reset your admin password"
+        paragraphs = [
+            f"Hi {name},",
+            (
+                f"Someone asked to reset your admin password. The link works for "
+                f"{e['valid_minutes']} minutes and only once. You will still need your "
+                "authenticator to sign in."
+            ),
+            "If it was not you, ignore this email.",
+        ]
+        heading, button = "Reset your password", ("Choose a new password", link) if link else None
+    else:  # admin_password_changed
+        subject = "Your admin password was changed"
+        paragraphs = [
+            f"Hi {name},",
+            "Your admin password was just changed and your other sessions were ended.",
+            "If this was not you, tell an owner right away.",
+        ]
+        heading, button = "Password changed", None
+    page = _simple_page(subject, heading, paragraphs, button)
+    text = "\n\n".join(html.unescape(p) for p in paragraphs)
+    if button:
+        text += f"\n\n{button[1]}"
+    return subject, page, text + "\n"
+
+
 def _safe_url(url: object) -> str | None:
     text = str(url or "")
     return text if text.startswith(("https://", "http://")) else None
@@ -473,6 +531,8 @@ def render(template: str, context: dict) -> tuple[str, str, str]:
     """Returns (subject, html, text). Unknown template → ValueError."""
     if template not in TEMPLATES:
         raise ValueError(f"unknown template: {template}")
+    if template.startswith("admin_"):
+        return _render_admin(template, context)
     if template.startswith("account_"):
         return _render_account(template, context)
     if template == "order_receipt":

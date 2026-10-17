@@ -1,3 +1,5 @@
+from tests.support import ADMIN_ACTOR
+
 """Registration, phone, onboarding, address rules, meta routes and admin customer reads."""
 
 import uuid
@@ -259,9 +261,7 @@ async def test_admin_reads_customers_and_every_phone_disclosure_is_logged(
     assert detail.status_code == 200 and detail.json()["phone"] == "+2348031234567"
     await client.get(f"/api/v1/admin/customers/{cid}", headers=admin_headers)
     logs = (await db.execute(select(CustomerAccessLog))).scalars().all()
-    assert (
-        len(logs) == 2 and logs[0].admin_actor == "admin:pytest-admin" and logs[0].field == "phone"
-    )
+    assert len(logs) == 2 and logs[0].admin_actor == ADMIN_ACTOR and logs[0].field == "phone"
 
     assert (await client.get(f"/api/v1/admin/customers/{cid}", headers=h)).status_code == 403
     assert (await client.get("/api/v1/admin/customers", headers=h)).status_code == 403

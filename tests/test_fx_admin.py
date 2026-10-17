@@ -1,3 +1,5 @@
+from tests.support import ADMIN_ACTOR
+
 """Admin FX rates: the guards that keep a typo from repricing the catalog."""
 
 from datetime import UTC, datetime, timedelta
@@ -80,7 +82,7 @@ async def test_a_large_move_needs_a_second_flag_and_every_change_is_recorded(
         ("1500.00000000", "1600.00000000"),
         ("1600.00000000", "150.00000000"),
     ]
-    assert all(c.actor == "admin:pytest-admin" and c.reason for c in changes)
+    assert all(c.actor == ADMIN_ACTOR and c.reason for c in changes)
 
 
 async def test_listing_shows_age_freshness_and_what_is_missing(client, db, admin_headers):

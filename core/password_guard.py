@@ -1,0 +1,96 @@
+"""Wrong-password defence shared by customers and admins.
+
+Five wrong answers inside 15 minutes lock the account for 15 minutes; while it is locked even
+the right password is refused. The counters live on the principal (`failed_login_count`,
+`failed_login_at`, `locked_until`) and are COMMITTED before the failure is raised, since the
+caller's transaction rolls back on the error.
+"""
+
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime, timedelta
+from typing import Protocol
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from core.security import averify_password
+
+MAX_FAILED_ATTEMPTS = 5
+FAILURE_WINDOW = timedelta(minutes=15)
+LOCK_FOR = timedelta(minutes=15)
+
+
+class Lockable(Protocol):
+    password_hash: str
+    failed_login_count: int
+    failed_login_at: datetime | None
+    locked_until: datetime | None
+
+
+def _aware(moment: datetime) -> datetime:
+    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
+
+
+def assert_not_locked(
+    principal: Lockable, locked: Callable[[int], Exception], now: datetime | None = None
+) -> None:
+    now = now or datetime.now(UTC)
+    if principal.locked_until is not None and _aware(principal.locked_until) > now:
+        left = int((_aware(principal.locked_until) - now).total_seconds())
+        raise locked(max(left, 1))
+
+
+def clear(principal: Lockable) -> bool:
+    """Forget past failures. True when anything changed (the caller then saves)."""
+    changed = bool(
+        principal.failed_login_count or principal.failed_login_at or principal.locked_until
+    )
+    principal.failed_login_count = 0
+    principal.failed_login_at = None
+    principal.locked_until = None
+    return changed
+
+
+async def fail(
+    db: AsyncSession,
+    principal: Lockable,
+    wrong: Callable[[], Exception],
+    on_lock: Callable[[], Awaitable[None]] | None = None,
+) -> None:
+    """Count one failure (locking at the fifth), commit the count, raise `wrong()`."""
+    now = datetime.now(UTC)
+    recent = (
+        principal.failed_login_at is not None
+        and now - _aware(principal.failed_login_at) < FAILURE_WINDOW
+    )
+    count = (principal.failed_login_count if recent else 0) + 1
+    principal.failed_login_at = now
+    if count >= MAX_FAILED_ATTEMPTS:
+        principal.locked_until = now + LOCK_FOR
+        count = 0
+        if on_lock is not None:
+            await on_lock()
+    principal.failed_login_count = count
+    db.add(principal)
+    await db.flush()
+    await db.refresh(principal)
+    await db.commit()
+    raise wrong()
+
+
+async def check_password(
+    db: AsyncSession,
+    principal: Lockable,
+    password: str,
+    *,
+    wrong: Callable[[], Exception],
+    locked: Callable[[int], Exception],
+    on_lock: Callable[[], Awaitable[None]] | None = None,
+) -> None:
+    assert_not_locked(principal, locked)
+    if await averify_password(principal.password_hash, password):
+        if clear(principal):
+            db.add(principal)
+            await db.flush()
+            await db.refresh(principal)
+        return
+    await fail(db, principal, wrong, on_lock)

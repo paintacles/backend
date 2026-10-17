@@ -1,6 +1,7 @@
 """Shared test helpers: order building and a scriptable PSP."""
 
 import uuid
+from datetime import UTC, datetime, timedelta
 
 from domains.payments.providers import (
     Authorization,
@@ -206,3 +207,43 @@ class ScriptedProvider:
 
     async def fetch_refund(self, *, refund_id, currency, single_attempt=False):
         return self.refunds[refund_id]
+
+
+# The admin the `admin_headers` fixture signs in as: a real account with a live session, so the
+# routes' session check runs for real. Tests that assert an actor compare with this id.
+ADMIN_ID = uuid.UUID("00000000-0000-0000-0000-00000000ad01")
+ADMIN_ACTOR = f"admin:{ADMIN_ID}"
+ADMIN_PASSWORD = "an-admin-password-14"
+
+
+async def add_admin(
+    db, *, role: str = "owner", email: str | None = None, admin_id: uuid.UUID | None = None
+):
+    """An active admin with a live session; returns (admin, Authorization headers)."""
+    from core.security import Role, issue_token
+    from core.totp import new_secret
+    from domains.admin.models import ACTIVE, Admin, AdminSession
+
+    admin = Admin(
+        id=admin_id or uuid.uuid4(),
+        email=email or f"admin-{uuid.uuid4().hex[:8]}@example.com",
+        name="Test Admin",
+        password_hash="unused",
+        role=role,
+        status=ACTIVE,
+        totp_secret=new_secret(),
+    )
+    db.add(admin)
+    await db.flush()
+    now = datetime.now(UTC)
+    session = AdminSession(
+        admin_id=admin.id,
+        refresh_hash=uuid.uuid4().hex + uuid.uuid4().hex,
+        expires_at=now + timedelta(hours=12),
+        created_at=now,
+        updated_at=now,
+    )
+    db.add(session)
+    await db.flush()
+    token = issue_token(admin.id, Role.ADMIN, session_id=session.id)
+    return admin, {"Authorization": f"Bearer {token}"}
