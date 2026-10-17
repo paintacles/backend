@@ -14,12 +14,15 @@ from core.errors import AppError
 from core.pagination import PaginatedResponse, PaginationParams
 from core.rate_limit import limit
 from core.security import TokenPayload
-from domains.customers import service
+from domains.customers import account_service, service
 from domains.customers.errors import (
     AddressInvalidError,
     AddressNotFoundError,
     EmailTakenError,
     InvalidCredentialsError,
+    InvalidEmailedTokenError,
+    InvalidRefreshTokenError,
+    ResendTooSoonError,
 )
 from domains.customers.models import Customer
 from domains.customers.schemas import (
@@ -29,10 +32,15 @@ from domains.customers.schemas import (
     AuthResponse,
     CustomerProfileResponse,
     CustomerUpdate,
+    EmailedTokenRequest,
+    ForgotPasswordRequest,
     LoginRequest,
     OnboardingRequest,
     PasswordChange,
+    RefreshRequest,
     RegisterRequest,
+    ResetPasswordRequest,
+    TokenResponse,
 )
 from shared.validation import message_for
 
@@ -52,6 +60,7 @@ async def _profile(db: AsyncSession, customer: Customer) -> CustomerProfileRespo
                     "last_name",
                     "phone",
                     "preferred_currency",
+                    "email_verified",
                     "created_at",
                     "updated_at",
                 )
@@ -60,6 +69,15 @@ async def _profile(db: AsyncSession, customer: Customer) -> CustomerProfileRespo
         }
     )
     return base
+
+
+def _auth(profile: CustomerProfileResponse, tokens: account_service.Tokens) -> AuthResponse:
+    return AuthResponse(
+        customer=profile,
+        token=tokens.access_token,
+        refresh_token=tokens.refresh_token,
+        expires_in=tokens.expires_in,
+    )
 
 
 def _address_error(exc: AddressInvalidError) -> AppError:
@@ -78,12 +96,12 @@ async def register(
 ) -> AuthResponse:
     _ = request
     try:
-        customer, token = await service.register(db, body)
+        customer, tokens = await service.register(db, body)
     except EmailTakenError:
         raise AppError(
             status.HTTP_409_CONFLICT, "email_taken", "Email already registered"
         ) from None
-    return AuthResponse(customer=await _profile(db, customer), token=token)
+    return _auth(await _profile(db, customer), tokens)
 
 
 @router.post("/login", response_model=AuthResponse)
@@ -95,12 +113,131 @@ async def login(
 ) -> AuthResponse:
     _ = request
     try:
-        customer, token = await service.login(db, body.email, body.password)
+        customer, tokens = await service.login(db, body.email, body.password)
     except InvalidCredentialsError:
         raise AppError(
             status.HTTP_401_UNAUTHORIZED, "invalid_credentials", "Invalid email or password"
         ) from None
-    return AuthResponse(customer=await _profile(db, customer), token=token)
+    return _auth(await _profile(db, customer), tokens)
+
+
+def _invalid_emailed_token() -> AppError:
+    return AppError(
+        status.HTTP_400_BAD_REQUEST,
+        "invalid_or_expired_token",
+        "This link is invalid, already used or expired. Ask for a new one.",
+    )
+
+
+@router.post("/refresh", response_model=TokenResponse)
+@limit("auth")
+async def refresh(
+    request: Request,
+    body: RefreshRequest,
+    db: AsyncSession = Depends(get_db),
+) -> TokenResponse:
+    """Trade the refresh token for a new access token and a new refresh token."""
+    _ = request
+    try:
+        tokens = await account_service.refresh_session(db, body.refresh_token)
+    except InvalidRefreshTokenError:
+        raise AppError(
+            status.HTTP_401_UNAUTHORIZED, "invalid_refresh_token", "Sign in again"
+        ) from None
+    return TokenResponse(
+        token=tokens.access_token, refresh_token=tokens.refresh_token, expires_in=tokens.expires_in
+    )
+
+
+@router.post("/logout", status_code=204)
+@limit("default")
+async def logout(
+    request: Request,
+    payload: TokenPayload = Depends(require_customer),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    """End this session: its access and refresh tokens stop working at once."""
+    _ = request
+    await account_service.end_session(db, UUID(payload.sub), UUID(payload.sid or ""))
+
+
+@router.post("/logout-all", status_code=204)
+@limit("default")
+async def logout_all(
+    request: Request,
+    payload: TokenPayload = Depends(require_customer),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    """End every session of this account, including this one."""
+    _ = request
+    await account_service.end_all_sessions(db, UUID(payload.sub))
+
+
+@router.post("/verify-email", status_code=204)
+@limit("auth")
+async def verify_email(
+    request: Request,
+    body: EmailedTokenRequest,
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    """Spend the link from the confirmation email. No sign-in needed: it may be opened on
+    another device."""
+    _ = request
+    try:
+        await account_service.verify_email(db, body.token)
+    except InvalidEmailedTokenError:
+        raise _invalid_emailed_token() from None
+
+
+@router.post("/me/verify-email/resend", status_code=204)
+@limit("auth")
+async def resend_verification(
+    request: Request,
+    payload: TokenPayload = Depends(require_customer),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    _ = request
+    try:
+        customer = await service.get_profile(db, UUID(payload.sub))
+        await account_service.resend_email_verification(db, customer)
+    except ResendTooSoonError as exc:
+        raise AppError(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            "resend_too_soon",
+            str(exc),
+            meta={"retry_after_seconds": exc.retry_after_seconds},
+        ) from None
+    except InvalidCredentialsError:
+        raise AppError(
+            status.HTTP_401_UNAUTHORIZED, "account_gone", "Account no longer exists"
+        ) from None
+
+
+@router.post("/password/forgot", status_code=204)
+@limit("auth")
+async def forgot_password(
+    request: Request,
+    body: ForgotPasswordRequest,
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    """Always 204, whether or not the address has an account."""
+    _ = request
+    await account_service.forgot_password(db, body.email)
+
+
+@router.post("/password/reset", status_code=204)
+@limit("auth")
+async def reset_password(
+    request: Request,
+    body: ResetPasswordRequest,
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    """Choose a new password with the emailed token. Every session is signed out."""
+    _ = request
+    try:
+        await account_service.reset_password(db, body.token, body.new_password)
+    except InvalidEmailedTokenError:
+        raise _invalid_emailed_token() from None
 
 
 @router.get("/me", response_model=CustomerProfileResponse)
@@ -150,7 +287,9 @@ async def change_password(
 ) -> None:
     _ = request
     try:
-        await service.change_password(db, UUID(payload.sub), body)
+        await service.change_password(
+            db, UUID(payload.sub), body, UUID(payload.sid) if payload.sid else None
+        )
     except InvalidCredentialsError:
         raise AppError(
             status.HTTP_401_UNAUTHORIZED, "invalid_credentials", "Current password is wrong"

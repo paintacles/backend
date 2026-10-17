@@ -83,6 +83,7 @@ new total in `meta.total_minor`. Show it and let the customer confirm.
 |---|---|---|
 | 400 | `idempotency_key_required` | Send `Idempotency-Key` |
 | 404 | `cart_not_found`, `address_not_found` | |
+| 409 | `email_not_verified` | `field: email`: the account's email is not confirmed yet. Show the confirm-email banner (customers.md); the cart is kept |
 | 409 | `cart_unusable` | Cart already converted or empty |
 | 409 | `variant_unavailable` | `meta.variant_id`, `meta.reason`: remove or replace that line. The cart stays active |
 | 409 | `currency_unavailable` | The currency has no fresh rate: offer another |
@@ -173,6 +174,7 @@ Nothing is emailed when an order is merely created at checkout.
 - Paid orders wait out a production hold; `fulfillment_release_at` and `fulfillment` added to the
   order; cancelling a paid order before print now **refunds automatically** (it used to open a
   refund request); `order_in_production` replaces `illegal_transition` once printing.
+- Checkout needs a confirmed email address (`409 email_not_verified`).
 - Customer order JSON no longer includes the routing provider, its rationale or shipping-pricing
   internals; `provider` is `null`.
 - Shipping is Printify's price (live, with a saved-rates fallback) plus a markup, not a flat table.

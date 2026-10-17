@@ -76,6 +76,7 @@ class CustomerResponse(BaseModel):
     last_name: str | None
     phone: str | None
     preferred_currency: str
+    email_verified: bool
     created_at: datetime
     updated_at: datetime
 
@@ -83,7 +84,10 @@ class CustomerResponse(BaseModel):
 
 
 class OnboardingStatus(BaseModel):
+    """What stands between a new account and its first order."""
+
     has_address: bool
+    email_verified: bool
     complete: bool
 
 
@@ -91,9 +95,38 @@ class CustomerProfileResponse(CustomerResponse):
     onboarding: OnboardingStatus
 
 
-class AuthResponse(BaseModel):
-    customer: CustomerProfileResponse
+class TokenResponse(BaseModel):
+    """`token` is the short-lived access token (send it as the Bearer); `refresh_token` renews
+    it. Each refresh returns a new refresh token: store it and drop the old one."""
+
     token: str
+    refresh_token: str
+    expires_in: int
+
+
+class AuthResponse(TokenResponse):
+    customer: CustomerProfileResponse
+
+
+class RefreshRequest(BaseModel):
+    refresh_token: str = Field(..., min_length=20, max_length=200)
+
+
+class EmailedTokenRequest(BaseModel):
+    token: str = Field(..., min_length=20, max_length=200)
+
+
+class ForgotPasswordRequest(BaseModel):
+    email: str = Field(..., min_length=3, max_length=320, pattern=EMAIL_PATTERN)
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    _email = field_validator("email")(_lower)
+
+
+class ResetPasswordRequest(BaseModel):
+    token: str = Field(..., min_length=20, max_length=200)
+    new_password: str = Field(..., min_length=12, max_length=128)
 
 
 class CustomerUpdate(BaseModel):

@@ -14,6 +14,10 @@ TEMPLATES = (
     "refund_approved",
     "refund_declined",
     "charge_returned",
+    "account_verify_email",
+    "account_password_reset",
+    "account_password_changed",
+    "account_email_changed",
 )
 
 _FONT = "Arial, Helvetica, sans-serif"
@@ -248,6 +252,72 @@ def _render_order_confirmation(ctx: dict) -> tuple[str, str, str]:
     return subject, page, text + "\n"
 
 
+def _render_account(template: str, ctx: dict) -> tuple[str, str, str]:
+    """Account emails: confirm the address (with a welcome on sign-up), reset a password, and
+    the notices sent when a password or email changes. Links are built by the dispatcher."""
+    e = {k: html.escape(str(v)) for k, v in ctx.items()}
+    name = e.get("name") or "there"
+    link = _safe_url(ctx.get("link"))
+    if template == "account_verify_email":
+        welcome = bool(ctx.get("welcome"))
+        subject = "Welcome to Paintacles: confirm your email" if welcome else "Confirm your email"
+        paragraphs = [
+            f"Welcome, {name}. Your account is ready." if welcome else f"Hi {name},",
+            (
+                "Confirm your email address so we can send you your order updates and receipts. "
+                f"The link works for {e['valid_hours']} hours."
+            ),
+            "If you did not create this account you can ignore this email.",
+        ]
+        button = ("Confirm email", link) if link else None
+        heading = "Welcome to Paintacles" if welcome else "Confirm your email"
+        text_link = link or ""
+    elif template == "account_password_reset":
+        subject = "Reset your password"
+        paragraphs = [
+            f"Hi {name},",
+            (
+                "Someone asked to reset the password for this account. The link works for "
+                f"{e['valid_minutes']} minutes and only once."
+            ),
+            "If it was not you, ignore this email. Your password has not changed.",
+        ]
+        button = ("Choose a new password", link) if link else None
+        heading = "Reset your password"
+        text_link = link or ""
+    elif template == "account_password_changed":
+        subject = "Your password was changed"
+        paragraphs = [
+            f"Hi {name},",
+            (
+                "The password for your Paintacles account was just changed and you were "
+                "signed out on your other devices."
+            ),
+            "If this was not you, reset your password now and reply to this email.",
+        ]
+        button = None
+        heading = "Password changed"
+        text_link = ""
+    else:  # account_email_changed
+        subject = "Your account email was changed"
+        paragraphs = [
+            f"Hi {name},",
+            (
+                f"The email on your Paintacles account was changed to {e['new_email']}. "
+                "Order updates now go there."
+            ),
+            "If this was not you, reply to this email right away.",
+        ]
+        button = None
+        heading = "Email changed"
+        text_link = ""
+    page = _simple_page(subject, heading, paragraphs, button)
+    text = "\n\n".join(html.unescape(p) for p in paragraphs)
+    if text_link:
+        text += f"\n\n{text_link}"
+    return subject, page, text + "\n"
+
+
 def _safe_url(url: object) -> str | None:
     text = str(url or "")
     return text if text.startswith(("https://", "http://")) else None
@@ -336,6 +406,8 @@ def render(template: str, context: dict) -> tuple[str, str, str]:
     """Returns (subject, html, text). Unknown template → ValueError."""
     if template not in TEMPLATES:
         raise ValueError(f"unknown template: {template}")
+    if template.startswith("account_"):
+        return _render_account(template, context)
     if template == "order_receipt":
         return _render_receipt(context)
     if template == "order_confirmation":

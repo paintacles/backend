@@ -5,9 +5,14 @@ the wrong role → 403. Services additionally enforce ownership (e.g. cart
 belongs to payload.sub); the dependency layer only settles identity + role.
 """
 
+from datetime import UTC, datetime
+from uuid import UUID
+
 from fastapi import Depends, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.db import get_db
 from core.errors import AppError
 from core.security import (
     ExpiredTokenError,
@@ -47,15 +52,28 @@ def get_current_payload(
         raise _error(status.HTTP_401_UNAUTHORIZED, "invalid_token", "Token is invalid") from None
 
 
-def require_customer(
+async def require_customer(
     payload: TokenPayload = Depends(get_current_payload),
+    db: AsyncSession = Depends(get_db),
 ) -> TokenPayload:
+    """A customer token whose session is still live: logging out, changing the password or a
+    detected token theft ends the session, and with it every access token it issued."""
     if payload.role != Role.CUSTOMER:
         raise _error(
             status.HTTP_403_FORBIDDEN,
             "forbidden_role",
             "Customer role required",
         )
+    from domains.customers import repository as customers_repo
+
+    try:
+        live = payload.sid is not None and await customers_repo.session_is_live(
+            db, UUID(payload.sid), UUID(payload.sub), datetime.now(UTC)
+        )
+    except ValueError:
+        live = False
+    if not live:
+        raise _error(status.HTTP_401_UNAUTHORIZED, "session_ended", "Session ended, sign in again")
     return payload
 
 

@@ -18,7 +18,7 @@ from core.errors import AppError
 from core.pagination import PaginatedResponse, PaginationParams
 from core.rate_limit import limit
 from core.security import TokenPayload
-from domains.customers.errors import AddressNotFoundError
+from domains.customers.errors import AddressNotFoundError, EmailNotVerifiedError
 from domains.fulfillment import repository as fulfillment_repo
 from domains.fulfillment.errors import DestinationNotServedError, ShippingUnavailableError
 from domains.orders import service
@@ -306,6 +306,10 @@ async def checkout(
         raise AppError(status.HTTP_409_CONFLICT, "cart_unusable", str(exc)) from exc
     except AddressNotFoundError as exc:
         raise AppError(status.HTTP_404_NOT_FOUND, "address_not_found", str(exc)) from exc
+    except EmailNotVerifiedError as exc:
+        raise AppError(
+            status.HTTP_409_CONFLICT, "email_not_verified", str(exc), field="email"
+        ) from exc
     except VariantUnavailableError as exc:
         raise _unavailable(exc) from exc
     except UnsupportedCurrencyError as exc:

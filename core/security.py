@@ -61,6 +61,7 @@ class TokenPayload(BaseModel):
     role: Role
     jti: str
     exp: datetime
+    sid: str | None = None  # the customer session this token belongs to (None for admins)
 
 
 class InvalidTokenError(Exception):
@@ -75,20 +76,20 @@ def issue_token(
     subject: str | uuid.UUID,
     role: Role,
     expires_in: timedelta | None = None,
+    session_id: str | uuid.UUID | None = None,
 ) -> str:
     now = datetime.now(UTC)
     lifetime = expires_in or timedelta(minutes=int(os.getenv("JWT_EXPIRE_MINUTES", "60")))
-    return jwt.encode(
-        {
-            "sub": str(subject),
-            "role": role.value,
-            "jti": uuid.uuid4().hex,
-            "iat": now,
-            "exp": now + lifetime,
-        },
-        _secret_key(),
-        algorithm=ALGORITHM,
-    )
+    claims: dict[str, object] = {
+        "sub": str(subject),
+        "role": role.value,
+        "jti": uuid.uuid4().hex,
+        "iat": now,
+        "exp": now + lifetime,
+    }
+    if session_id is not None:
+        claims["sid"] = str(session_id)
+    return jwt.encode(claims, _secret_key(), algorithm=ALGORITHM)
 
 
 def verify_token(token: str) -> TokenPayload:
@@ -107,4 +108,6 @@ def verify_token(token: str) -> TokenPayload:
         role = Role(data["role"])
     except ValueError as exc:
         raise InvalidTokenError(f"unknown role: {data['role']!r}") from exc
-    return TokenPayload(sub=data["sub"], role=role, jti=data["jti"], exp=data["exp"])
+    return TokenPayload(
+        sub=data["sub"], role=role, jti=data["jti"], exp=data["exp"], sid=data.get("sid")
+    )

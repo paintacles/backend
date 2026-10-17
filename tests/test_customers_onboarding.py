@@ -115,11 +115,18 @@ async def test_onboarding_status_and_idempotent_setup(client, db):
     data, h = await _register(client)
     assert data["customer"]["onboarding"] == {
         "has_address": False,
+        "email_verified": False,
         "complete": False,
     }
     body = {"address": ADDR}
     first = await client.post(f"{C}/me/onboarding", json=body, headers=h)
-    assert first.status_code == 200 and first.json()["onboarding"]["complete"] is True
+    assert first.status_code == 200
+    # Address saved; the account is complete once the email is confirmed too.
+    assert first.json()["onboarding"] == {
+        "has_address": True,
+        "email_verified": False,
+        "complete": False,
+    }
     again = await client.post(
         f"{C}/me/onboarding", json={**body, "address": {**ADDR, "city": "Abuja"}}, headers=h
     )

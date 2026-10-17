@@ -28,3 +28,22 @@ class AddressInvalidError(Exception):
         super().__init__(code)
         self.field = field
         self.code = code
+
+
+class InvalidRefreshTokenError(Exception):
+    """Unknown, spent, expired or revoked refresh token."""
+
+
+class InvalidEmailedTokenError(Exception):
+    """An emailed token that is unknown, used, expired, or for an address since changed."""
+
+
+class ResendTooSoonError(Exception):
+    def __init__(self, retry_after_seconds: int) -> None:
+        super().__init__("a message was sent a moment ago")
+        self.retry_after_seconds = retry_after_seconds
+
+
+class EmailNotVerifiedError(Exception):
+    def __init__(self) -> None:
+        super().__init__("confirm your email address before ordering")
