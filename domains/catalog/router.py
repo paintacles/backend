@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.config import SUPPORTED_CURRENCIES
 from core.db import get_db
-from core.dependencies import admin_session_is_live, require_admin, require_customer
+from core.dependencies import admin_session_is_live, require_admin
 from core.errors import AppError
 from core.pagination import PaginatedResponse, PaginationParams, pagination
 from core.rate_limit import limit
@@ -23,8 +23,6 @@ from domains.admin.deps import current_admin
 from domains.admin.models import Admin
 from domains.catalog import artwork_service, repository, service
 from domains.catalog.artwork_schemas import (
-    ArtworkResponse,
-    OrderArtworkResponse,
     ProductArtworkResponse,
     UploadGrantRequest,
     UploadGrantResponse,
@@ -70,14 +68,13 @@ from domains.catalog.schemas import (
     VariantResponse,
     VariantUpdate,
 )
-from domains.orders.errors import OrderNotFoundError
 from shared.fx import FxRate
 from shared.storage import r2
 
 router = APIRouter(prefix="/catalog", tags=["catalog"])
 
-# What a variant's artwork may weigh when it is posted to the API itself (the body is read into
-# memory). core.middleware.ARTWORK_BODY_LIMIT is this plus multipart framing.
+# What a product's print file may weigh when it is posted to the API itself (the body is read
+# into memory). core.middleware.ARTWORK_BODY_LIMIT is this plus multipart framing.
 MAX_INLINE_ARTWORK_BYTES = 10 * 1024 * 1024
 
 
@@ -540,7 +537,7 @@ async def upload_product_artwork(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             "artwork_rejected",
             f"file too large for a direct upload: max {MAX_INLINE_ARTWORK_BYTES} bytes; "
-            "use POST /catalog/media/upload-grant with product_id and placement for larger files",
+            "use POST /catalog/media/upload-grant for larger files",
         )
     content_type = file.content_type or "application/octet-stream"
     try:
@@ -564,63 +561,6 @@ async def upload_product_artwork(
         bytes=len(data),
     )
     return result
-
-
-@router.post("/variants/{variant_id}/artwork", response_model=ArtworkResponse, status_code=201)
-@limit("default")
-async def upload_artwork(
-    request: Request,
-    variant_id: UUID,
-    file: UploadFile = File(...),
-    admin: Admin = Depends(current_admin),
-    db: AsyncSession = Depends(get_db),
-) -> ArtworkResponse:
-    _ = request
-    # Bounded read: never pull more than one byte past the limit into memory. Larger files
-    # take the upload grant, which never passes through the app.
-    data = await file.read(MAX_INLINE_ARTWORK_BYTES + 1)
-    if len(data) > MAX_INLINE_ARTWORK_BYTES:
-        raise _error(
-            status.HTTP_422_UNPROCESSABLE_CONTENT,
-            "artwork_rejected",
-            f"file too large for a direct upload: max {MAX_INLINE_ARTWORK_BYTES} bytes; "
-            "use POST /catalog/media/upload-grant with variant_id for larger files",
-        )
-    content_type = file.content_type or "application/octet-stream"
-    try:
-        asset = await artwork_service.upload_asset(db, "variant", variant_id, data, content_type)
-    except VariantNotFoundError as exc:
-        raise _error(status.HTTP_404_NOT_FOUND, "variant_not_found", str(exc)) from exc
-    except r2.StorageUnavailableError as exc:
-        raise _error(status.HTTP_503_SERVICE_UNAVAILABLE, "storage_unavailable", str(exc)) from exc
-    except r2.StorageError as exc:
-        raise _error(status.HTTP_422_UNPROCESSABLE_CONTENT, "artwork_rejected", str(exc)) from exc
-    await audit.record(
-        db,
-        admin,
-        "artwork_uploaded",
-        "variant",
-        variant_id,
-        sha256=asset.sha256,
-        content_type=content_type,
-        bytes=len(data),
-    )
-    return asset
-
-
-@router.get("/orders/{order_id}/artwork", response_model=list[OrderArtworkResponse])
-@limit("default")
-async def order_artwork(
-    request: Request,
-    order_id: UUID,
-    payload: TokenPayload = Depends(require_customer),
-    db: AsyncSession = Depends(get_db),
-) -> list[OrderArtworkResponse]:
-    _ = request
-    try:
-        return await artwork_service.list_order_artwork(db, UUID(payload.sub), order_id)
-    except OrderNotFoundError as exc:
-        raise _error(status.HTTP_404_NOT_FOUND, "order_not_found", str(exc)) from exc
 
 
 @router.post("/collections", response_model=CollectionResponse, status_code=201)
@@ -778,27 +718,17 @@ async def upload_grant(
     admin: Admin = Depends(current_admin),
     db: AsyncSession = Depends(get_db),
 ) -> UploadGrantResponse:
-    """Signed PUT URL so a browser can send large artwork straight to storage: a variant's
-    (`variant_id`) or one print position of a product (`product_id` + `placement`).
+    """Signed PUT URL so a browser can send a large print file straight to storage, for one
+    print position (`placement`) of a product (`product_id`).
 
     The object is not artwork until `POST /media/upload-grant/{id}/finalize`
     inspects it. The client must send the same Content-Type it asked for.
     """
     _ = request
-    owner_type = "variant" if body.variant_id is not None else "product"
-    owner_id = body.variant_id or body.product_id
-    assert owner_id is not None  # the request schema allows exactly one
     try:
         grant, url = await artwork_service.create_grant(
-            db,
-            owner_id,
-            body.content_type,
-            actor=f"admin:{admin.id}",
-            owner_type=owner_type,
-            placement=body.placement,
+            db, body.product_id, body.placement, body.content_type, actor=f"admin:{admin.id}"
         )
-    except VariantNotFoundError as exc:
-        raise _error(status.HTTP_404_NOT_FOUND, "variant_not_found", str(exc)) from exc
     except ProductNotFoundError as exc:
         raise _error(status.HTTP_404_NOT_FOUND, "product_not_found", str(exc)) from exc
     except r2.StorageUnavailableError as exc:
@@ -809,17 +739,16 @@ async def upload_grant(
         db,
         admin,
         "artwork_upload_granted",
-        owner_type,
-        owner_id,
+        "product",
+        body.product_id,
         grant_id=str(grant.id),
         content_type=body.content_type,
         placement=body.placement,
     )
     return UploadGrantResponse(
         grant_id=grant.id,
-        owner_type=owner_type,
-        owner_id=owner_id,
-        placement=grant.placement,
+        product_id=body.product_id,
+        placement=body.placement,
         storage_key=grant.storage_key,
         upload_url=url,
         expires_at=grant.expires_at,
@@ -827,7 +756,7 @@ async def upload_grant(
     )
 
 
-@router.post("/media/upload-grant/{grant_id}/finalize", response_model=ArtworkResponse)
+@router.post("/media/upload-grant/{grant_id}/finalize", response_model=ProductArtworkResponse)
 @limit("default")
 async def finalize_upload(
     request: Request,
@@ -835,12 +764,12 @@ async def finalize_upload(
     grant_id: UUID,
     admin: Admin = Depends(current_admin),
     db: AsyncSession = Depends(get_db),
-) -> ArtworkResponse:
-    """Inspect an uploaded object and register it as the owner's newest artwork (for a product,
-    the newest file at the grant's print position).
+) -> ProductArtworkResponse:
+    """Inspect an uploaded object and register it as the product's newest file at the grant's
+    print position.
 
     201 when a revision was created, 200 when the grant was already finalized or
-    the bytes are already the owner's current artwork.
+    the bytes are already that position's current file.
     """
     _ = request
     try:
@@ -861,7 +790,7 @@ async def finalize_upload(
         db,
         admin,
         "artwork_upload_finalized",
-        asset.owner_type,
+        "product",
         asset.owner_id,
         asset_id=str(asset.id),
         placement=asset.placement,

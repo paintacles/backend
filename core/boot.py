@@ -85,6 +85,11 @@ def problems(env: Mapping[str, str]) -> list[str]:
     # Printful signs nothing: once it is in use its endpoint needs the secret in its URL.
     if _get(env, "PRINTFUL_API_TOKEN") and not _get(env, "PRINTFUL_WEBHOOK_SECRET"):
         out.append("PRINTFUL_WEBHOOK_SECRET is not set: Printful webhooks would be unauthenticated")
+    for value in filter(None, (v.strip() for v in _get(env, "PRINTFUL_WEBHOOK_SECRET").split(","))):
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", value):
+            out.append("PRINTFUL_WEBHOOK_SECRET must be URL safe (letters, digits, - and _)")
+        elif len(value) < MIN_SECRET_CHARS:
+            out.append(f"PRINTFUL_WEBHOOK_SECRET must be at least {MIN_SECRET_CHARS} characters")
 
     # Fulfillment provider and object storage.
     for name in ("PRINTIFY_API_TOKEN", "PRINTIFY_SHOP_ID", *_R2_VARS):

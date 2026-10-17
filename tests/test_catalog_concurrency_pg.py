@@ -187,8 +187,7 @@ async def test_concurrent_finalize_registers_the_artwork_once(sessions, monkeypa
     bucket = FakeBucket().install(monkeypatch)
     pid = await make_product()
     async with factory() as s:
-        variant_id = (await service.get_by_id(s, pid)).variants[0].id
-        grant, _ = await artwork_service.create_grant(s, variant_id, "image/png", "admin:t")
+        grant, _ = await artwork_service.create_grant(s, pid, "front", "image/png", "admin:t")
         await s.commit()
         grant_id, key = grant.id, grant.storage_key
     bucket.put(key, imagefiles.png(), "image/png")

@@ -210,48 +210,43 @@ async def test_artwork_uploads_are_audited_with_the_file_fingerprint(
     client, db, admin_headers, bucket
 ):
     product = await make(client, admin_headers)
-    variant = product["variants"][0]["id"]
-    data = imagefiles.png(tag=b"audit" * 8)
+    data = imagefiles.png(tag=b"front" * 8)
     sent = await client.post(
-        f"{P}/variants/{variant}/artwork",
-        files={"file": ("a.png", data, "image/png")},
+        f"{P}/products/{product['id']}/artwork?placement=front",
+        files={"file": ("f.png", data, "image/png")},
         headers=admin_headers,
     )
     assert sent.status_code == 201, sent.text[:200]
-    row = await one(db, "artwork_uploaded", "variant", variant)
-    assert row.meta["sha256"] == sent.json()["sha256"] and row.meta["bytes"] == len(data)
-
-    front = await client.post(
-        f"{P}/products/{product['id']}/artwork?placement=front",
-        files={"file": ("f.png", imagefiles.png(tag=b"front" * 8), "image/png")},
-        headers=admin_headers,
-    )
-    assert front.status_code == 201, front.text[:200]
     row = await one(db, "product_artwork_uploaded", "product", product["id"])
-    assert row.meta["placement"] == "front"
+    assert row.meta["placement"] == "front" and row.meta["bytes"] == len(data)
+    assert row.meta["content_type"] == "image/png"
 
 
 async def test_direct_uploads_are_audited_at_grant_and_at_finalize(
     client, db, admin_headers, bucket
 ):
     product = await make(client, admin_headers)
-    variant = product["variants"][0]["id"]
     granted = await client.post(
         f"{P}/media/upload-grant",
-        json={"variant_id": variant, "content_type": "image/png", "filename": "a.png"},
+        json={
+            "product_id": product["id"],
+            "placement": "back",
+            "content_type": "image/png",
+            "filename": "a.png",
+        },
         headers=admin_headers,
     )
     assert granted.status_code == 200
-    row = await one(db, "artwork_upload_granted", "variant", variant)
-    assert row.meta["grant_id"] == granted.json()["grant_id"]
+    row = await one(db, "artwork_upload_granted", "product", product["id"])
+    assert row.meta["grant_id"] == granted.json()["grant_id"] and row.meta["placement"] == "back"
 
     bucket.put(granted.json()["storage_key"], imagefiles.png(2400, 3600), "image/png")
     done = await client.post(
         f"{P}/media/upload-grant/{granted.json()['grant_id']}/finalize", headers=admin_headers
     )
     assert done.status_code == 201
-    row = await one(db, "artwork_upload_finalized", "variant", variant)
-    assert row.meta == {"asset_id": done.json()["id"], "created": True}
+    row = await one(db, "artwork_upload_finalized", "product", product["id"])
+    assert row.meta == {"asset_id": done.json()["id"], "placement": "back", "created": True}
 
 
 # -- admin sync and rates -----------------------------------------------------------------------
@@ -367,7 +362,7 @@ def test_every_mutating_catalog_route_takes_the_acting_admin():
     from domains.catalog.router import router
 
     routes = _mutating(router)
-    assert len(routes) == 18  # a count to make a new route a deliberate decision
+    assert len(routes) == 17  # a count to make a new route a deliberate decision
     missing = [r.path for r in routes if not _depends_on(r, current_admin)]
     assert missing == []
 

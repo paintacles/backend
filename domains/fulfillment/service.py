@@ -16,7 +16,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from core.crypto import decrypt_field
-from domains.catalog import artwork_service
 from domains.fulfillment import repository
 from domains.fulfillment.adapters import registry
 from domains.fulfillment.errors import (
@@ -143,7 +142,7 @@ async def route(
             raise MissingVariantMapError(item.sku, order.provider)
         # What existed at checkout is frozen: the mapping is editable, and an order
         # already sold must not print differently because someone changed it later.
-        frozen = await artwork_service.frozen_print_file(db, item.id)
+        frozen = await repository.get_frozen_print_file(db, item.id)
         provider_variant_id = frozen.provider_variant_id if frozen else None
         mapped_files = [str(u) for u in frozen.urls] if frozen else []
         refs = dict(frozen.provider_refs or {}) if frozen else {}
@@ -168,11 +167,10 @@ async def route(
                     mapped_source = "map_completed"
         if not provider_variant_id:
             raise MissingVariantMapError(str(item.variant_id), order.provider)
-        # Uploaded artwork frozen onto the line takes precedence over mapped files.
-        files = await artwork_service.frozen_urls_for_item(db, item.id)
-        files_source[item.sku] = "snapshot" if files else mapped_source
-        if not files:
-            files = mapped_files
+        # What gets printed comes from the provider mapping alone. Artwork (the product's
+        # print files) is for product info; it is never read here or at checkout.
+        files = mapped_files
+        files_source[item.sku] = mapped_source
         if adapter.name != "test" and not files:
             raise MissingPrintFilesError(item.variant_id)
         lines.append(

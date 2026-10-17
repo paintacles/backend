@@ -1,11 +1,11 @@
 """Direct-to-storage uploads for a product's print files: grant, upload, finalize.
 
-Same machinery and the same distrust as variant grants (nothing is believed until finalize
-reads the stored bytes back); the difference is the owner, and that the file fills one print
-position (`placement`) of the product.
+Artwork belongs to a product and fills one print position (`placement`). Nothing about an
+uploaded object is believed until finalize reads the stored bytes back.
 """
 
 import uuid
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import select
@@ -70,46 +70,47 @@ async def upload(client, admin, bucket, product_id, data, placement="front"):
 # -- the request ----------------------------------------------------------------------------------
 
 
-async def test_a_product_grant_describes_its_owner_and_position(client, admin_headers, db, bucket):
+async def test_a_grant_describes_its_product_and_position(client, admin_headers, db, bucket):
     product = await make_product(client, admin_headers)
     r = await client.post(GRANT, json=body(product["id"], "back"), headers=admin_headers)
     assert r.status_code == 200
     out = r.json()
-    assert (out["owner_type"], out["owner_id"], out["placement"]) == (
-        "product",
-        product["id"],
-        "back",
-    )
-    assert out["storage_key"].startswith("uploads/")
+    assert (out["product_id"], out["placement"]) == (product["id"], "back")
+    assert out["storage_key"].startswith("uploads/") and "owner_type" not in out
     row = (await db.execute(select(UploadGrant))).scalar_one()
     assert row.owner_type == "product" and row.placement == "back"
     assert row.status == GrantStatus.PENDING
 
 
-async def test_a_variant_grant_is_unchanged_and_has_no_position(client, admin_headers, bucket):
+async def test_a_grant_issued_for_a_variant_before_artwork_moved_to_products_is_refused(
+    client, admin_headers, db, bucket
+):
+    """Pending grants from when variants could own artwork must not turn into artwork."""
     product = await make_product(client, admin_headers)
-    variant = product["variants"][0]["id"]
-    r = await client.post(
-        GRANT,
-        json={"variant_id": variant, "content_type": "image/png", "filename": "a.png"},
-        headers=admin_headers,
+    legacy = UploadGrant(
+        storage_key="uploads/legacy-variant-grant",
+        owner_type="variant",
+        owner_id=uuid.UUID(product["variants"][0]["id"]),
+        content_type="image/png",
+        created_by="admin:old",
+        expires_at=datetime.now(UTC) + timedelta(minutes=30),
     )
-    assert r.status_code == 200
-    assert (r.json()["owner_type"], r.json()["owner_id"], r.json()["placement"]) == (
-        "variant",
-        variant,
-        None,
-    )
-    bucket.put(r.json()["storage_key"], png("v"), "image/png")
-    done = await finalize(client, admin_headers, r.json()["grant_id"])
-    assert done.status_code == 201 and done.json()["placement"] is None
+    db.add(legacy)
+    await db.flush()
+    bucket.put(legacy.storage_key, png("legacy"), "image/png")
+    r = await finalize(client, admin_headers, legacy.id)
+    assert r.status_code == 409 and r.json()["error"]["code"] == "grant_rejected"
+    assert "products now" in r.json()["error"]["message"]
+    assert bucket.keys() == []  # the staged object is deleted
+    assert (await db.execute(select(ArtworkAsset))).scalars().all() == []
+    await db.refresh(legacy)
+    assert legacy.status == GrantStatus.REJECTED
 
 
 @pytest.mark.parametrize(
     "mutate",
     [
-        lambda b: {k: v for k, v in b.items() if k != "product_id"},  # no owner at all
-        lambda b: {**b, "variant_id": str(uuid.uuid4())},  # two owners
+        lambda b: {k: v for k, v in b.items() if k != "product_id"},  # no product
         lambda b: {k: v for k, v in b.items() if k != "placement"},  # a product needs a position
         lambda b: {**b, "placement": "Front!"},
         lambda b: {**b, "placement": ""},
@@ -126,7 +127,7 @@ async def test_a_malformed_grant_request_is_a_422_and_creates_nothing(
     assert (await db.execute(select(UploadGrant))).scalars().all() == []
 
 
-async def test_a_position_makes_no_sense_with_a_variant(client, admin_headers):
+async def test_a_variant_is_no_longer_something_a_grant_can_be_for(client, admin_headers):
     product = await make_product(client, admin_headers)
     r = await client.post(
         GRANT,
@@ -138,7 +139,7 @@ async def test_a_position_makes_no_sense_with_a_variant(client, admin_headers):
         },
         headers=admin_headers,
     )
-    assert r.status_code == 422
+    assert r.status_code == 422  # it names a product
 
 
 async def test_an_unknown_product_is_a_404_and_a_bad_type_a_422(client, admin_headers):
@@ -167,7 +168,6 @@ async def test_finalize_registers_the_file_at_its_position(client, admin_headers
     done = await upload(client, admin_headers, bucket, product["id"], data)
     assert done.status_code == 201, done.text[:300]
     asset = done.json()
-    assert (asset["owner_type"], asset["owner_id"]) == ("product", product["id"])
     assert (asset["placement"], asset["source"]) == ("front", "admin")
     assert (asset["width_px"], asset["height_px"], asset["byte_size"]) == (2400, 3600, len(data))
     assert asset["storage_key"].startswith("artworks/") and bucket.keys() == [asset["storage_key"]]
@@ -217,11 +217,10 @@ async def test_an_admin_upload_replaces_what_the_printify_sync_fetched(
     product = await make_product(client, admin_headers)
     synced = await artwork_service.upload_asset(
         db,
-        "product",
         uuid.UUID(product["id"]),
+        "front",
         png("from-printify"),
         "image/png",
-        placement="front",
         source="printify",
         meta={"printify_image_id": "img-1"},
     )

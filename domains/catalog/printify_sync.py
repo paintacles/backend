@@ -472,9 +472,7 @@ async def pending_artwork(db: AsyncSession, product: Product, norm: dict) -> lis
 
     pending = []
     for art in norm["artwork"]:
-        current = await artwork_service.latest_for_owner(
-            db, "product", product.id, art["placement"]
-        )
+        current = await artwork_service.latest_for_placement(db, product.id, art["placement"])
         if current is None or (
             current.source == "printify"
             and (current.meta or {}).get("printify_image_id") != art["printify_image_id"]
@@ -500,11 +498,10 @@ async def sync_artwork(db: AsyncSession, product: Product, norm: dict) -> dict:
             data, content_type = await _fetch_artwork(art["src"], art["type"])
             await artwork_service.upload_asset(
                 db,
-                "product",
                 product.id,
+                art["placement"],
                 data,
                 content_type,
-                placement=art["placement"],
                 source="printify",
                 check_owner=False,
                 meta={"printify_image_id": art["printify_image_id"], "name": art["name"]},
