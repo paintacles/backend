@@ -27,7 +27,7 @@ from domains.catalog.artwork_schemas import (
 )
 from domains.catalog.errors import (
     BelowCostError,
-    CollectionIsSmartError,
+    CollectionChangeUnconfirmedError,
     CollectionNotFoundError,
     GrantExpiredError,
     GrantNotFoundError,
@@ -36,6 +36,7 @@ from domains.catalog.errors import (
     ImageVariantMismatchError,
     InvalidVariantError,
     MemberNotFoundError,
+    MemberOrderMismatchError,
     PositionConflictError,
     PriceChangeUnconfirmedError,
     ProductArchivedError,
@@ -53,8 +54,10 @@ from domains.catalog.models import ProductStatus
 from domains.catalog.schemas import (
     CollectionCreate,
     CollectionMemberAdd,
+    CollectionMemberOrder,
     CollectionMemberResponse,
     CollectionResponse,
+    CollectionUpdate,
     ImageCreate,
     ImageResponse,
     PriceChangeResponse,
@@ -604,7 +607,8 @@ async def add_collection_product(
     payload: TokenPayload = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> CollectionMemberResponse:
-    """Add a product to a manual collection. 201 when added, 200 if it was already in."""
+    """Pin a product to a collection (a rule-driven one becomes a hybrid). 201 when added,
+    200 if it was already in. Without `position` it goes after the last member."""
     _ = request
     _ = payload
     try:
@@ -615,8 +619,6 @@ async def add_collection_product(
         raise _error(status.HTTP_404_NOT_FOUND, "collection_not_found", str(exc)) from exc
     except ProductNotFoundError as exc:
         raise _error(status.HTTP_404_NOT_FOUND, "product_not_found", str(exc)) from exc
-    except CollectionIsSmartError as exc:
-        raise _error(status.HTTP_409_CONFLICT, "collection_is_smart", str(exc)) from exc
     response.status_code = status.HTTP_201_CREATED if created else status.HTTP_200_OK
     return member
 
@@ -638,8 +640,74 @@ async def remove_collection_product(
         raise _error(status.HTTP_404_NOT_FOUND, "collection_not_found", str(exc)) from exc
     except MemberNotFoundError as exc:
         raise _error(status.HTTP_404_NOT_FOUND, "member_not_found", str(exc)) from exc
-    except CollectionIsSmartError as exc:
-        raise _error(status.HTTP_409_CONFLICT, "collection_is_smart", str(exc)) from exc
+
+
+@router.put(
+    "/collections/{collection_id}/products/order", response_model=list[CollectionMemberResponse]
+)
+@limit("default")
+async def reorder_collection_products(
+    request: Request,
+    collection_id: UUID,
+    body: CollectionMemberOrder,
+    payload: TokenPayload = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> list[CollectionMemberResponse]:
+    """Set the complete order of the pinned members. `product_ids` must list every pinned
+    member once; products a rule adds are not members and follow the pinned ones."""
+    _ = request
+    _ = payload
+    try:
+        return await service.reorder_members(db, collection_id, body.product_ids)
+    except CollectionNotFoundError as exc:
+        raise _error(status.HTTP_404_NOT_FOUND, "collection_not_found", str(exc)) from exc
+    except MemberOrderMismatchError as exc:
+        raise _error(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "member_order_mismatch", str(exc)
+        ) from exc
+
+
+@router.patch("/collections/{collection_id}", response_model=CollectionResponse)
+@limit("default")
+async def update_collection(
+    request: Request,
+    collection_id: UUID,
+    body: CollectionUpdate,
+    payload: TokenPayload = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> CollectionResponse:
+    """Rename, re-slug, or change the rule (null removes it). A rule change that would add or
+    drop live products answers 409 `collection_change_unconfirmed` with the counts in `meta`;
+    repeat it with `confirm: true` to apply. Old slugs stop resolving."""
+    _ = request
+    _ = payload
+    try:
+        return await service.update_collection(db, collection_id, body)
+    except CollectionNotFoundError as exc:
+        raise _error(status.HTTP_404_NOT_FOUND, "collection_not_found", str(exc)) from exc
+    except SlugConflictError as exc:
+        raise _error(status.HTTP_409_CONFLICT, "slug_conflict", str(exc)) from exc
+    except CollectionChangeUnconfirmedError as exc:
+        raise AppError(
+            status.HTTP_409_CONFLICT, "collection_change_unconfirmed", str(exc), meta=exc.meta
+        ) from exc
+
+
+@router.delete("/collections/{collection_id}", status_code=204)
+@limit("default")
+async def delete_collection(
+    request: Request,
+    collection_id: UUID,
+    payload: TokenPayload = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    """Delete the collection and its pinned members; the products are untouched."""
+    _ = request
+    _ = payload
+    try:
+        await service.delete_collection(db, collection_id)
+    except CollectionNotFoundError as exc:
+        raise _error(status.HTTP_404_NOT_FOUND, "collection_not_found", str(exc)) from exc
 
 
 @router.post("/media/upload-grant", response_model=UploadGrantResponse)

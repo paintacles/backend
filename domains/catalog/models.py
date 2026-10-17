@@ -146,10 +146,21 @@ class Collection(IdMixin, TimestampMixin, Base):
         order_by="CollectionMember.position",
     )
 
+    # Pinned-member count, filled in by the service whenever a collection is returned
+    # (not a column, and not kept fresh: read it right after the service sets it).
+    member_count: int = 0
+
     @property
     def smart(self) -> bool:
-        """Rule-driven (membership computed) vs manual (explicit members). Never both."""
+        """Has a rule: its products are computed (and any pinned members are added to them)."""
         return self.rule is not None
+
+    @property
+    def kind(self) -> str:
+        """manual: pinned members only. smart: rule only. hybrid: the rule plus pinned members."""
+        if self.rule is None:
+            return "manual"
+        return "hybrid" if self.member_count else "smart"
 
 
 class CollectionMember(IdMixin, Base):

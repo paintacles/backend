@@ -142,13 +142,26 @@ class CollectionNotFoundError(Exception):
         self.ref = ref
 
 
-class CollectionIsSmartError(Exception):
-    def __init__(self, collection_id: UUID) -> None:
+class CollectionChangeUnconfirmedError(Exception):
+    """A rule change would add or drop live products and was not confirmed."""
+
+    def __init__(self, kind_from: str, kind_to: str, added: int, removed: int) -> None:
         super().__init__(
-            f"collection {collection_id} is rule-driven: its products are computed, "
-            "not added by hand"
+            f"this change turns a {kind_from} collection into a {kind_to} one: "
+            f"{added} live product(s) would appear and {removed} would disappear. "
+            "Repeat it with confirm: true to apply it"
         )
-        self.collection_id = collection_id
+        self.meta = {
+            "kind_from": kind_from,
+            "kind_to": kind_to,
+            "products_added": added,
+            "products_removed": removed,
+        }
+
+
+class MemberOrderMismatchError(Exception):
+    def __init__(self) -> None:
+        super().__init__("product_ids must list every pinned member of the collection exactly once")
 
 
 class MemberNotFoundError(Exception):
