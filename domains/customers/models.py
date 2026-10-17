@@ -117,6 +117,11 @@ class AuthSession(IdMixin, TimestampMixin, Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     revoked_reason: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    # What the customer sees in their device list. Only a label like "Chrome on Windows" is
+    # kept (never the raw User-Agent); the address is where the session last refreshed from.
+    device: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    ip_address: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class AuthToken(IdMixin, TimestampMixin, Base):

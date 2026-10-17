@@ -124,6 +124,7 @@ async def export_data(db: AsyncSession, customer_id: UUID, password: str) -> dic
         .all()
     )
     payment_order = {p.id: numbers.get(p.order_id) for p in payments}
+    devices = await account_service.list_sessions(db, customer.id)
 
     document = {
         "exported_at": datetime.now(UTC).isoformat(),
@@ -190,6 +191,15 @@ async def export_data(db: AsyncSession, customer_id: UUID, password: str) -> dic
         "saved_cards": [
             {"last4": c.last4, "expiry_month": c.expiry_month, "expiry_year": c.expiry_year}
             for c in cards
+        ],
+        "signed_in_devices": [
+            {
+                "device": d.device,
+                "ip_address": d.ip_address,
+                "signed_in_at": _iso(d.created_at),
+                "last_used_at": _iso(d.last_used_at),
+            }
+            for d in devices
         ],
         "staff_access_to_personal_data": [
             {"field": entry.field, "at": _iso(entry.created_at)} for entry in looked

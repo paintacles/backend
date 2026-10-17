@@ -117,12 +117,21 @@ async def log_access(db: AsyncSession, customer_id: UUID, admin_actor: str, fiel
 
 
 async def create_session(
-    db: AsyncSession, customer_id: UUID, refresh_hash: str, now: datetime, expires_at: datetime
+    db: AsyncSession,
+    customer_id: UUID,
+    refresh_hash: str,
+    now: datetime,
+    expires_at: datetime,
+    device: str | None = None,
+    ip_address: str | None = None,
 ) -> AuthSession:
     row = AuthSession(
         customer_id=customer_id,
         refresh_hash=refresh_hash,
         expires_at=expires_at,
+        device=device,
+        ip_address=ip_address,
+        last_used_at=now,
         created_at=now,
         updated_at=now,
     )
@@ -156,7 +165,12 @@ async def session_is_live(
 
 
 async def rotate_refresh(
-    db: AsyncSession, old_hash: str, new_hash: str, now: datetime, expires_at: datetime
+    db: AsyncSession,
+    old_hash: str,
+    new_hash: str,
+    now: datetime,
+    expires_at: datetime,
+    ip_address: str | None = None,
 ) -> tuple[UUID, UUID] | None:
     """Swap the refresh hash atomically; only one of two concurrent callers wins. Returns
     (session_id, customer_id) for the winner, None when the token is unknown, spent, revoked
@@ -173,12 +187,30 @@ async def rotate_refresh(
             prev_refresh_hash=old_hash,
             rotated_at=now,
             expires_at=expires_at,
+            last_used_at=now,
+            ip_address=func.coalesce(ip_address, AuthSession.ip_address),
             updated_at=now,
         )
         .returning(AuthSession.id, AuthSession.customer_id)
     )
     row = result.first()
     return (row.id, row.customer_id) if row else None
+
+
+async def list_live_sessions(
+    db: AsyncSession, customer_id: UUID, now: datetime, limit: int = 50
+) -> list[AuthSession]:
+    result = await db.execute(
+        select(AuthSession)
+        .where(
+            AuthSession.customer_id == customer_id,
+            AuthSession.revoked_at.is_(None),
+            AuthSession.expires_at > now,
+        )
+        .order_by(func.coalesce(AuthSession.last_used_at, AuthSession.created_at).desc())
+        .limit(limit)
+    )
+    return list(result.scalars())
 
 
 async def get_session_by_prev_hash(db: AsyncSession, prev_hash: str) -> AuthSession | None:

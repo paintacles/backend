@@ -56,6 +56,14 @@ RESEND_COOLDOWN = timedelta(seconds=60)
 
 
 @dataclass(frozen=True)
+class ClientInfo:
+    """Where a sign-in came from: a device label (never the raw User-Agent) and an address."""
+
+    device: str | None = None
+    ip: str | None = None
+
+
+@dataclass(frozen=True)
 class Tokens:
     access_token: str
     refresh_token: str
@@ -134,23 +142,39 @@ async def check_password(db: AsyncSession, customer: Customer, password: str) ->
 # -- sessions ------------------------------------------------------------------------------
 
 
-async def start_session(db: AsyncSession, customer_id: UUID) -> Tokens:
+async def start_session(
+    db: AsyncSession, customer_id: UUID, client: ClientInfo | None = None
+) -> Tokens:
     now = datetime.now(UTC)
+    client = client or ClientInfo()
     await repository.purge_dead_sessions(db, customer_id, now)
     refresh = _new_secret()
     row = await repository.create_session(
-        db, customer_id, _digest(refresh), now, now + timedelta(days=refresh_token_days())
+        db,
+        customer_id,
+        _digest(refresh),
+        now,
+        now + timedelta(days=refresh_token_days()),
+        device=client.device,
+        ip_address=client.ip,
     )
     access, expires_in = _access(customer_id, row.id)
     return Tokens(access, refresh, expires_in)
 
 
-async def refresh_session(db: AsyncSession, refresh_token: str) -> Tokens:
+async def refresh_session(
+    db: AsyncSession, refresh_token: str, client: ClientInfo | None = None
+) -> Tokens:
     now = datetime.now(UTC)
     old = _digest(refresh_token)
     fresh = _new_secret()
     won = await repository.rotate_refresh(
-        db, old, _digest(fresh), now, now + timedelta(days=refresh_token_days())
+        db,
+        old,
+        _digest(fresh),
+        now,
+        now + timedelta(days=refresh_token_days()),
+        ip_address=client.ip if client else None,
     )
     if won is None:
         stale = await repository.get_session_by_prev_hash(db, old)
@@ -177,6 +201,19 @@ def _aware(moment: datetime) -> datetime:
 
 async def end_session(db: AsyncSession, customer_id: UUID, session_id: UUID) -> None:
     await repository.revoke_sessions(db, customer_id, datetime.now(UTC), "logout", only=session_id)
+
+
+async def list_sessions(db: AsyncSession, customer_id: UUID) -> list:
+    return await repository.list_live_sessions(db, customer_id, datetime.now(UTC))
+
+
+async def revoke_device(db: AsyncSession, customer_id: UUID, session_id: UUID) -> bool:
+    """End one signed-in device. False when it is not one of this customer's live sessions."""
+    now = datetime.now(UTC)
+    if not await repository.session_is_live(db, session_id, customer_id, now):
+        return False
+    await repository.revoke_sessions(db, customer_id, now, "device_revoked", only=session_id)
+    return True
 
 
 async def end_all_sessions(db: AsyncSession, customer_id: UUID) -> None:

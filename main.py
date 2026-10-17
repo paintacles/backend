@@ -42,6 +42,7 @@ from domains.orders.router import router as orders_router
 from domains.payments.admin_router import router as payments_admin_router
 from domains.payments.router import router as payments_router
 from domains.webhooks.router import router as webhooks_router
+from shared.notify import assert_notifier_safe
 
 configure_logging(os.getenv("LOG_LEVEL", "INFO"))
 log = get_logger("paintacles.main")
@@ -50,6 +51,7 @@ log = get_logger("paintacles.main")
 assert_payment_provider_safe()
 assert_pii_key_safe()
 assert_frontend_url_safe()
+assert_notifier_safe()
 
 if dsn := os.getenv("SENTRY_DSN", ""):
     sentry_sdk.init(
