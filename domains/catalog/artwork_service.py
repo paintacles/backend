@@ -28,6 +28,7 @@ from domains.catalog.errors import (
     GrantExpiredError,
     GrantNotFoundError,
     GrantRejectedError,
+    ProductNotFoundError,
     UploadMissingError,
     VariantNotFoundError,
 )
@@ -44,13 +45,15 @@ class ArtworkError(Exception):
 
 
 async def latest_for_owner(
-    db: AsyncSession, owner_type: str, owner_id: UUID
+    db: AsyncSession, owner_type: str, owner_id: UUID, placement: str | None = None
 ) -> ArtworkAsset | None:
+    query = select(ArtworkAsset).where(
+        ArtworkAsset.owner_type == owner_type, ArtworkAsset.owner_id == owner_id
+    )
+    if placement is not None:
+        query = query.where(ArtworkAsset.placement == placement)
     result = await db.execute(
-        select(ArtworkAsset)
-        .where(ArtworkAsset.owner_type == owner_type, ArtworkAsset.owner_id == owner_id)
-        .order_by(ArtworkAsset.created_at.desc(), ArtworkAsset.id.desc())
-        .limit(1)
+        query.order_by(ArtworkAsset.created_at.desc(), ArtworkAsset.id.desc()).limit(1)
     )
     return result.scalar_one_or_none()
 
@@ -65,17 +68,24 @@ async def _register_revision(
     size: int,
     content_type: str,
     dims: tuple[int, int] | None,
+    placement: str | None = None,
+    source: str = "admin",
+    meta: dict | None = None,
 ) -> tuple[ArtworkAsset, bool]:
     """Record `key` as the owner's newest artwork revision. Returns (asset, created).
+    `placement` scopes "newest" to one print position (product artwork).
 
     If the owner's current artwork already has these exact bytes nothing is
     written (idempotent); otherwise a new revision row is appended, which makes
     it the current artwork, including when the bytes match an OLDER revision.
     """
-    latest = await latest_for_owner(db, owner_type, owner_id)
+    latest = await latest_for_owner(db, owner_type, owner_id, placement)
     if latest is not None and latest.sha256 == digest:
         return latest, False
     asset = ArtworkAsset(
+        placement=placement,
+        source=source,
+        meta=dict(meta or {}),
         owner_type=owner_type,
         owner_id=owner_id,
         storage_key=key,
@@ -99,6 +109,8 @@ async def _require_owner(db: AsyncSession, owner_type: str, owner_id: UUID) -> N
     # owner_id is polymorphic (no FK), so existence is enforced here.
     if owner_type == "variant" and await catalog_repo.get_variant(db, owner_id) is None:
         raise VariantNotFoundError(owner_id)
+    if owner_type == "product" and await catalog_repo.get_product(db, owner_id) is None:
+        raise ProductNotFoundError(owner_id)
 
 
 async def upload_asset(
@@ -107,11 +119,18 @@ async def upload_asset(
     owner_id: UUID,
     data: bytes,
     content_type: str,
+    *,
+    placement: str | None = None,
+    source: str = "admin",
+    meta: dict | None = None,
+    check_owner: bool = True,
 ) -> ArtworkAsset:
+    """`check_owner=False` is for callers that already hold the owner row (the sync)."""
     extension = r2.validate_upload(data, content_type)
-    await _require_owner(db, owner_type, owner_id)  # before any bytes reach storage
+    if check_owner:
+        await _require_owner(db, owner_type, owner_id)  # before any bytes reach storage
     digest = hashlib.sha256(data).hexdigest()
-    latest = await latest_for_owner(db, owner_type, owner_id)
+    latest = await latest_for_owner(db, owner_type, owner_id, placement)
     if latest is not None and latest.sha256 == digest:
         return latest  # the owner's current artwork is these exact bytes: idempotent
     # Raster files must be big enough to print (and readable at all) before a byte
@@ -130,8 +149,47 @@ async def upload_asset(
         size=len(data),
         content_type=content_type,
         dims=dims,
+        placement=placement,
+        source=source,
+        meta=meta,
     )
     return asset
+
+
+# --- product artwork: one current file per print position ----------------------------------
+
+PLACEMENT_PATTERN = r"^[a-z0-9_]{1,32}$"
+
+
+def current_by_placement(revisions: list[ArtworkAsset]) -> list[ArtworkAsset]:
+    """The newest revision per placement, in placement order. `revisions` is any
+    mix of a product's artwork rows."""
+    newest: dict[str, ArtworkAsset] = {}
+    for row in sorted(revisions, key=lambda r: (r.created_at, str(r.id)), reverse=True):
+        if row.placement is not None:
+            newest.setdefault(row.placement, row)
+    return [newest[p] for p in sorted(newest)]
+
+
+async def current_for_product(db: AsyncSession, product_id: UUID) -> list[ArtworkAsset]:
+    rows = (
+        await db.execute(
+            select(ArtworkAsset).where(
+                ArtworkAsset.owner_type == "product", ArtworkAsset.owner_id == product_id
+            )
+        )
+    ).scalars()
+    return current_by_placement(list(rows))
+
+
+async def upload_product_artwork(
+    db: AsyncSession, product_id: UUID, placement: str, data: bytes, content_type: str
+) -> ArtworkAsset:
+    """Admin upload: becomes the current file for `placement` and, being newer, wins
+    over anything the provider sync fetched."""
+    return await upload_asset(
+        db, "product", product_id, data, content_type, placement=placement, source="admin"
+    )
 
 
 # --- direct-to-storage uploads: grant, then finalize ------------------------------------

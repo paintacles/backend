@@ -20,6 +20,8 @@ from pydantic import (
     model_validator,
 )
 
+from domains.catalog.artwork_schemas import ProductArtworkResponse
+
 SLUG_PATTERN = r"^[a-z0-9]+(?:-[a-z0-9]+)*$"
 
 # Postgres INT4 ceiling: price/position columns are Integer, so anything larger
@@ -262,6 +264,10 @@ class ProductResponse(BaseModel):
     metafields: dict
     variants: list[VariantResponse] = Field(default_factory=list)
     images: list[ImageResponse] = Field(default_factory=list)
+    # The print files themselves, not the mockups in `images`. Admin views only.
+    has_artwork: bool = False
+    artwork: list[ProductArtworkResponse] = Field(default_factory=list)
+    artwork_missing_placements: list[str] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
 
