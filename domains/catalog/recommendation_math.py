@@ -35,6 +35,20 @@ VIEW_WEIGHT = 0.02
 VIEW_CAP = 200.0
 
 
+# Refund rate. A refund counts against a product by how much it says about the product:
+# a defect or a lost parcel in full, a change of mind at half, and a cancel before production
+# not at all (nothing was made, so nothing is learned about the product).
+REFUND_REASON_WEIGHT = {
+    "defect": 1.0,
+    "lost": 1.0,
+    "preference": 0.5,
+    "cancel_pre_production": 0.0,
+}
+# The rate is smoothed toward the catalog average as if each product had this many extra
+# sales at that average, so one refund on two sales does not condemn a product.
+SMOOTHING_UNITS = 10.0
+
+
 def age_days(since: date, today: date) -> int:
     return max(0, (today - since).days)
 
@@ -114,19 +128,58 @@ def blend(
     return ranked
 
 
+def refund_weight(reason: str) -> float:
+    return REFUND_REASON_WEIGHT.get(reason, 1.0)
+
+
+def refund_rate(units: float, refunds: float, prior: float) -> float:
+    """Refunded share of sales, smoothed toward `prior` (the catalog average). Both counts
+    must be as of the same day; they fade at the same speed, so the rate of a product that
+    stops selling drifts back to the average instead of staying condemned forever."""
+    units, refunds = max(0.0, units), max(0.0, refunds)
+    return min(1.0, (refunds + SMOOTHING_UNITS * prior) / (units + SMOOTHING_UNITS))
+
+
+def is_held_back(
+    units: float,
+    refunds: float,
+    prior: float,
+    *,
+    min_units: float,
+    min_rate: float,
+    multiple: float,
+) -> bool:
+    """High enough, often enough, and unusual for this catalog: all three, so a small shop
+    with a high average, or a product with a handful of sales, is not flagged by accident."""
+    if units < min_units:
+        return False
+    rate = refund_rate(units, refunds, prior)
+    return rate >= min_rate and rate >= multiple * prior
+
+
 @dataclass(frozen=True)
 class Counters:
     orders: float
     trend: float
     views: float
     as_of: date
+    units: float = 0.0
+    refunds: float = 0.0
 
 
 def add_events(
-    counters: Counters, day: date, *, orders: float = 0.0, trend: float = 0.0, views: float = 0.0
+    counters: Counters,
+    day: date,
+    *,
+    orders: float = 0.0,
+    trend: float = 0.0,
+    views: float = 0.0,
+    units: float = 0.0,
+    refunds: float = 0.0,
 ) -> Counters:
-    """Bring all three counters to the later of their date and `day`, then add what happened
-    on `day`. Used for a sale (orders and trend) and for viewings (views)."""
+    """Bring all the counters to the later of their date and `day`, then add what happened
+    on `day`. Used for a sale (orders, trend, units), a refund (refunds, dated by the sale it
+    refunds so it cancels that sale's weight exactly) and viewings (views)."""
     ref = max(counters.as_of, day)
     return Counters(
         decay(counters.orders, counters.as_of, ref, HALF_LIFE_ORDERS_DAYS)
@@ -136,4 +189,8 @@ def add_events(
         decay(counters.views, counters.as_of, ref, HALF_LIFE_TREND_DAYS)
         + decay(views, day, ref, HALF_LIFE_TREND_DAYS),
         ref,
+        decay(counters.units, counters.as_of, ref, HALF_LIFE_ORDERS_DAYS)
+        + decay(units, day, ref, HALF_LIFE_ORDERS_DAYS),
+        decay(counters.refunds, counters.as_of, ref, HALF_LIFE_ORDERS_DAYS)
+        + decay(refunds, day, ref, HALF_LIFE_ORDERS_DAYS),
     )
