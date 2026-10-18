@@ -14,7 +14,4 @@ Total {{ subtotal }}, before shipping and tax. Prices are as they are today.
 
 {{ link|safe_url }}
 {% endif %}
-{% if unsubscribe_url|safe_url %}
-
-Stop these emails: {{ unsubscribe_url|safe_url }}
-{% endif %}
+{% include "partials/marketing_footer.txt.j2" %}

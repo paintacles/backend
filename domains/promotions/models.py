@@ -143,9 +143,10 @@ class Promotion(IdMixin, TimestampMixin, Base):
     # Admin only, never returned to a customer. What a customer must have done to qualify.
     qualification: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     max_discoveries: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    # Tell the customers it applies to when it goes live. The sweep sends the emails in batches:
+    # The admin's tick: email the customers it applies to when it goes live (and remind them
+    # halfway and 48 hours before the end). The sweep sends the announcement in batches:
     # `announce_cursor` is the last customer reached, `announced_at` is when it finished.
-    announce: Mapped[bool] = mapped_column(
+    send_email: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="false"
     )
     announce_cursor: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
