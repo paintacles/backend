@@ -363,6 +363,21 @@ def admin_allowed_networks(
     ]
 
 
+def refund_guard_min_units() -> int:
+    """Sales (faded over time) a product needs before its refund rate can hold it back."""
+    return _env_int("REFUND_GUARD_MIN_UNITS", 10, 1, 100_000)
+
+
+def refund_guard_min_percent() -> int:
+    """Refund rate, in percent, a product must reach before it is held back from recommendations."""
+    return _env_int("REFUND_GUARD_MIN_PERCENT", 15, 1, 100)
+
+
+def refund_guard_multiple() -> int:
+    """...and it must also be this many times the catalog's average refund rate."""
+    return _env_int("REFUND_GUARD_MULTIPLE", 3, 1, 100)
+
+
 def notify_alert_threshold() -> int:
     """Failed emails within an hour at which the health sweep raises an error-level alert."""
     return _env_int("NOTIFY_ALERT_THRESHOLD", 5, 1, 10_000)

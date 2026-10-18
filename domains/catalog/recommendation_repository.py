@@ -29,6 +29,7 @@ from domains.orders.models import (
     OrderItem,
     OrderStatus,
 )
+from domains.payments.models import Payment, RefundRequest, RefundRequestStatus
 
 # A paid order counts while it is still a sale: not cancelled, not refunded.
 COUNTED = (OrderStatus.PAID, OrderStatus.ROUTED, OrderStatus.FULFILLED)
@@ -133,6 +134,95 @@ async def order_products(db: AsyncSession, order_ids: list[UUID]) -> dict[UUID, 
             if product_id not in seen:
                 seen.append(product_id)
     return found
+
+
+async def order_units(db: AsyncSession, order_ids: list[UUID]) -> dict[UUID, dict[UUID, int]]:
+    """Units of each product in each order. Lines whose variant has been deleted have no
+    product and are skipped."""
+    found: dict[UUID, dict[UUID, int]] = {}
+    for start in range(0, len(order_ids), CHUNK):
+        rows = await db.execute(
+            select(OrderItem.order_id, Variant.product_id, func.sum(OrderItem.quantity))
+            .join(Variant, Variant.id == OrderItem.variant_id)
+            .where(OrderItem.order_id.in_(order_ids[start : start + CHUNK]))
+            .group_by(OrderItem.order_id, Variant.product_id)
+        )
+        for order_id, product_id, quantity in rows:
+            found.setdefault(order_id, {})[product_id] = int(quantity or 0)
+    return found
+
+
+# --- refunds ------------------------------------------------------------------------------
+
+
+async def approved_refunds(
+    db: AsyncSession, after: tuple[datetime, UUID] | None, limit: int
+) -> list[tuple[UUID, datetime, int, str, UUID, int]]:
+    """(request_id, decided_at, amount, reason, order_id, order_total) of approved refunds
+    strictly after the bookmark, oldest decision first."""
+    query = (
+        select(
+            RefundRequest.id,
+            RefundRequest.decided_at,
+            RefundRequest.amount_minor,
+            RefundRequest.reason,
+            Payment.order_id,
+            Order.total_minor,
+        )
+        .join(Payment, Payment.id == RefundRequest.payment_id)
+        .join(Order, Order.id == Payment.order_id)
+        .where(
+            RefundRequest.status == RefundRequestStatus.APPROVED,
+            RefundRequest.decided_at.is_not(None),
+        )
+        .order_by(RefundRequest.decided_at, RefundRequest.id)
+        .limit(limit)
+    )
+    if after is not None:
+        query = query.where(
+            sa.tuple_(RefundRequest.decided_at, RefundRequest.id) > sa.tuple_(after[0], after[1])
+        )
+    return [tuple(row) for row in await db.execute(query)]
+
+
+async def first_paid(db: AsyncSession, order_ids: list[UUID]) -> dict[UUID, tuple[datetime, UUID]]:
+    """When each order was first paid, with the event id (the order the count step walks in)."""
+    found: dict[UUID, tuple[datetime, UUID]] = {}
+    for start in range(0, len(order_ids), CHUNK):
+        rows = await db.execute(
+            select(OrderEvent.order_id, OrderEvent.created_at, OrderEvent.id).where(
+                OrderEvent.kind == OrderEventKind.PAID,
+                OrderEvent.order_id.in_(order_ids[start : start + CHUNK]),
+            )
+        )
+        for order_id, at, event_id in rows:
+            key = (at, event_id)
+            if order_id not in found or key < found[order_id]:
+                found[order_id] = key
+    return found
+
+
+async def held_back_ids(db: AsyncSession, ids: list[UUID]) -> set[UUID]:
+    """Of these products, the ones whose refund rate keeps them out of recommendations."""
+    if not ids:
+        return set()
+    rows = await db.execute(
+        select(ProductStats.product_id).where(
+            ProductStats.product_id.in_(ids), ProductStats.held_back.is_(True)
+        )
+    )
+    return set(rows.scalars())
+
+
+async def refund_rows(db: AsyncSession) -> list[ProductStats]:
+    """Every stats row that has sales or refunds or is held back: what the daily sweep
+    re-judges. Rows with none of those cannot matter."""
+    rows = await db.execute(
+        select(ProductStats).where(
+            sa.or_(ProductStats.units_w > 0, ProductStats.refund_w > 0, ProductStats.held_back)
+        )
+    )
+    return list(rows.scalars())
 
 
 async def load_stats(db: AsyncSession, product_ids: set[UUID]) -> dict[UUID, ProductStats]:
@@ -389,9 +479,17 @@ async def live_ids(db: AsyncSession, ids: list[UUID]) -> set[UUID]:
 
 
 async def newest_live(db: AsyncSession, exclude: set[UUID], limit: int) -> list[UUID]:
+    """The newest buyable products, never one held back for its refund rate (a new product
+    has no sales, so this only matters for an old one that was recently re-listed)."""
     query = (
         select(Product.id)
-        .where(Product.status == ProductStatus.ACTIVE, collection_rules.has_sellable_variant())
+        .where(
+            Product.status == ProductStatus.ACTIVE,
+            collection_rules.has_sellable_variant(),
+            ~sa.exists().where(
+                ProductStats.product_id == Product.id, ProductStats.held_back.is_(True)
+            ),
+        )
         .order_by(Product.created_at.desc(), Product.id.desc())
         .limit(limit)
     )
@@ -556,7 +654,87 @@ async def status_counts(db: AsyncSession) -> dict:
         )
         or 0,
         "pairs": await db.scalar(select(func.count()).select_from(ProductPair)) or 0,
+        "held_back_products": await db.scalar(
+            select(func.count()).select_from(ProductStats).where(ProductStats.held_back.is_(True))
+        )
+        or 0,
     }
+
+
+async def quality_rows(db: AsyncSession) -> list[tuple[ProductStats, str, str, str, str]]:
+    """Every product with refunds (or held back) with what the admin list shows of it:
+    (stats, title, slug, uid, status)."""
+    rows = await db.execute(
+        select(ProductStats, Product.title, Product.slug, Product.uid, Product.status)
+        .join(Product, Product.id == ProductStats.product_id)
+        .where(sa.or_(ProductStats.refund_w > 0, ProductStats.held_back.is_(True)))
+    )
+    return [(s, t, slug, uid, st.value) for s, t, slug, uid, st in rows]
+
+
+async def product_refunds(
+    db: AsyncSession, product_id: UUID, since: datetime, limit: int
+) -> list[tuple[str, float, dict[UUID | None, tuple[str, int]]]]:
+    """Approved refunds since `since` on orders that contain this product, newest first:
+    (reason, share of the order refunded, {variant_id: (title, quantity)}) for its lines."""
+    lines = (
+        select(OrderItem.order_id)
+        .join(Variant, Variant.id == OrderItem.variant_id)
+        .where(Variant.product_id == product_id)
+    )
+    refunds = await db.execute(
+        select(
+            RefundRequest.reason,
+            RefundRequest.amount_minor,
+            Order.total_minor,
+            Order.id,
+        )
+        .join(Payment, Payment.id == RefundRequest.payment_id)
+        .join(Order, Order.id == Payment.order_id)
+        .where(
+            RefundRequest.status == RefundRequestStatus.APPROVED,
+            RefundRequest.decided_at >= since,
+            Order.id.in_(lines),
+        )
+        .order_by(RefundRequest.decided_at.desc(), RefundRequest.id)
+        .limit(limit)
+    )
+    found = refunds.all()
+    order_ids = list({row[3] for row in found})
+    per_order: dict[UUID, dict[UUID | None, tuple[str, int]]] = {}
+    for start in range(0, len(order_ids), CHUNK):
+        rows = await db.execute(
+            select(OrderItem.order_id, OrderItem.variant_id, OrderItem.title, OrderItem.quantity)
+            .join(Variant, Variant.id == OrderItem.variant_id)
+            .where(
+                Variant.product_id == product_id,
+                OrderItem.order_id.in_(order_ids[start : start + CHUNK]),
+            )
+        )
+        for order_id, variant_id, title, quantity in rows:
+            title_so_far, qty = per_order.setdefault(order_id, {}).get(variant_id, (title, 0))
+            per_order[order_id][variant_id] = (title_so_far, qty + quantity)
+    return [
+        (reason, min(1.0, amount / total) if total > 0 else 0.0, per_order.get(order_id, {}))
+        for reason, amount, total, order_id in found
+    ]
+
+
+async def variant_sales(
+    db: AsyncSession, product_id: UUID, since: datetime
+) -> dict[UUID, tuple[str, int]]:
+    """Units sold per variant of this product since `since`, on orders that were paid (and
+    may have been refunded since): the denominator beside a variant's refunds."""
+    paid = select(OrderEvent.order_id).where(
+        OrderEvent.kind == OrderEventKind.PAID, OrderEvent.created_at >= since
+    )
+    rows = await db.execute(
+        select(Variant.id, Variant.title, func.sum(OrderItem.quantity))
+        .join(OrderItem, OrderItem.variant_id == Variant.id)
+        .where(Variant.product_id == product_id, OrderItem.order_id.in_(paid))
+        .group_by(Variant.id, Variant.title)
+    )
+    return {vid: (title, int(total or 0)) for vid, title, total in rows}
 
 
 async def backlog(db: AsyncSession, state: RecommendationState | None, before: datetime) -> int:
