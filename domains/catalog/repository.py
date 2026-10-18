@@ -27,6 +27,7 @@ from domains.catalog.models import (
     VariantPriceChange,
 )
 from shared.fx import FxRate
+from shared.handles import new_uid
 
 _DETAIL = (
     selectinload(Product.variants),
@@ -49,8 +50,8 @@ async def get_product(
     return result.scalar_one_or_none()
 
 
-async def get_product_by_slug(db: AsyncSession, slug: str) -> Product | None:
-    result = await db.execute(select(Product).options(*_DETAIL).where(Product.slug == slug))
+async def get_product_by_uid(db: AsyncSession, uid: str) -> Product | None:
+    result = await db.execute(select(Product).options(*_DETAIL).where(Product.uid == uid))
     return result.scalar_one_or_none()
 
 
@@ -118,10 +119,14 @@ async def get_variant(db: AsyncSession, variant_id: UUID) -> Variant | None:
     return result.scalar_one_or_none()
 
 
-async def slug_exists(db: AsyncSession, slug: str) -> bool:
-    return (
-        await db.execute(select(Product.id).where(Product.slug == slug).limit(1))
-    ).scalar_one_or_none() is not None
+async def free_uid(db: AsyncSession, model: type[Product | Collection]) -> str:
+    """A uid no row of `model` has. The unique index still decides a race, which at 8.5e11
+    ids is a one-in-a-million event that surfaces as a retryable error."""
+    while True:
+        uid = new_uid()
+        taken = await db.scalar(select(model.id).where(model.uid == uid).limit(1))
+        if taken is None:
+            return uid
 
 
 async def skus_exist(db: AsyncSession, skus: list[str]) -> set[str]:
@@ -199,12 +204,6 @@ async def get_member(
     return result.scalar_one_or_none()
 
 
-async def collection_slug_exists(db: AsyncSession, slug: str) -> bool:
-    return (
-        await db.execute(select(Collection.id).where(Collection.slug == slug).limit(1))
-    ).scalar_one_or_none() is not None
-
-
 async def list_price_changes(
     db: AsyncSession, variant_id: UUID, limit: int, offset: int
 ) -> tuple[list[VariantPriceChange], int]:
@@ -222,8 +221,8 @@ async def list_price_changes(
     return list(rows), total or 0
 
 
-async def get_collection_by_slug(db: AsyncSession, slug: str) -> Collection | None:
-    result = await db.execute(select(Collection).where(Collection.slug == slug))
+async def get_collection_by_uid(db: AsyncSession, uid: str) -> Collection | None:
+    result = await db.execute(select(Collection).where(Collection.uid == uid))
     return result.scalar_one_or_none()
 
 

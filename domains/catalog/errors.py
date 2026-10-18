@@ -9,12 +9,6 @@ class ProductNotFoundError(Exception):
         self.product_id = product_id
 
 
-class SlugConflictError(Exception):
-    def __init__(self, slug: str) -> None:
-        super().__init__(f"slug already taken: {slug}")
-        self.slug = slug
-
-
 class SkuConflictError(Exception):
     def __init__(self, sku: str) -> None:
         super().__init__(f"sku already taken: {sku}")

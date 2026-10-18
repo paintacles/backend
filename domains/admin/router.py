@@ -153,7 +153,6 @@ async def printify_import(
         ProductNotFoundError,
         ProviderPayloadError,
         SkuConflictError,
-        SlugConflictError,
     )
 
     try:
@@ -165,7 +164,7 @@ async def printify_import(
             actor=f"admin:{admin.id}",
             mirror_images=body.mirror_images,
         )
-    except (SlugConflictError, SkuConflictError) as exc:
+    except SkuConflictError as exc:
         raise AppError(status.HTTP_409_CONFLICT, "sync_conflict", str(exc)) from exc
     except ProviderPayloadError as exc:
         raise AppError(
