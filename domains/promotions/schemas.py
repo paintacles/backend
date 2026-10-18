@@ -8,6 +8,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from domains.promotions.qualification import LOYALTY_TYPES, Qualification
 from domains.promotions.rules import LIMITED_NOTICE
 
 CODE_PATTERN = re.compile(r"^[A-Z0-9][A-Z0-9_-]{2,31}$")
@@ -58,16 +59,49 @@ class TermsIn(BaseModel):
         return self
 
 
+def check_audience(
+    audience: str, qualification: Qualification | None, max_discoveries: int | None, announce: bool
+) -> None:
+    """What each audience needs and forbids. Raises ValueError with a plain reason."""
+    if audience in ("public", "personal"):
+        if qualification is not None:
+            raise ValueError(f"a {audience} promotion has no qualification")
+        if max_discoveries is not None:
+            raise ValueError("max_discoveries applies to eggs only")
+    if audience in ("qualified", "loyalty") and qualification is None:
+        raise ValueError(f"a {audience} promotion needs a qualification")
+    if audience in ("qualified", "loyalty", "public", "personal") and max_discoveries is not None:
+        raise ValueError("max_discoveries applies to eggs only")
+    if audience == "egg" and max_discoveries is None:
+        raise ValueError("an egg needs max_discoveries (1 to 1000)")
+    if audience == "loyalty" and qualification is not None:
+        wrong = sorted({r.type for r in qualification.rules} - LOYALTY_TYPES)
+        if wrong:
+            raise ValueError(
+                "loyalty rewards are for milestones and frequency; these rules are not allowed: "
+                + ", ".join(wrong)
+            )
+    if announce and audience not in ("public", "qualified"):
+        raise ValueError("announce applies to public and qualified promotions only")
+
+
 class PromotionCreate(TermsIn):
     name: str = Field(..., min_length=1, max_length=120)
     title: str = Field(..., min_length=1, max_length=120)
     description: str | None = Field(None, max_length=500)
     code: str | None = Field(None, max_length=40)
-    audience: Literal["public", "personal"]
+    audience: Literal["public", "qualified", "loyalty", "egg", "personal"]
     starts_at: datetime | None = None
     ends_at: datetime = Field(..., description="Required. The promotion always ends.")
     total_cap: int | None = Field(None, ge=1, le=10_000_000)
     per_customer_cap: int = Field(1, ge=1, le=1000)
+    # Admin only. Who qualifies (required for qualified and loyalty; optional for an egg, where
+    # none means "anyone who enters the code"; not allowed for public and personal).
+    qualification: Qualification | None = None
+    # Eggs only: how many customers may discover it (1 to 1000).
+    max_discoveries: int | None = Field(None, ge=1, le=1000)
+    # Email the customers it applies to when it goes live (public and qualified only).
+    announce: bool = False
 
     @field_validator("name", "title")
     @classmethod
@@ -97,6 +131,7 @@ class PromotionCreate(TermsIn):
             raise ValueError("this audience is applied by a code: give one")
         if self.starts_at is not None and self.ends_at <= self.starts_at:
             raise ValueError("ends_at must be after starts_at")
+        check_audience(self.audience, self.qualification, self.max_discoveries, self.announce)
         return self
 
 
@@ -162,6 +197,8 @@ class PromotionResponse(BaseModel):
     activated_at: datetime | None
     qualification: dict | None
     max_discoveries: int | None
+    announce: bool
+    announced_at: datetime | None
     max_window_days: int
     created_by: str
     created_at: datetime
@@ -181,6 +218,11 @@ class AudienceResponse(BaseModel):
     audience: str
     state: str
     qualifying_now: int | None
+    # Of those, how many have agreed to promotional email (the ones an announcement can reach).
+    emailable: int | None = None
+    # Eggs: discoveries made and left.
+    discovered: int | None = None
+    discoveries_left: int | None = None
     granted: int
     unused: int
     held: int

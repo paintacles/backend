@@ -165,6 +165,22 @@ async def enqueue_order_cancelled(
     )
 
 
+async def enqueue_promotion_email(
+    db: AsyncSession,
+    *,
+    template: str,
+    dedupe: str,
+    customer_id: uuid.UUID,
+    to_email: str,
+    to_name: str,
+    context: dict,
+) -> None:
+    """Promotional mail about an offer or a reward. Promotional, so it goes through the same gate
+    as every optional message: only to a customer who agreed to promotional email, never to a
+    suppressed address, and with its way out in the body and the headers."""
+    await _send(db, dedupe, template, to_email, to_name, {**context, "name": to_name}, customer_id)
+
+
 async def enqueue_receipt(
     db: AsyncSession,
     *,

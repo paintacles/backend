@@ -23,7 +23,7 @@ from domains.catalog import repository as catalog_repo
 from domains.catalog import service as catalog_service
 from domains.catalog.models import Product
 from domains.customers import repository as customers_repo
-from domains.promotions import repository
+from domains.promotions import qualification, repository
 from domains.promotions.errors import (
     CodeInvalidError,
     GrantExistsError,
@@ -57,6 +57,7 @@ from domains.promotions.schemas import (
     PromotionResponse,
     PromotionUpdate,
     TermsIn,
+    check_audience,
     normalize_code,
 )
 from shared.fx import FxRate, convert_usd_minor
@@ -73,6 +74,9 @@ _DEAL_FIELDS = frozenset(
         "scope",
         "scope_ids",
         "starts_at",
+        "qualification",
+        "max_discoveries",
+        "announce",
     }
 )
 _NOT_CLEARABLE = frozenset(
@@ -86,6 +90,7 @@ _NOT_CLEARABLE = frozenset(
         "starts_at",
         "ends_at",
         "per_customer_cap",
+        "announce",
     }
 )
 _TERM_FIELDS = (
@@ -169,6 +174,30 @@ async def _check_scope(db: AsyncSession, scope: str, ids: list[UUID]) -> None:
         raise PromotionScopeError(missing)
 
 
+async def _check_qualification_targets(
+    db: AsyncSession, rule: qualification.Qualification | None
+) -> None:
+    """A rule that names a product or collection must name one that exists."""
+    if rule is None:
+        return
+    from domains.catalog.models import Collection
+
+    missing: list[UUID] = []
+    for item in rule.rules:
+        if isinstance(item, qualification.PurchasedProduct):
+            found = await db.scalar(select(Product.id).where(Product.id == item.product_id))
+            if found is None:
+                missing.append(item.product_id)
+        elif isinstance(item, qualification.PurchasedCollection):
+            found = await db.scalar(
+                select(Collection.id).where(Collection.id == item.collection_id)
+            )
+            if found is None:
+                missing.append(item.collection_id)
+    if missing:
+        raise PromotionScopeError(missing)
+
+
 async def get(db: AsyncSession, promotion_id: UUID, *, for_update: bool = False) -> Promotion:
     promotion = await repository.get(db, promotion_id, for_update=for_update)
     if promotion is None:
@@ -181,6 +210,7 @@ async def create_promotion(db: AsyncSession, data: PromotionCreate, actor: str) 
     starts_at = data.starts_at or now
     check_window(starts_at, data.ends_at, now)
     await _check_scope(db, data.scope, data.scope_ids)
+    await _check_qualification_targets(db, data.qualification)
     assert data.code is not None
     if await repository.code_taken(db, data.code):
         raise PromotionCodeTakenError(data.code)
@@ -201,6 +231,11 @@ async def create_promotion(db: AsyncSession, data: PromotionCreate, actor: str) 
         ends_at=data.ends_at,
         total_cap=data.total_cap,
         per_customer_cap=data.per_customer_cap,
+        qualification=(
+            data.qualification.model_dump(mode="json") if data.qualification is not None else None
+        ),
+        max_discoveries=data.max_discoveries,
+        announce=data.announce,
         status=PromotionStatus.DRAFT.value,
         created_by=actor,
     )
@@ -224,6 +259,10 @@ async def update_promotion(
     ):
         raise PromotionStateError(promotion.id, state_of(promotion, now), "edited")
     sent = data.model_dump(exclude_unset=True)
+    if "qualification" in sent:
+        sent["qualification"] = (
+            data.qualification.model_dump(mode="json") if data.qualification is not None else None
+        )
     if promotion.status != PromotionStatus.DRAFT.value:
         locked = sorted(_DEAL_FIELDS & set(sent))
         if locked:
@@ -247,6 +286,19 @@ async def update_promotion(
                 "; ".join(str(e["msg"]).removeprefix("Value error, ") for e in exc.errors())
             ) from exc
         await _check_scope(db, merged["scope"], merged["scope_ids"])
+    if {"qualification", "max_discoveries", "announce"} & set(sent):
+        merged_q = sent.get("qualification", promotion.qualification)
+        try:
+            check_audience(
+                promotion.audience,
+                qualification.parse(merged_q),
+                sent.get("max_discoveries", promotion.max_discoveries),
+                sent.get("announce", promotion.announce),
+            )
+        except ValueError as exc:
+            raise PromotionTermsError(str(exc)) from exc
+        if "qualification" in sent:
+            await _check_qualification_targets(db, qualification.parse(merged_q))
     starts_at = sent.get("starts_at") or _utc(promotion.starts_at)
     ends_at = sent.get("ends_at") or _utc(promotion.ends_at)
     if "starts_at" in sent or "ends_at" in sent:
@@ -339,8 +391,20 @@ async def usable_grant(
             or _utc(grant.expires_at) <= now
         ):
             raise CodeInvalidError()
+    elif promotion.audience == PromotionAudience.QUALIFIED.value:
+        # One shared code that only works for customers who qualify today. Their coupon (made
+        # when they first apply it) is a record in their wallet, not a requirement.
+        if not await qualification.qualifies(
+            db, qualification.parse(promotion.qualification), customer_id
+        ):
+            raise CodeInvalidError()
+        held = await repository.get_grant(db, promotion.id, customer_id)
+        if held is not None and held.status == GrantStatus.REVOKED.value:
+            raise CodeInvalidError()
+        if held is not None and held.status == GrantStatus.AVAILABLE.value:
+            grant = held
     elif promotion.audience != PromotionAudience.PUBLIC.value:
-        raise CodeInvalidError()  # audiences this build does not serve yet
+        raise CodeInvalidError()
     used, by_customer = await repository.usage(db, promotion.id, customer_id)
     if promotion.total_cap is not None and used >= promotion.total_cap:
         raise CodeInvalidError()
@@ -443,6 +507,22 @@ async def hold(
     order_id: UUID,
     currency: str,
 ) -> PromotionRedemption:
+    if evaluation.grant is None and evaluation.promotion.audience == (
+        PromotionAudience.QUALIFIED.value
+    ):
+        held = await repository.get_grant(db, evaluation.promotion.id, customer_id)
+        if held is None:  # used without being applied first: it is in their wallet now
+            held = await _insert_grant(
+                db,
+                evaluation.promotion,
+                customer_id,
+                source="claimed",
+                reason=None,
+                issued_by=f"customer:{customer_id}",
+                ttl_days=None,
+                now=datetime.now(UTC),
+            )
+        evaluation.grant = held
     redemption = PromotionRedemption(
         promotion_id=evaluation.promotion.id,
         customer_id=customer_id,
@@ -518,16 +598,43 @@ async def issue_grant(
         raise RecipientNotFoundError(customer_id)
     if await repository.get_grant(db, promotion.id, customer_id) is not None:
         raise GrantExistsError(promotion.id, customer_id)
+    return await _insert_grant(
+        db,
+        promotion,
+        customer_id,
+        source=source,
+        reason=reason,
+        issued_by=issued_by,
+        ttl_days=ttl_days,
+        now=now,
+    )
+
+
+async def _insert_grant(
+    db: AsyncSession,
+    promotion: Promotion,
+    customer_id: UUID,
+    *,
+    source: str,
+    reason: str | None,
+    issued_by: str,
+    ttl_days: int | None,
+    now: datetime,
+    status: str = GrantStatus.AVAILABLE.value,
+    used_order_id: UUID | None = None,
+) -> PromotionGrant:
+    """The one place a coupon is made: it lasts `ttl_days` (never more than the configured
+    limit) and never past the promotion's own end."""
     days = min(ttl_days or promotion_max_days(), promotion_max_days())
-    expires_at = min(now + timedelta(days=days), _utc(promotion.ends_at))
     grant = PromotionGrant(
         promotion_id=promotion.id,
         customer_id=customer_id,
         source=source,
         reason=reason,
         issued_by=issued_by,
-        expires_at=expires_at,
-        status=GrantStatus.AVAILABLE.value,
+        expires_at=min(now + timedelta(days=days), _utc(promotion.ends_at)),
+        status=status,
+        used_order_id=used_order_id,
     )
     try:
         async with db.begin_nested():
@@ -535,6 +642,24 @@ async def issue_grant(
     except IntegrityError as exc:
         raise GrantExistsError(promotion.id, customer_id) from exc
     return grant
+
+
+async def claim(db: AsyncSession, promotion: Promotion, customer_id: UUID) -> None:
+    """A customer applied a shared code that qualified them: put it in their wallet (once)."""
+    if promotion.audience != PromotionAudience.QUALIFIED.value:
+        return
+    if await repository.get_grant(db, promotion.id, customer_id) is not None:
+        return
+    await _insert_grant(
+        db,
+        promotion,
+        customer_id,
+        source="claimed",
+        reason=None,
+        issued_by=f"customer:{customer_id}",
+        ttl_days=None,
+        now=datetime.now(UTC),
+    )
 
 
 async def revoke_grant(db: AsyncSession, grant_id: UUID, actor: str) -> PromotionGrant:
@@ -599,15 +724,33 @@ async def wallet(
 
 
 async def audience(db: AsyncSession, promotion_id: UUID) -> AudienceResponse:
+    """How a promotion is doing. Works on a draft as well as a live one, so an admin can see
+    how many customers qualify before activating and how it goes after."""
     promotion = await get(db, promotion_id)
     now = datetime.now(UTC)
     grants = await repository.grant_counts(db, promotion.id)
     redemptions = await repository.redemption_counts(db, promotion.id)
+    rule = qualification.parse(promotion.qualification)
+    qualifying: int | None = None
+    emailable: int | None = None
+    if rule is not None:
+        qualifying = await qualification.count(db, rule)
+        emailable = await qualification.count(db, rule, marketing_only=True)
+    elif promotion.audience == PromotionAudience.PUBLIC.value:
+        emailable = await qualification.count(db, None, marketing_only=True)
+    discovered = sum(grants.values()) if promotion.audience == PromotionAudience.EGG.value else None
     return AudienceResponse(
         promotion_id=promotion.id,
         audience=promotion.audience,
         state=state_of(promotion, now),
-        qualifying_now=None,
+        qualifying_now=qualifying,
+        emailable=emailable,
+        discovered=discovered,
+        discoveries_left=(
+            None
+            if discovered is None or promotion.max_discoveries is None
+            else max(promotion.max_discoveries - discovered, 0)
+        ),
         granted=sum(grants.values()),
         unused=grants[GrantStatus.AVAILABLE.value],
         held=redemptions[RedemptionStatus.HELD.value],

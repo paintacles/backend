@@ -321,6 +321,12 @@ def promotion_max_days() -> int:
     return _env_int("PROMOTION_MAX_DAYS", 89, 1, 89)
 
 
+def reward_settle_days() -> int:
+    """How long after delivery an order has to stand (not refunded) before it counts toward a
+    loyalty reward: the defect window. Rewards are for customers who kept what they bought."""
+    return _env_int("REWARD_SETTLE_DAYS", 30, 0, 365)
+
+
 def customer_access_minutes() -> int:
     """Lifetime of a customer access token; the refresh token renews it."""
     return _env_int("CUSTOMER_ACCESS_MINUTES", 15, 1, 1440)

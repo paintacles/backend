@@ -1,0 +1,16 @@
+{% set subject = title ~ ": " ~ value %}
+{% set preheader = "Use the code " ~ code ~ " at checkout. It ends on " ~ ends_on ~ "." %}
+Hi {{ name }}, here is {{ title }}: {{ value }}.
+{% if description %}
+{{ description }}
+{% endif %}
+
+Use the code {{ code }} at checkout. It ends on {{ ends_on }}.
+{% if link|safe_url %}
+
+{{ link|safe_url }}
+{% endif %}
+{% if unsubscribe_url|safe_url %}
+
+Stop these emails: {{ unsubscribe_url|safe_url }}
+{% endif %}

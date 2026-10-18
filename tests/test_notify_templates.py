@@ -12,6 +12,7 @@ from domains.notify.registry import (
     ADMIN,
     CATEGORY_DEFAULTS,
     CUSTOMER,
+    MARKETING,
     ORDER_MONEY,
     ORDER_UPDATES,
     STAFF,
@@ -24,8 +25,8 @@ from domains.notify.samples import SAMPLE_CONTEXTS
 # -- the registry ---------------------------------------------------------------------------------
 
 
-def test_there_are_twenty_four_templates_and_each_is_described():
-    assert len(TEMPLATES) == 24
+def test_there_are_twenty_eight_templates_and_each_is_described():
+    assert len(TEMPLATES) == 28
     assert set(TEMPLATES) == set(TEMPLATE_META) == set(SAMPLE_CONTEXTS)
 
 
@@ -35,12 +36,19 @@ def test_every_email_is_a_pair_of_files_and_nothing_else_is_left_over():
     assert names == expected
 
 
-def test_the_only_optional_emails_are_shipping_updates():
+def test_the_only_optional_emails_are_shipping_updates_and_promotions():
     """Receipts, refunds, cancellations and everything about the account are not a choice.
     Making one optional is a product decision: change this test with it."""
     optional = {name for name, meta in TEMPLATE_META.items() if not meta.mandatory}
-    assert optional == {"order_shipped", "order_delivered"}
-    assert {TEMPLATE_META[name].category for name in optional} == {ORDER_UPDATES}
+    promotional = {
+        "promotion_announcement",
+        "promotion_reminder",
+        "reward_issued",
+        "egg_discovered",
+    }
+    assert optional == {"order_shipped", "order_delivered"} | promotional
+    assert {TEMPLATE_META[name].category for name in promotional} == {MARKETING}
+    assert {TEMPLATE_META[name].category for name in optional - promotional} == {ORDER_UPDATES}
 
 
 def test_who_receives_what_follows_the_template_name():
@@ -91,6 +99,10 @@ SUBJECTS = {
     "refund_approved": "Your refund for order PT-10042 was approved",
     "refund_declined": "Update on your refund request for order PT-10042",
     "charge_returned": "We are returning a charge of $99.50 for order PT-10042",
+    "promotion_announcement": "Autumn sale: 10% off",
+    "promotion_reminder": "Autumn sale ends on 30 November 2026",
+    "reward_issued": "A reward for you: 15% off",
+    "egg_discovered": "You discovered a hidden reward in Harbour at Dusk, A2 poster",
     "account_verify_email": "Welcome to Paintacles: confirm your email",
     "account_password_reset": "Reset your password",
     "account_password_changed": "Your password was changed",
