@@ -77,7 +77,7 @@ _DEAL_FIELDS = frozenset(
         "starts_at",
         "qualification",
         "max_discoveries",
-        "announce",
+        "send_email",
     }
 )
 _NOT_CLEARABLE = frozenset(
@@ -91,7 +91,7 @@ _NOT_CLEARABLE = frozenset(
         "starts_at",
         "ends_at",
         "per_customer_cap",
-        "announce",
+        "send_email",
     }
 )
 _TERM_FIELDS = (
@@ -236,7 +236,7 @@ async def create_promotion(db: AsyncSession, data: PromotionCreate, actor: str) 
             data.qualification.model_dump(mode="json") if data.qualification is not None else None
         ),
         max_discoveries=data.max_discoveries,
-        announce=data.announce,
+        send_email=data.send_email,
         status=PromotionStatus.DRAFT.value,
         created_by=actor,
     )
@@ -287,14 +287,14 @@ async def update_promotion(
                 "; ".join(str(e["msg"]).removeprefix("Value error, ") for e in exc.errors())
             ) from exc
         await _check_scope(db, merged["scope"], merged["scope_ids"])
-    if {"qualification", "max_discoveries", "announce"} & set(sent):
+    if {"qualification", "max_discoveries", "send_email"} & set(sent):
         merged_q = sent.get("qualification", promotion.qualification)
         try:
             check_audience(
                 promotion.audience,
                 qualification.parse(merged_q),
                 sent.get("max_discoveries", promotion.max_discoveries),
-                sent.get("announce", promotion.announce),
+                sent.get("send_email", promotion.send_email),
             )
         except ValueError as exc:
             raise PromotionTermsError(str(exc)) from exc
