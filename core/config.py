@@ -315,6 +315,18 @@ def cart_abandon_days() -> int:
     return _env_int("CART_ABANDON_DAYS", 30, 1, 365)
 
 
+CART_REMINDER_LATE_HOURS = 72
+
+
+def cart_reminder_hours() -> int:
+    """Hours a cart must sit untouched before the customer gets one reminder about it. Always
+    sooner than the abandon sweep, or the cart would be gone before the reminder."""
+    hours = _env_int("CART_REMINDER_HOURS", 48, 1, 720)
+    if hours >= cart_abandon_days() * 24:
+        raise ConfigError("CART_REMINDER_HOURS must be less than CART_ABANDON_DAYS in hours")
+    return hours
+
+
 def promotion_max_days() -> int:
     """The longest a promotion (or a coupon issued from one) may run, in days. Always under 90:
     the database refuses a window of 90 days or more whatever this says."""

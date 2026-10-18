@@ -36,7 +36,8 @@ serverless mode hit `/internal/tasks/pull` at least every minute.
 **Promotions.** `PROMOTION_MAX_DAYS` (89; 1 to 89) is the longest any promotion may run: every promotion
 needs an end date inside it. `CART_ABANDON_DAYS` (30) is how long a cart can sit untouched before the
 daily sweep marks it abandoned. `REWARD_SETTLE_DAYS` (30; 0 to 365) is how long after delivery an order
-counts toward a reward. The sweeps are in ops.md.
+counts toward a reward. `CART_REMINDER_HOURS` (48; 1 to 720, always less than `CART_ABANDON_DAYS` in hours) is how long a
+cart sits before its owner (if opted in) gets one reminder email. The sweeps are in ops.md.
 
 **Accounts.** `FRONTEND_BASE_URL` is where emailed links point (required, https, outside local and
 test; boot fails without it): the storefront must serve `/verify-email` and `/reset-password`, each reading

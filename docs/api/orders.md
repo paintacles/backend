@@ -115,6 +115,22 @@ An active cart with items that nobody has touched for `CART_ABANDON_DAYS` (defau
 `abandoned` by a daily sweep. Nothing is deleted. The next `POST /carts` returns that cart,
 active again, with its items. A converted cart is never touched. (Operators: ops.md.)
 
+### Cart reminder email
+
+A customer who agreed to promotional email (`marketing_emails`, customers.md) gets **one** reminder
+when a cart has sat untouched for `CART_REMINDER_HOURS` (default 48). It lists up to three items and
+counts the rest, at **today's** prices in the customer's currency (USD when their own has no rate),
+and says the total is before shipping and tax. It offers nothing: no discount, no countdown. It is
+not sent for an empty cart, one with nothing left to buy, a converted or abandoned cart, or when the
+customer has ordered since they last touched the cart.
+
+- **Once per idle period.** Touching the cart again starts a new one, so a cart that is left alone a
+  second time is reminded a second time.
+- **No weekly limit.** Someone who shops two or three times a week gets a reminder for each cart
+  they leave.
+- A sweep that was down still sends it for up to 72 hours after the 48 are up, not later.
+- The reminder never changes `updated_at` (it says when the customer last touched the cart).
+
 ## Quote (price preview)
 
 Call it whenever the cart, destination or currency changes. It uses the same pricing code as
@@ -235,10 +251,15 @@ release, payment reviews) is omitted from the customer view. The allowlist fails
 | Cancelled | Cancellation notice; for a paid order, that the full payment is being refunded automatically |
 | Shipped | Carrier, tracking number and a tracking link |
 | Delivered | Delivery notice |
+| A cart left alone for 48 hours | One reminder, promotional opt-in only (see "Cart reminder email") |
 
 Nothing is emailed when an order is merely created at checkout.
 
 ## Changelog
+
+### 2026-10-20 (cart reminder)
+
+- New: a cart reminder email (`cart_reminder`) and the `CART_REMINDER_HOURS` setting. No API shape changed.
 
 ### 2026-10-19 (discount codes)
 

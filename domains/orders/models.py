@@ -79,6 +79,10 @@ class Cart(IdMixin, TimestampMixin, Base):
         ForeignKey("promotions.id", ondelete="SET NULL"), nullable=True
     )
 
+    # When the customer was last reminded about this cart. A cart is reminded once each time it
+    # goes idle: touching it again starts a new idle period.
+    reminded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
     items: Mapped[list[CartItem]] = relationship(
         back_populates="cart", cascade="all, delete-orphan", order_by="CartItem.created_at"
     )

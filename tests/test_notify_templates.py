@@ -25,8 +25,8 @@ from domains.notify.samples import SAMPLE_CONTEXTS
 # -- the registry ---------------------------------------------------------------------------------
 
 
-def test_there_are_twenty_eight_templates_and_each_is_described():
-    assert len(TEMPLATES) == 28
+def test_there_are_twenty_nine_templates_and_each_is_described():
+    assert len(TEMPLATES) == 29
     assert set(TEMPLATES) == set(TEMPLATE_META) == set(SAMPLE_CONTEXTS)
 
 
@@ -41,6 +41,7 @@ def test_the_only_optional_emails_are_shipping_updates_and_promotions():
     Making one optional is a product decision: change this test with it."""
     optional = {name for name, meta in TEMPLATE_META.items() if not meta.mandatory}
     promotional = {
+        "cart_reminder",
         "promotion_announcement",
         "promotion_reminder",
         "reward_issued",
@@ -99,6 +100,7 @@ SUBJECTS = {
     "refund_approved": "Your refund for order PT-10042 was approved",
     "refund_declined": "Update on your refund request for order PT-10042",
     "charge_returned": "We are returning a charge of $99.50 for order PT-10042",
+    "cart_reminder": "You left something in your cart",
     "promotion_announcement": "Autumn sale: 10% off",
     "promotion_reminder": "Autumn sale ends on 30 November 2026",
     "reward_issued": "A reward for you: 15% off",

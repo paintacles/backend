@@ -14,6 +14,7 @@ crons 1:1 — same run functions, inline execution.
 | `sync.purge_outbox` daily | `POST /internal/sync/purge-outbox` | `0 4 * * *` |
 | `sync.abandon_carts` daily | `POST /internal/sync/abandon-carts` | `30 4 * * *` |
 | `sync.expire_promotions` daily | `POST /internal/sync/expire-promotions` | `45 4 * * *` |
+| `sync.cart_reminders` every 30 min | `POST /internal/sync/cart-reminders` | `10,40 * * * *` |
 | `sync.promotion_rewards` every 15 min | `POST /internal/sync/promotion-rewards` | `3,18,33,48 * * * *` |
 | `sync.notify_health` hourly | `POST /internal/sync/notify-health` | `5 * * * *` |
 | `catalog.image_renditions` every 10 min (backstop) | `POST /internal/sync/image-renditions` | `*/10 * * * *` |
@@ -45,6 +46,16 @@ reactivates the latest abandoned cart with its items.
 `workers.tasks.sync.run_expire_promotions`) marks active promotions past their end `expired` and unused
 coupons past theirs `expired`. Report: `{promotions_expired, coupons_expired}`. It changes status
 only: nothing is deleted, and customers already see these as archived without waiting for it.
+
+## Cart reminders
+
+`POST /internal/sync/cart-reminders` (worker mode: `sync.cart_reminders`, cron `10,40 * * * *`; both
+run `workers.tasks.sync.run_cart_reminders`) queues the one reminder email for each active cart that
+has been untouched for `CART_REMINDER_HOURS` (default 48, 1 to 720, and always less than
+`CART_ABANDON_DAYS` in hours) and not longer than that plus 72 hours. Report: `{cart_reminders}`.
+Bounded to 100 carts a run and safe to run twice: the cart records `reminded_at`, and the row is
+locked while it is handled. The email goes through the outbox, so the worker or `/internal/tasks/pull`
+must be running.
 
 ## Promotion rewards
 

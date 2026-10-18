@@ -211,6 +211,21 @@ async def pull_expire_promotions(
     return await run_expire_promotions(db)
 
 
+@router.post("/sync/cart-reminders", response_model=dict)
+@limit("default")
+async def pull_cart_reminders(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    x_task_secret: str | None = Header(None, alias="X-Task-Secret"),
+) -> dict:
+    """Serverless mirror of the half-hourly sweep that queues the cart reminder emails."""
+    _ = request
+    _require_pull_secret(x_task_secret)
+    from workers.tasks.sync import run_cart_reminders
+
+    return await run_cart_reminders(db)
+
+
 @router.post("/sync/promotion-rewards", response_model=dict)
 @limit("default")
 async def pull_promotion_rewards(

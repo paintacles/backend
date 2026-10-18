@@ -3,10 +3,11 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from domains.customers.models import Customer
 from domains.orders.models import Cart, CartItem, CartStatus, Order, OrderEvent
 from shared.audit import check_actor
 
@@ -73,6 +74,48 @@ async def mark_carts_abandoned(db: AsyncSession, idle_before: datetime) -> int:
         .execution_options(synchronize_session=False)
     )
     return result.rowcount or 0
+
+
+async def carts_due_reminder(
+    db: AsyncSession, idle_before: datetime, not_before: datetime, limit: int
+) -> list[tuple[Cart, Customer]]:
+    """Active carts with items that went idle between `not_before` and `idle_before`, whose
+    owner agreed to promotional email, has not been reminded for this idle period and has not
+    ordered since. Oldest first; the rows are locked so two sweeps do not both send."""
+    ordered_since = (
+        select(Order.id)
+        .where(Order.customer_id == Cart.customer_id, Order.created_at >= Cart.updated_at)
+        .exists()
+    )
+    rows = await db.execute(
+        select(Cart, Customer)
+        .join(Customer, Customer.id == Cart.customer_id)
+        .where(
+            Cart.status == CartStatus.ACTIVE,
+            Cart.updated_at <= idle_before,
+            Cart.updated_at > not_before,
+            or_(Cart.reminded_at.is_(None), Cart.reminded_at < Cart.updated_at),
+            select(CartItem.id).where(CartItem.cart_id == Cart.id).exists(),
+            Customer.marketing_emails.is_(True),
+            Customer.deleted_at.is_(None),
+            ~ordered_since,
+        )
+        .options(selectinload(Cart.items))
+        .order_by(Cart.updated_at, Cart.id)
+        .limit(limit)
+        .with_for_update(of=Cart, skip_locked=True)
+    )
+    return [(cart, customer) for cart, customer in rows.all()]
+
+
+async def mark_cart_reminded(db: AsyncSession, cart_id: UUID, at: datetime) -> None:
+    """Record the reminder without touching `updated_at` (it says when the customer last did)."""
+    await db.execute(
+        update(Cart)
+        .where(Cart.id == cart_id)
+        .values(reminded_at=at, updated_at=Cart.updated_at)
+        .execution_options(synchronize_session=False)
+    )
 
 
 async def get_cart_item_by_id(db: AsyncSession, cart_id: UUID, item_id: UUID) -> CartItem | None:
