@@ -5,21 +5,57 @@ Products, variants, images, artwork snapshots, collections, search, recommendati
 **Visibility.** Reads are role-aware. Admins see every product in full,
 including `metafields`. Everyone else sees **only active products**, in the
 storefront view (no provider ids, cost, safety raw, or sync internals).
-Drafts and archived products do not exist for the public: by id or slug they
+Drafts and archived products do not exist for the public: by id or handle they
 return the same 404 `product_not_found` as an unknown product, and the list's
 `total` does not count them. All writes need the admin role (401 without a
 token, 403 for non-admins).
+
+## Handles: `<slug>-<uid>`
+
+Products and collections are addressed in public URLs by a **handle**, for example
+`/products/blue-mug-k3x9q2m7`. Every product and collection has two fields for it:
+
+- `uid`: 8 random characters (`2-9` and `a-z` without `i l o`), always at least one digit and
+  one letter. It is minted once, can never be sent or changed through the API, and is the only
+  part that identifies the item.
+- `slug`: plain words for people and search engines. Admins can change it (`PATCH /products/{id}`
+  or `/collections/{id}`), and it does **not** have to be unique: two products may share one.
+- `handle`: `slug` + `-` + `uid`, the canonical public path segment. It is in every product and
+  collection response, in the storefront view, and in search suggestions.
+
+How a handle is read: the uid is the text after the last hyphen. The slug in front of it is
+ignored, so `old-name-k3x9q2m7`, `anything-k3x9q2m7` and `k3x9q2m7` all return the same item. The
+response's `handle` is the canonical one: **when it differs from the path you asked for, the
+storefront should redirect the visitor** (a 301 for search engines) to the canonical URL. The
+API itself never redirects, so the storefront decides how.
+
+When there is no match (no uid, a mistyped uid, or a uid nobody has), the answer is `404`
+(`product_not_found` or `collection_not_found`) and the visitor should land on a "this page does
+not exist, but here are related products" view. The error already carries what that view needs:
+
+- `error.meta.search_query`: the handle's words without the uid or anything that looks like a
+  mistyped one, e.g. `blue mug` for `blue-mug`, `blue-mug-k3x9q2m7` or `blue-mug-k3x9q2`.
+  Put it in the search box. `null` when no words are left (a bare uid).
+- `error.meta.related`: the first 8 results of that search, in the storefront view and the
+  requested `?currency=`: live products only, the same ranking, typo tolerance and synonyms as
+  `GET /search`. Empty when nothing matches. Showing them needs no second request.
+
+The lookup is not counted as a search, so dead links do not distort the search insights.
+Drafts and archived items answer exactly like a missing one (same `meta`, and they are never in
+`related`), so nothing unpublished is revealed.
+
+Imported (Printify) products get their slug from the title, with no suffix.
 
 ## Products
 
 | Method | Path | Auth | Body | Success | Errors |
 |---|---|---|---|---|---|
-| POST | `/products` | admin | `ProductCreate` (slug, title, variants[]) | 201 product | 401/403, 409 `slug_conflict`, `variant_conflict`, 422 |
+| POST | `/products` | admin | `ProductCreate` (slug, title, variants[]) | 201 product | 401/403, 409 `variant_conflict`, 422 |
 | GET | `/products?page=&page_size=&artwork=` | role-aware | none | 200 paginated (public: active only). `artwork=missing\|present` (admin only) keeps products without / with any print file | 403 `admin_required` (public with `artwork`), 422 `validation_error` |
-| GET | `/products/slug/{slug}` | role-aware | none | 200 product | 404 `product_not_found` (also for non-active, public) |
-| GET | `/products/slug/{slug}/storefront` | none | none | 200 public view (active only) | 404 `product_not_found` |
+| GET | `/products/handle/{handle}` | role-aware | none | 200 product | 404 `product_not_found` with `meta.search_query` (also for non-active, public) |
+| GET | `/products/handle/{handle}/storefront` | none | none | 200 public view (active only) | 404 `product_not_found` with `meta.search_query` |
 | GET | `/products/{id}` | role-aware | none | 200 product | 404 `product_not_found` (also for non-active, public) |
-| PATCH | `/products/{id}` | admin | `ProductUpdate` (slug immutable) | 200 product | 401/403, 404, 422 |
+| PATCH | `/products/{id}` | admin | `ProductUpdate` (slug, title, description, metafields; never the uid) | 200 product | 401/403, 404, 422 |
 | POST | `/products/{id}/publish` | admin | none | 200 active | 401/403, 404, 409 `illegal_transition`, 409 `product_not_sellable` |
 | POST | `/products/{id}/archive` | admin | none | 200 archived | 401/403, 404, 409 `illegal_transition` |
 | DELETE | `/products/{id}` | admin | none | 204 (drafts only) | 401/403, 404, 409 `illegal_transition` |
@@ -224,11 +260,11 @@ errors. `artwork_rejected` (422) always means the upload itself is unacceptable.
 
 | Method | Path | Auth | Body | Success | Errors |
 |---|---|---|---|---|---|
-| POST | `/collections` | admin | `CollectionCreate` | 201 | 401/403, 409 `slug_conflict`, 422 |
+| POST | `/collections` | admin | `CollectionCreate` | 201 | 401/403, 422 |
 | GET | `/collections?page=&page_size=` | none | none | 200 paginated | 422 `validation_error` |
 | GET | `/collections/{id}` | none | none | 200 collection | 404 `collection_not_found` |
-| GET | `/collections/slug/{slug}` | none | none | 200 collection | 404 `collection_not_found` |
-| PATCH | `/collections/{id}` | admin | `CollectionUpdate` | 200 collection | 401/403, 404, 409 `slug_conflict` / `collection_change_unconfirmed`, 422 |
+| GET | `/collections/handle/{handle}` | none | none | 200 collection | 404 `collection_not_found` with `meta.search_query` |
+| PATCH | `/collections/{id}` | admin | `CollectionUpdate` | 200 collection | 401/403, 404, 409 `collection_change_unconfirmed`, 422 |
 | DELETE | `/collections/{id}` | admin | none | 204 | 401/403, 404 `collection_not_found` |
 | GET | `/collections/{id}/products?page=&page_size=` | role-aware | none | 200 paginated products | 404, 422 |
 | POST | `/collections/{id}/products` | admin | `{product_id, position?}` | 201 member (200 if already in) | 401/403, 404, 422 |
@@ -267,8 +303,8 @@ counts what the caller cannot see.
 
 `PATCH /collections/{id}` takes any of `slug`, `title`, `rule`, plus `confirm` and
 `pin_current_matches`; at least one of slug, title or rule is required. Slugs are mutable
-(`409 slug_conflict` if taken). **The old slug stops resolving**: there are no redirects, so
-a storefront that changes a slug must update its own links.
+(not unique, see Handles below). Changing it never breaks a link: the uid in the handle is
+what identifies the collection.
 
 `rule` has three states: absent leaves the rule alone, an object sets or replaces it, and an
 explicit `null` removes it (so the collection becomes manual, keeping only its pinned
@@ -319,7 +355,7 @@ again (if it still matches).
 
 ### Deleting
 
-`DELETE /collections/{id}` removes the collection, its pins and its exclusions. The products are untouched.
+Its handle stops resolving (404, with the search hint described above); the slug itself is free to use again.
 Its slug can be reused.
 
 ### Rules
@@ -365,7 +401,9 @@ is there. A background refresh (ops.md) does the heavy work, so reads are a few 
 | POST | `/catalog/recommendations/refresh` | admin | Refresh now for a group of products (see Forcing a refresh). 200 done, 202 queued |
 | POST | `/catalog/products/{id}/recommendation-overrides` | admin | `{related_id, action: "pin" \| "exclude"}`. 201 added, 200 changed or unchanged. 404 `product_not_found`, 422 `recommendation_self` |
 | DELETE | `/catalog/products/{id}/recommendation-overrides/{related_id}` | admin | 204, 404 `override_not_found` |
-| GET | `/catalog/recommendations/status` | admin | How current things are |
+| GET | `/catalog/recommendations/status` | admin | How current things are, and how many products the refund guard is holding back |
+| GET | `/catalog/recommendations/quality?held_back=&page=&page_size=` | admin | Products with refunds, worst first (see Refund guard) |
+| GET | `/catalog/products/{id}/quality?days=` | admin | One product's refund rate by reason and by variant. `days` 7 to 365, default 180. 404 `product_not_found` |
 
 Every list is `{"items": [{"reason": {"source", "times"?}, "product": ...}], "personalized": bool}`, the product in
 the same storefront view (and `currency`) as the product list. `source` says why:
@@ -392,7 +430,8 @@ both ranks above something that goes with one. Pinned products lead, and trendin
 - Excluded products never appear; the product itself and (for cart and account) what is already in the cart or
   owned never appear. Overrides apply to a product's own page only.
 - A sale counts 24 hours after payment and only if still a sale, once per order however many of a product it holds
-  (an order is capped at 10 distinct products). Refunds after that are not subtracted.
+  (an order is capped at 10 distinct products). Refunds after that feed the refund guard below, not the scores.
+- **Products with a high refund rate are left out** (see Refund guard). They stay on sale.
 
 What an admin can do. Any signed-in admin can: pin a product so it always leads another product's recommendations,
 exclude a product so it never appears there, switch a pin to an exclusion or back, remove an override, reorder the
@@ -406,6 +445,43 @@ are code), or recommend a product on the home page or in carts.
 Pins are ordered by `position`: a new pin goes to the end, and `PUT .../recommendation-overrides/order` sets the whole
 order (every pinned product exactly once, else 422 `pin_order_mismatch` and nothing changes). Changes to one product's
 pins are applied one after the other, so pins added at the same moment never share a place.
+
+### Refund guard
+
+A product that customers keep getting refunds for stops being recommended: it is dropped from product pages, carts,
+account picks and trending. It is **never hidden from sale, search or its own page**, and an admin pin still shows
+it. This is advice for shoppers, not a verdict on the product; the list below is for people to look at.
+
+How the rate is worked out:
+
+- Refunds are recorded per payment (an amount and a reason), not per line, so each approved refund is turned into a
+  **share of its order** (amount over order total, at most 1) and spread over that order's products: a full refund
+  counts against every product in it, a 40% refund counts 0.4 of each unit. That is exact for a one-product order and
+  an approximation for a mixed one.
+- The reason scales it: `defect` and `lost` count in full, `preference` counts half, and `cancel_pre_production`
+  not at all (nothing was made, so it says nothing about the product). A reason this list does not know counts in full.
+- A refund counts once, when it is decided after the sale had settled (24 hours after payment; a refund inside that
+  window is covered by the normal sale rule) and after the sale itself has been counted. Both sales and refunds
+  fade with a 90 day half-life, and a refund fades from the day of the sale it refunds, so it cancels exactly what that
+  sale added.
+- The rate is `refunded / sold`, **smoothed toward the catalog average** (as if each product had ten more sales at
+  the average), so one refund on two sales does not condemn a product. The catalog average is recomputed once a day.
+
+A product is held back only when **all three** hold: it has sold at least `REFUND_GUARD_MIN_UNITS` (default 10,
+faded), its smoothed rate is at least `REFUND_GUARD_MIN_PERCENT` (default 15) percent, and the rate is at least
+`REFUND_GUARD_MULTIPLE` (default 3) times the catalog average. The last test means a shop where everything is
+refunded often holds nothing back: it is about products that are unusual for this catalog. Flags are judged when a
+product's sales or refunds change and again every day, so a flag lifts by itself when sales outweigh the refunds or
+when the evidence fades. The rate is only as good as the data: until real orders show how the settings behave,
+treat the defaults as a starting point and tune them.
+
+`GET /catalog/recommendations/quality` (admin) lists products with refunds, worst smoothed rate first, with
+`units` (sold, faded), `refunded` (reason-weighted refunded units), `raw_rate`, `rate` (smoothed, the one judged),
+`held_back`, plus the catalog `average_rate` and the active `thresholds`. `held_back=true` or `false` filters it.
+`GET /catalog/products/{id}/quality` shows one product's picture over the last `days` days, with refunds by reason
+(count and refunded units) and by variant with units sold beside them, because a defect usually traces to one size,
+colour or print before it shows on the whole product. `GET /catalog/recommendations/status` reports
+`held_back_products`, `refund_rate_average` and `refunds_counted_through`.
 
 ### Forcing a refresh
 
@@ -585,8 +661,8 @@ migration and the Postgres test schema.
 
 ## Currency on storefront reads
 
-Every public product read (`GET /products`, `/products/{id}`, `/products/slug/{slug}`,
-`/products/slug/{slug}/storefront`, collection products) takes `?currency=USD|EUR|GBP|NGN`
+Every public product read (`GET /products`, `/products/{id}`, `/products/handle/{handle}`,
+`/products/handle/{handle}/storefront`, collection products) takes `?currency=USD|EUR|GBP|NGN`
 (default `USD`; anything else is `422 unsupported_currency`, `field: currency`). Admin reads are
 always the USD base.
 

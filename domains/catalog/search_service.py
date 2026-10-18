@@ -18,6 +18,7 @@ from domains.catalog.models import Product
 from domains.catalog.schemas import INT4_MAX
 from domains.catalog.search_repository import SearchFilters
 from shared.fx import FxRate, convert_usd_minor
+from shared.handles import make_handle
 
 log = logging.getLogger("paintacles.search")
 
@@ -186,7 +187,10 @@ async def suggest(db: AsyncSession, raw_query: str | None) -> dict:
     return {
         "query": query,
         "queries": queries,
-        "products": [{"title": title, "slug": slug} for title, slug in products],
+        "products": [
+            {"title": title, "slug": slug, "handle": make_handle(slug, uid)}
+            for title, slug, uid in products
+        ],
     }
 
 

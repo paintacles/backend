@@ -34,7 +34,6 @@ from domains.catalog.errors import (
     ProductNotSellableError,
     ProviderOwnedFieldError,
     SkuConflictError,
-    SlugConflictError,
     VariantNotDeletableError,
     VariantNotFoundError,
     VariantOrderMismatchError,
@@ -61,6 +60,7 @@ from domains.catalog.schemas import (
     VariantUpdate,
     _json_size,
 )
+from shared import handles
 
 # Allowed status moves. Archived is terminal; active products are never
 # deleted (only drafts) because fulfilled history must stay explainable.
@@ -94,13 +94,12 @@ def _build_variants(data: list[VariantCreate]) -> list[Variant]:
 
 
 async def create(db: AsyncSession, data: ProductCreate) -> Product:
-    if await repository.slug_exists(db, data.slug):
-        raise SlugConflictError(data.slug)
     taken = await repository.skus_exist(db, [v.sku for v in data.variants])
     if taken:
         raise SkuConflictError(min(taken))
     product = Product(
         slug=data.slug,
+        uid=await repository.free_uid(db, Product),
         title=data.title,
         description=data.description,
         metafields=dict(data.metafields),
@@ -110,10 +109,8 @@ async def create(db: AsyncSession, data: ProductCreate) -> Product:
         await repository.save(db, product)
     except IntegrityError as exc:
         await db.rollback()
-        # A race lost on either unique key lands here; name the one that is
-        # actually taken instead of blaming the slug for everything.
-        if await repository.slug_exists(db, data.slug):
-            raise SlugConflictError(data.slug) from exc
+        # A race lost on the SKU lands here (a uid clash is a one-in-a-million event that
+        # is left to surface as a retryable error).
         taken_now = await repository.skus_exist(db, [v.sku for v in data.variants])
         if taken_now:
             raise SkuConflictError(min(taken_now)) from exc
@@ -131,10 +128,13 @@ async def get_by_id(db: AsyncSession, product_id: UUID, *, for_update: bool = Fa
     return product
 
 
-async def get_by_slug(db: AsyncSession, slug: str) -> Product:
-    product = await repository.get_product_by_slug(db, slug)
+async def get_by_handle(db: AsyncSession, handle: str) -> Product:
+    """The product a public path points at. Only the uid decides: a stale or wrong slug in
+    front of it still resolves, and the response's `handle` is the canonical form."""
+    uid = handles.parse_uid(handle)
+    product = await repository.get_product_by_uid(db, uid) if uid else None
     if product is None:
-        raise ProductNotFoundError(slug)
+        raise ProductNotFoundError(handle)
     return product
 
 
@@ -154,7 +154,9 @@ async def update(db: AsyncSession, product_id: UUID, data: ProductUpdate) -> Pro
     # Row lock: the metafield merge below is read-modify-write and sync writes
     # the same JSON column.
     product = await get_by_id(db, product_id, for_update=True)
-    # Slug is identity: immutable after creation, never silently rewritten.
+    # The slug is only words; the uid in the handle is what stays put.
+    if data.slug is not None:
+        product.slug = data.slug
     if data.title is not None:
         product.title = data.title
     # Explicit null clears the description; an absent key leaves it alone.
@@ -296,18 +298,13 @@ def membership_clause(collection: Collection, dialect: str, now: datetime | None
 
 
 async def create_collection(db: AsyncSession, data: CollectionCreate) -> Collection:
-    if await repository.collection_slug_exists(db, data.slug):
-        raise SlugConflictError(data.slug)
     collection = Collection(
         slug=data.slug,
+        uid=await repository.free_uid(db, Collection),
         title=data.title,
         rule=data.rule.model_dump(mode="json") if data.rule is not None else None,
     )
-    try:
-        await repository.save(db, collection)
-    except IntegrityError as exc:
-        await db.rollback()
-        raise SlugConflictError(data.slug) from exc
+    await repository.save(db, collection)
     collection.member_count = 0
     collection.exclusion_count = 0
     return collection
@@ -329,10 +326,11 @@ async def get_collection(db: AsyncSession, collection_id: UUID) -> Collection:
     return collection
 
 
-async def get_collection_by_slug(db: AsyncSession, slug: str) -> Collection:
-    collection = await repository.get_collection_by_slug(db, slug)
+async def get_collection_by_handle(db: AsyncSession, handle: str) -> Collection:
+    uid = handles.parse_uid(handle)
+    collection = await repository.get_collection_by_uid(db, uid) if uid else None
     if collection is None:
-        raise CollectionNotFoundError(slug)
+        raise CollectionNotFoundError(handle)
     await _with_counts(db, collection)
     return collection
 
@@ -366,12 +364,6 @@ async def update_collection(
     """
     collection = await _locked_collection(db, collection_id)
     sent = data.model_fields_set
-    if (
-        "slug" in sent
-        and data.slug != collection.slug
-        and await repository.collection_slug_exists(db, data.slug)
-    ):
-        raise SlugConflictError(data.slug)
 
     new_rule = data.rule.model_dump(mode="json") if data.rule is not None else None
     pin_ids: list[UUID] = []
@@ -413,11 +405,7 @@ async def update_collection(
             CollectionMember(collection_id=collection.id, product_id=pid, position=start + n)
             for n, pid in enumerate(pin_ids)
         )
-    try:
-        await db.flush()
-    except IntegrityError as exc:
-        await db.rollback()
-        raise SlugConflictError(data.slug or collection.slug) from exc
+    await db.flush()
     await db.refresh(collection)
     await _with_counts(db, collection)
     return collection

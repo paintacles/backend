@@ -225,6 +225,7 @@ async def test_storefront_shows_availability_and_only_options_still_in_use(
         headers=admin_headers,
     )  # fmt: skip
     assert r.status_code == 201, r.text[:300]
+    handle = r.json()["handle"]
     for v in r.json()["variants"]:
         await map_variant(client, admin_headers, v["id"])
     assert (
@@ -236,13 +237,13 @@ async def test_storefront_shows_availability_and_only_options_still_in_use(
     by_size["M"].attributes = {**by_size["M"].attributes, "provider_enabled": False}
     await db.flush()
 
-    body = (await client.get(f"{P}/products/slug/{slug}/storefront")).json()
+    body = (await client.get(f"{P}/products/handle/{handle}/storefront")).json()
     shown = {v["title"]: v["available"] for v in body["variants"]}
     assert shown == {"S": False, "L": True}  # M is retired: not shown at all
     assert [val["title"] for val in body["options"][0]["values"]] == ["S", "L"]
 
     # The same view is what an anonymous product read returns.
-    again = (await client.get(f"{P}/products/slug/{slug}")).json()
+    again = (await client.get(f"{P}/products/handle/{handle}")).json()
     assert {v["title"] for v in again["variants"]} == {"S", "L"}
 
 

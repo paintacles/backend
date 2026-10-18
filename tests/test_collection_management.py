@@ -27,25 +27,29 @@ async def _patch(client, admin, collection_id, **body):
 # --- editing -------------------------------------------------------------------------------
 
 
-async def test_title_and_slug_can_change_and_the_old_slug_stops_resolving(client, admin_headers):
+async def test_title_and_slug_can_change_and_the_uid_stays(client, admin_headers):
     coll = await _collection(client, admin_headers, slug="old-name")
     r = await _patch(client, admin_headers, coll["id"], title="Fresh", slug="new-name")
     assert r.status_code == 200
     assert r.json()["title"] == "Fresh" and r.json()["slug"] == "new-name"
-    assert (await client.get(f"{P}/collections/slug/new-name")).json()["id"] == coll["id"]
-    gone = await client.get(f"{P}/collections/slug/old-name")
+    assert r.json()["uid"] == coll["uid"]  # the uid never changes
+    assert r.json()["handle"] == f"new-name-{coll['uid']}"
+    for handle in (r.json()["handle"], coll["handle"]):  # the link shared before still works
+        got = await client.get(f"{P}/collections/handle/{handle}")
+        assert got.status_code == 200 and got.json()["id"] == coll["id"]
+        assert got.json()["handle"] == f"new-name-{coll['uid']}"  # the canonical form
+    gone = await client.get(f"{P}/collections/handle/old-name")
     assert gone.status_code == 404 and gone.json()["error"]["code"] == "collection_not_found"
 
 
-async def test_slug_conflicts_and_no_op_slugs(client, admin_headers):
+async def test_slugs_do_not_have_to_be_unique(client, admin_headers):
     first = await _collection(client, admin_headers, slug="taken-slug")
     second = await _collection(client, admin_headers, slug="other-slug")
-    clash = await _patch(client, admin_headers, second["id"], slug="taken-slug")
-    assert clash.status_code == 409 and clash.json()["error"]["code"] == "slug_conflict"
+    shared = await _patch(client, admin_headers, second["id"], slug="taken-slug")
+    assert shared.status_code == 200 and shared.json()["slug"] == "taken-slug"
+    assert shared.json()["handle"] != first["handle"]  # the uids still tell them apart
     same = await _patch(client, admin_headers, first["id"], slug="taken-slug", title="Same slug")
-    assert same.status_code == 200  # keeping your own slug is not a conflict
-    still = await client.get(f"{P}/collections/{second['id']}")
-    assert still.json()["slug"] == "other-slug"
+    assert same.status_code == 200
 
 
 async def test_update_validation_auth_and_unknown_collection(

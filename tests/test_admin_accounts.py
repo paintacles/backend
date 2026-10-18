@@ -20,6 +20,14 @@ PASSWORD = "an-admin-password-14"
 REASON = {"reason": "needed for the launch team", "confirmed": True}
 
 
+def _next_code(secret: str) -> str:
+    """The code for the step after this one. A sign-in uses up its step, so the next sign-in in
+    a test needs a later code; exactly one step ahead is always inside the accepted window
+    (a longer jump, such as 31 seconds, lands two steps ahead in the last second of a step and
+    is refused)."""
+    return totp.code_at(secret, datetime.now().timestamp() + totp.STEP_SECONDS)
+
+
 def _bearer(token: str) -> dict:
     return {"Authorization": f"Bearer {token}"}
 
@@ -197,7 +205,7 @@ async def test_wrong_codes_count_toward_the_lockout_even_with_the_right_password
         json={
             "email": joined["email"],
             "password": PASSWORD,
-            "code": totp.code_at(joined["secret"], datetime.now().timestamp() + 31),
+            "code": _next_code(joined["secret"]),
         },
     )
     assert locked.status_code == 401  # even a right password and code are refused while locked
@@ -325,7 +333,7 @@ async def test_disabling_an_admin_ends_their_tokens_at_once_and_enabling_restore
         json={
             "email": member["email"],
             "password": PASSWORD,
-            "code": totp.code_at(member["secret"], datetime.now().timestamp() + 31),
+            "code": _next_code(member["secret"]),
         },
     )
     assert relog.status_code == 401
@@ -337,7 +345,7 @@ async def test_disabling_an_admin_ends_their_tokens_at_once_and_enabling_restore
         json={
             "email": member["email"],
             "password": PASSWORD,
-            "code": totp.code_at(member["secret"], datetime.now().timestamp() + 31),
+            "code": _next_code(member["secret"]),
         },
     )
     assert again.status_code == 200
@@ -388,7 +396,7 @@ async def test_resetting_the_authenticator_signs_them_out_and_needs_the_emailed_
         json={
             "email": member["email"],
             "password": PASSWORD,
-            "code": totp.code_at(member["secret"], datetime.now().timestamp() + 31),
+            "code": _next_code(member["secret"]),
         },
     )
     assert old.status_code == 401  # the old secret is gone
@@ -454,7 +462,7 @@ async def test_forgot_and_reset_password(client, db, owner):
         json={
             "email": member["email"],
             "password": new,
-            "code": totp.code_at(member["secret"], datetime.now().timestamp() + 31),
+            "code": _next_code(member["secret"]),
         },
     )
     assert login.status_code == 200  # the authenticator is still required, and still works
@@ -469,7 +477,7 @@ async def test_changing_your_password_signs_out_the_others(client, db, owner):
             json={
                 "email": first["email"],
                 "password": PASSWORD,
-                "code": totp.code_at(first["secret"], datetime.now().timestamp() + 31),
+                "code": _next_code(first["secret"]),
             },
         )
     ).json()

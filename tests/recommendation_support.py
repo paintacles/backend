@@ -4,6 +4,8 @@ database, so a test controls exactly which products were bought together and whe
 import uuid
 from datetime import UTC, datetime, timedelta
 
+from sqlalchemy import select
+
 from domains.catalog.models import Product, ProductStatus
 from domains.customers.models import Customer
 from domains.orders.models import (
@@ -13,6 +15,7 @@ from domains.orders.models import (
     OrderItem,
     OrderStatus,
 )
+from domains.payments.models import Payment, PaymentStatus, RefundRequest, RefundRequestStatus
 from tests.search_support import product, variant
 
 P = "/api/v1/catalog"
@@ -82,6 +85,40 @@ async def paid_order(
     return order
 
 
+async def refund(
+    db,
+    order,
+    amount: int,
+    reason: str = "defect",
+    *,
+    decided_at: datetime,
+    status: RefundRequestStatus = RefundRequestStatus.APPROVED,
+) -> RefundRequest:
+    """A refund request on this order, decided at `decided_at` (open requests have no
+    decision time). Written straight to the database."""
+    payment = (
+        await db.execute(select(Payment).where(Payment.order_id == order.id))
+    ).scalar_one_or_none()
+    if payment is None:
+        payment = Payment(
+            order_id=order.id, amount_minor=order.total_minor, status=PaymentStatus.CONFIRMED
+        )
+        db.add(payment)
+        await db.flush()
+    made = RefundRequest(
+        payment_id=payment.id,
+        amount_minor=amount,
+        reason=reason,
+        status=status,
+        requested_by="test",
+        decided_by="test" if status != RefundRequestStatus.REQUESTED else None,
+        decided_at=decided_at if status != RefundRequestStatus.REQUESTED else None,
+    )
+    db.add(made)
+    await db.flush()
+    return made
+
+
 async def together(db, customer, first, second, times, *, paid_at: datetime, third=None):
     """`times` separate paid orders each holding these products."""
     group = [first, second] + ([third] if third else [])
@@ -95,6 +132,7 @@ __all__ = [
     "make_customer",
     "make_product",
     "paid_order",
+    "refund",
     "together",
     "variant",
 ]
