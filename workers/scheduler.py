@@ -42,6 +42,9 @@ async def main() -> None:
     # Carts nobody has touched for CART_ABANDON_DAYS are marked abandoned (nothing is deleted).
     # Serverless mirror: POST /internal/sync/abandon-carts.
     await sync.abandon_carts.schedule_by_cron(source, "30 4 * * *")
+    # Ended promotions and unused coupons past their expiry are marked expired (status only).
+    # Serverless mirror: POST /internal/sync/expire-promotions.
+    await sync.expire_promotions.schedule_by_cron(source, "45 4 * * *")
     # Recommendations: count newly paid orders, fold in views, rebuild trending, refresh stale
     # similar lists. Bounded per run; minutes chosen to miss the :00/:15 sweeps above.
     # Serverless mirror: POST /internal/sync/recommendations.

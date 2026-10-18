@@ -9,6 +9,7 @@ Mutating checkout/payment routes require `Idempotency-Key` semantics (see orders
 | catalog | [catalog.md](catalog.md) — products, variants, images, artwork, collections, search, recommendations |
 | customers | [customers.md](customers.md) — register/login, profile, addresses |
 | orders | [orders.md](orders.md) — carts, idempotent checkout, tracking, cancel |
+| promotions | [promotions.md](promotions.md): discount codes, the coupons customers hold, the cost floor, admin CRUD |
 | payments | [payments.md](payments.md) — card pay (3DS/PIN/OTP), async refunds with reasons, ledger |
 | billing | [billing.md](billing.md) — saved cards, invoices, credit notes |
 | inventory | [inventory.md](inventory.md) — provider locations, levels, availability |
@@ -31,6 +32,10 @@ bounds the saved-rates fallback; `SHIPPING_QUOTE_TIMEOUT_SECONDS` (3) and
 `SHIPPING_QUOTE_CACHE_SECONDS` (300) govern the live lookup; `FREE_SHIPPING_AT_USD_MINOR` (0 = off).
 The app calls `api.printify.com` at quote and checkout time. Run the crons in ops.md, and in
 serverless mode hit `/internal/tasks/pull` at least every minute.
+
+**Promotions.** `PROMOTION_MAX_DAYS` (89; 1 to 89) is the longest any promotion may run: every promotion
+needs an end date inside it. `CART_ABANDON_DAYS` (30) is how long a cart can sit untouched before the
+daily sweep marks it abandoned. Both sweeps are in ops.md.
 
 **Accounts.** `FRONTEND_BASE_URL` is where emailed links point (required, https, outside local and
 test; boot fails without it): the storefront must serve `/verify-email` and `/reset-password`, each reading

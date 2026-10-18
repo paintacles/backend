@@ -315,6 +315,12 @@ def cart_abandon_days() -> int:
     return _env_int("CART_ABANDON_DAYS", 30, 1, 365)
 
 
+def promotion_max_days() -> int:
+    """The longest a promotion (or a coupon issued from one) may run, in days. Always under 90:
+    the database refuses a window of 90 days or more whatever this says."""
+    return _env_int("PROMOTION_MAX_DAYS", 89, 1, 89)
+
+
 def customer_access_minutes() -> int:
     """Lifetime of a customer access token; the refresh token renews it."""
     return _env_int("CUSTOMER_ACCESS_MINUTES", 15, 1, 1440)

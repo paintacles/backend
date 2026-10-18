@@ -29,6 +29,7 @@ auth ceiling. Everything else needs a customer token; address reads are owner-sc
 | POST | `/me/deletion` | customer | `{password, confirm: true}` | 204. Deletes the account (see account.md) | 401, 409 `account_has_open_orders`, 422, 429 |
 | POST | `/me/onboarding` | customer | `{address}` | 200 profile. Saves the first (default) address; safe to repeat | 422 |
 | POST | `/me/password` | customer | `{current_password, new_password≥12}` | 204. Signs out every other device; this one stays signed in | 401 `invalid_credentials`, 429 `too_many_attempts` |
+| GET | `/me/coupons?state=&page=&page_size=` | customer | — | 200 paginated coupons: `available`, `used` or `archived` (expired or withdrawn, never deleted). See promotions.md | 401 |
 | POST | `/me/addresses` | customer | `AddressCreate` | 201 address | 422 |
 | GET | `/me/addresses?page=&page_size=` | customer | — | 200 paginated | — |
 | PATCH | `/me/addresses/{id}` | customer | `AddressUpdate` (`is_default` switches atomically) | 200 address | 404 `address_not_found`, 422 |
