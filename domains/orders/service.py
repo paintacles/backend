@@ -62,6 +62,7 @@ from domains.orders.models import (
 )
 from domains.orders.pricing import PriceBreakdown, PricedLine, choose_provider, price
 from domains.orders.schemas import (
+    CartChange,
     CartItemAdd,
     CartItemResponse,
     CartLine,
@@ -95,17 +96,32 @@ async def _generate_order_number(db: AsyncSession) -> str:
     raise RuntimeError("order number collision — retry checkout")
 
 
+def _touch(cart: Cart) -> None:
+    """Record that the customer just did something with the cart. Item rows change without the
+    cart row changing, so the abandoned-cart sweep relies on this and not on `onupdate`."""
+    cart.updated_at = datetime.now(UTC)
+
+
 async def create_cart(db: AsyncSession, customer_id: UUID) -> Cart:
-    """The customer's active cart, created if they have none. Never a second one."""
+    """The customer's active cart, created if they have none. Never a second one. A cart the
+    sweep marked abandoned comes back with its items rather than leaving them stranded."""
     existing = await repository.get_active_cart(db, customer_id)
     if existing is not None:
         return existing
+    revived = await repository.get_latest_abandoned_cart(db, customer_id)
     try:
         async with db.begin_nested():
-            cart = Cart(customer_id=customer_id)
+            if revived is not None:
+                revived.status = CartStatus.ACTIVE
+                _touch(revived)
+                cart = revived
+            else:
+                cart = Cart(customer_id=customer_id)
             await repository.save(db, cart)
     except IntegrityError:
         # Lost a race with another request: the unique index guarantees the winner exists.
+        if revived is not None:
+            await db.refresh(revived)
         winner = await repository.get_active_cart(db, customer_id)
         if winner is None:
             raise
@@ -157,20 +173,32 @@ async def add_item(
     found = (await catalog_repo.get_variants_with_status(db, [data.variant_id])).get(
         data.variant_id
     )
+    rate = await _rate_for(db, currency)
     reason = (
         "retired"
         if found is None
-        else rules.unavailable_reason(
-            found[0], found[1], await _rate_for(db, currency), currency=currency
-        )
+        else rules.unavailable_reason(found[0], found[1], rate, currency=currency)
     )
-    if reason is not None:
-        raise VariantUnavailableError(data.variant_id, reason)
+    if found is None or reason is not None:
+        raise VariantUnavailableError(data.variant_id, reason or "retired")
+    unit = rules.price_for(found[0], rate)
     existing = await repository.get_cart_item(db, cart.id, data.variant_id)
     if existing is None:
-        db.add(CartItem(cart_id=cart.id, variant_id=data.variant_id, quantity=data.quantity))
+        db.add(
+            CartItem(
+                cart_id=cart.id,
+                variant_id=data.variant_id,
+                quantity=data.quantity,
+                seen_unit_minor=unit,
+                seen_currency=currency,
+                seen_available=True,
+            )
+        )
     else:
         existing.quantity = min(existing.quantity + data.quantity, 99)
+        if existing.seen_unit_minor is None:  # a line from before baselines: give it one
+            existing.seen_unit_minor, existing.seen_currency = unit, currency
+    _touch(cart)
     await repository.save(db, cart)
     await db.refresh(cart, attribute_names=["items"])
     return cart
@@ -212,7 +240,7 @@ async def merge_items(
     changes nothing. Lines that cannot be bought are skipped and reported, not added."""
     cart = await create_cart(db, customer_id)
     wanted = _combine(lines)
-    judged, _ = await _unavailable_reasons(db, list(wanted), currency)
+    judged, rate = await _unavailable_reasons(db, list(wanted), currency)
     skipped: list[tuple[UUID, str]] = []
     have = {item.variant_id: item for item in cart.items}
     for vid, quantity in wanted.items():
@@ -222,7 +250,17 @@ async def merge_items(
         elif vid in have:
             have[vid].quantity = max(have[vid].quantity, quantity)
         else:
-            db.add(CartItem(cart_id=cart.id, variant_id=vid, quantity=quantity))
+            db.add(
+                CartItem(
+                    cart_id=cart.id,
+                    variant_id=vid,
+                    quantity=quantity,
+                    seen_unit_minor=rules.price_for(judged[vid][0], rate),
+                    seen_currency=currency,
+                    seen_available=True,
+                )
+            )
+    _touch(cart)
     await repository.save(db, cart)
     await db.refresh(cart, attribute_names=["items"])
     return cart, skipped
@@ -298,6 +336,7 @@ async def set_item_quantity(
         if reason is not None:
             raise VariantUnavailableError(item.variant_id, reason)
     item.quantity = quantity
+    _touch(cart)
     await repository.save(db, cart)
     await db.refresh(cart, attribute_names=["items"])
     return cart
@@ -313,18 +352,44 @@ async def remove_item(db: AsyncSession, customer_id: UUID, cart_id: UUID, item_i
     if item is None:
         raise CartItemNotFoundError(item_id)
     await db.delete(item)
+    _touch(cart)
     await db.flush()
     await db.refresh(cart, attribute_names=["items"])
     return cart
 
 
+def _change_for(
+    item: CartItem, *, available: bool, unit: int | None, currency: str
+) -> CartChange | None:
+    """What differs between what the customer last saw on this line and what is true now.
+    Availability is reported first: a line that cannot be bought has no price worth comparing.
+    Prices are compared only in the currency they were seen in."""
+    base = {"item_id": item.id, "variant_id": item.variant_id}
+    if item.seen_available and not available:
+        return CartChange(kind="unavailable", was_minor=item.seen_unit_minor, **base)
+    if not item.seen_available and available:
+        return CartChange(kind="back_available", now_minor=unit, **base)
+    if (
+        available
+        and unit is not None
+        and item.seen_unit_minor is not None
+        and item.seen_currency == currency
+        and unit != item.seen_unit_minor
+    ):
+        kind = "price_up" if unit > item.seen_unit_minor else "price_down"
+        return CartChange(kind=kind, was_minor=item.seen_unit_minor, now_minor=unit, **base)
+    return None
+
+
 async def cart_view(db: AsyncSession, cart: Cart, currency: str) -> CartResponse:
     """The cart as the customer should see it: each line priced and judged by the same
-    rules checkout applies, in the chosen currency, so nothing surprising waits at checkout."""
+    rules checkout applies, in the chosen currency, so nothing surprising waits at checkout.
+    `changes` lists what moved since the customer last saw it (see `acknowledge_cart`)."""
     rate = await _rate_for(db, currency)
     now = datetime.now(UTC)
     variants = await catalog_repo.get_variants_with_status(db, [i.variant_id for i in cart.items])
     items: list[CartItemResponse] = []
+    changes: list[CartChange] = []
     subtotal = 0
     for item in cart.items:
         found = variants.get(item.variant_id)
@@ -333,6 +398,9 @@ async def cart_view(db: AsyncSession, cart: Cart, currency: str) -> CartResponse
             items.append(
                 base.model_copy(update={"available": False, "unavailable_reason": "retired"})
             )
+            change = _change_for(item, available=False, unit=None, currency=currency)
+            if change is not None:
+                changes.append(change)
             continue
         variant, status = found
         reason = rules.unavailable_reason(variant, status, rate, currency=currency, now=now)
@@ -340,6 +408,9 @@ async def cart_view(db: AsyncSession, cart: Cart, currency: str) -> CartResponse
         line = unit * item.quantity if unit is not None else None
         if reason is None and line is not None:
             subtotal += line
+        change = _change_for(item, available=reason is None, unit=unit, currency=currency)
+        if change is not None:
+            changes.append(change)
         items.append(
             base.model_copy(
                 update={
@@ -360,9 +431,41 @@ async def cart_view(db: AsyncSession, cart: Cart, currency: str) -> CartResponse
         items=items,
         has_unavailable=any(not i.available for i in items),
         subtotal_minor=subtotal,
+        changes=changes,
         created_at=cart.created_at,
         updated_at=cart.updated_at,
     )
+
+
+async def acknowledge_cart(
+    db: AsyncSession, customer_id: UUID, cart_id: UUID, currency: str
+) -> Cart:
+    """The customer has seen the cart as it stands: remember each line's current price and
+    availability as the new baseline, which clears `changes`. This never changes what checkout
+    charges (always the live price); it only stops the same change being reported again."""
+    cart = await repository.get_cart(db, customer_id, cart_id)
+    if cart is None:
+        raise CartNotFoundError(cart_id)
+    if cart.status != CartStatus.ACTIVE:
+        raise CartConvertedError(cart_id)
+    rate = await _rate_for(db, currency)
+    now = datetime.now(UTC)
+    variants = await catalog_repo.get_variants_with_status(db, [i.variant_id for i in cart.items])
+    for item in cart.items:
+        found = variants.get(item.variant_id)
+        if found is None:
+            item.seen_available = False
+            continue
+        variant, status = found
+        reason = rules.unavailable_reason(variant, status, rate, currency=currency, now=now)
+        item.seen_available = reason is None
+        if reason != "currency_unavailable":
+            item.seen_unit_minor = rules.price_for(variant, rate)
+            item.seen_currency = currency
+    _touch(cart)
+    await repository.save(db, cart)
+    await db.refresh(cart, attribute_names=["items"])
+    return cart
 
 
 # -- destination, quote, checkout -----------------------------------------------------------
@@ -621,8 +724,8 @@ async def checkout(
     dest = await _destination(db, customer, data)
     quote = await build_quote(db, cart, dest, currency, strict=True)
     breakdown = quote.breakdown
-    if data.expected_total_minor is not None and data.expected_total_minor != breakdown.total_minor:
-        raise PriceChangedError(breakdown.total_minor, currency)
+    if data.expected_total_minor != breakdown.total_minor:
+        raise PriceChangedError(breakdown.total_minor, currency, quote)
 
     order = Order(
         order_number=await _generate_order_number(db),

@@ -361,6 +361,35 @@ async def run_purge_wrapper() -> dict:
 purge_outbox = broker.task(task_name="sync.purge_outbox")(run_purge_wrapper)
 
 
+async def run_abandon_carts(db: AsyncSession) -> dict:
+    """Mark active carts with items that nobody has touched for `CART_ABANDON_DAYS` as
+    abandoned. Nothing is deleted; the cart returns when the customer next asks for one.
+    Flushes only; the caller owns the commit."""
+    from core.config import cart_abandon_days
+    from domains.orders import repository as orders_repository
+
+    cutoff = datetime.now(UTC) - timedelta(days=cart_abandon_days())
+    return {"abandoned": await orders_repository.mark_carts_abandoned(db, cutoff)}
+
+
+async def run_abandon_carts_wrapper() -> dict:
+    async with async_session_factory() as session:
+        try:
+            report = await run_abandon_carts(session)
+            await session.commit()
+            return report
+        except Exception as exc:
+            await session.rollback()
+            await ops_service.record_failure(
+                session, "sync.abandon_carts", "sweep", f"{type(exc).__name__}: {exc}", {}
+            )
+            await session.commit()
+            raise
+
+
+abandon_carts = broker.task(task_name="sync.abandon_carts")(run_abandon_carts_wrapper)
+
+
 async def run_notify_health(db: AsyncSession) -> dict:
     """Raise an error-level alert when emails keep failing. Failures are individually
     dead-lettered; this is what notices when they pile up (a revoked key, no credits left).

@@ -309,6 +309,12 @@ def order_hold_minutes() -> int:
     return _env_int("ORDER_HOLD_MINUTES", 60, 0, 1440)
 
 
+def cart_abandon_days() -> int:
+    """Days of no activity after which an active cart with items is marked abandoned. Its items
+    are kept and the cart comes back when the customer next asks for a cart."""
+    return _env_int("CART_ABANDON_DAYS", 30, 1, 365)
+
+
 def customer_access_minutes() -> int:
     """Lifetime of a customer access token; the refresh token renews it."""
     return _env_int("CUSTOMER_ACCESS_MINUTES", 15, 1, 1440)

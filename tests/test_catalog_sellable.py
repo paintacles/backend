@@ -21,7 +21,7 @@ from domains.fulfillment.errors import MissingPrintFilesError, MissingVariantMap
 from domains.fulfillment.models import OrderPrintFile, ProviderVariantMap
 from shared.storage import r2
 from tests import imagefiles
-from tests.support import map_variant, pay_body, register
+from tests.support import expected_total, map_variant, pay_body, register
 
 P = "/api/v1/catalog"
 
@@ -99,10 +99,10 @@ async def _add(client, headers, cart, vid, qty=1):
 
 
 async def _checkout(client, headers, cart, address, key):
+    body = {"cart_id": cart, "address_id": address}
+    body["expected_total_minor"] = await expected_total(client, headers, body)
     return await client.post(
-        "/api/v1/orders/checkout",
-        json={"cart_id": cart, "address_id": address},
-        headers={**headers, "Idempotency-Key": key},
+        "/api/v1/orders/checkout", json=body, headers={**headers, "Idempotency-Key": key}
     )
 
 

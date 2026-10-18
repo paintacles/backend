@@ -1,8 +1,9 @@
 """Order data access. Owner scoping on every read; idempotency lookup first."""
 
+from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -40,6 +41,38 @@ async def get_active_cart(db: AsyncSession, customer_id: UUID) -> Cart | None:
         .limit(1)
     )
     return result.scalar_one_or_none()
+
+
+async def get_latest_abandoned_cart(db: AsyncSession, customer_id: UUID) -> Cart | None:
+    """The customer's most recently touched abandoned cart that still has items."""
+    result = await db.execute(
+        select(Cart)
+        .options(selectinload(Cart.items))
+        .where(
+            Cart.customer_id == customer_id,
+            Cart.status == CartStatus.ABANDONED,
+            select(CartItem.id).where(CartItem.cart_id == Cart.id).exists(),
+        )
+        .order_by(Cart.updated_at.desc(), Cart.id)
+        .limit(1)
+    )
+    return result.scalar_one_or_none()
+
+
+async def mark_carts_abandoned(db: AsyncSession, idle_before: datetime) -> int:
+    """Active carts with items, untouched since `idle_before`, become abandoned. `updated_at`
+    is held as it was: it says when the customer last touched the cart, not when we swept."""
+    result = await db.execute(
+        update(Cart)
+        .where(
+            Cart.status == CartStatus.ACTIVE,
+            Cart.updated_at < idle_before,
+            select(CartItem.id).where(CartItem.cart_id == Cart.id).exists(),
+        )
+        .values(status=CartStatus.ABANDONED, updated_at=Cart.updated_at)
+        .execution_options(synchronize_session=False)
+    )
+    return result.rowcount or 0
 
 
 async def get_cart_item_by_id(db: AsyncSession, cart_id: UUID, item_id: UUID) -> CartItem | None:

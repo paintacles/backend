@@ -10,14 +10,15 @@ Flow: **cart → quote → checkout → pay → short hold → print → ship**.
 |---|---|---|---|---|---|
 | POST | `/cart-preview` | **public** | `{items: [{variant_id, quantity}], currency?}` (1 to 50 lines) | 200 priced and checked lines with `subtotal_minor` (no shipping) | 422 `unsupported_currency` |
 | POST | `/carts/merge?currency=` | customer | `{items: [{variant_id, quantity}]}` | 200 `{cart, skipped: [{variant_id, reason}]}`. Folds a browser-held cart into the account cart; safe to repeat | 422 `unsupported_currency` |
-| POST | `/carts?currency=` | customer | — | 201 cart. Returns the **active cart**, creating one only if there is none (never a second) | — |
+| POST | `/carts?currency=` | customer | — | 201 cart. Returns the **active cart**, creating one only if there is none (never a second). A cart the sweep marked abandoned comes back, with its items, instead of an empty one | — |
 | GET | `/carts/active?currency=` | customer | — | 200 cart | 404 `cart_not_found` |
 | GET | `/carts/{id}?currency=` | customer (owner) | — | 200 cart | 404 `cart_not_found` |
 | POST | `/carts/{id}/items?currency=` | customer (owner) | `{variant_id, quantity 1–99}` | 200 cart (upsert, capped 99) | 404 `cart_not_found`, 409 `cart_converted`, 409 `variant_unavailable`/`currency_unavailable` (`meta.reason`), 422 `unsupported_currency` |
 | PATCH | `/carts/{id}/items/{item_id}?currency=` | customer (owner) | `{quantity 1–99}` | 200 cart (raising a quantity re-checks availability) | 404 `cart_not_found`/`cart_item_not_found`, 409 |
 | DELETE | `/carts/{id}/items/{item_id}?currency=` | customer (owner) | — | 200 cart | 404 `cart_item_not_found` |
+| POST | `/carts/{id}/acknowledge?currency=` | customer (owner) | none | 200 cart with `changes: []`. "The customer has seen this cart as it stands" (see "What changed since the customer looked") | 404 `cart_not_found`, 409 `cart_converted`, 422 `unsupported_currency` |
 | POST | `/quote` | customer | `{cart_id, address_id \| destination{country, province?, postal_code?}, currency?}` | 200 quote (writes nothing) | 404, 422, 503 `shipping_unavailable`, 422 `destination_not_served` |
-| POST | `/checkout` | customer + `Idempotency-Key` | `{cart_id, address_id \| shipping_address, save_address?, currency?, expected_total_minor?}` | 201 order (frozen breakdown + snapshots) | see "Checkout errors" |
+| POST | `/checkout` | customer + `Idempotency-Key` | `{cart_id, address_id \| shipping_address, save_address?, currency?, expected_total_minor}` | 201 order (frozen breakdown + snapshots) | see "Checkout errors" |
 | GET | `?page=&page_size=` | customer | — | 200 paginated orders (with tracking when shipped) | — |
 | GET | `/{id}` | customer (owner) | — | 200 order (events projected, tracking included) | 404 `order_not_found` |
 | POST | `/{id}/cancel` | customer (owner) | none | 200 cancelled. **A paid order is refunded in full automatically** (see below) | 404, 409 `order_in_production`, 409 `illegal_transition` |
@@ -62,7 +63,43 @@ applies, so nothing surprising waits at checkout:
 
 `unavailable_reason`: `not_active`, `not_listed`, `retired`, `out_of_stock`, `not_priced`,
 `currency_unavailable`. Unavailable lines are not in `subtotal_minor`; show them struck out and
-let the customer remove them. They cannot be added, increased or checked out.
+let the customer remove them. They cannot be added, increased or checked out. A line that stops
+being sellable is **kept**, never removed behind the customer's back.
+
+### What changed since the customer looked
+
+The cart remembers, per line, the price and availability the customer last saw. `changes` lists
+every line that differs now:
+
+```json
+"changes": [
+  {"item_id": "…", "variant_id": "…", "kind": "price_up", "was_minor": 1850, "now_minor": 2100},
+  {"item_id": "…", "variant_id": "…", "kind": "unavailable", "was_minor": 1850, "now_minor": null}
+]
+```
+
+| `kind` | Meaning |
+|---|---|
+| `price_up` / `price_down` | The unit price is not the one last seen (a price edit or a currency rate move). `was_minor` and `now_minor` are unit prices in the cart's currency |
+| `unavailable` | The line could be bought when last seen and cannot now (`items[].unavailable_reason` says why) |
+| `back_available` | The line could not be bought when last seen and can now |
+
+- Reading the cart never clears `changes`. Show them, then call
+  `POST /orders/carts/{id}/acknowledge` (the customer dismissed the notice or went on to
+  checkout). It stores the current prices and availability as the new baseline.
+- Adding the same variant again or changing a quantity does **not** reset a line's baseline, so a
+  pending change cannot be hidden by editing the cart.
+- Prices are compared only in the currency they were seen in. After the customer switches
+  currency, the first price change in the new currency is reported once they have acknowledged
+  the cart in it; until then the checkout guard below is what protects them.
+- This is information, not a price lock. **Checkout always charges the live price**, and refuses
+  to create an order unless the customer confirmed the live total (next sections).
+
+### Abandoned carts
+
+An active cart with items that nobody has touched for `CART_ABANDON_DAYS` (default 30) is marked
+`abandoned` by a daily sweep. Nothing is deleted. The next `POST /carts` returns that cart,
+active again, with its items. A converted cart is never touched. (Operators: ops.md.)
 
 ## Quote (price preview)
 
@@ -85,7 +122,7 @@ checkout, so the numbers match the order.
   there. Ask for another address.
 - `production_days` is Printify's production time when known (else `null`); it does not include
   transit. `unavailable` lists lines left out of the totals and why.
-- Pass the quoted `total_minor` to checkout as `expected_total_minor`.
+- Pass the quoted `total_minor` to checkout as `expected_total_minor` (required).
 
 ## Checkout
 
@@ -93,9 +130,16 @@ Where it ships: exactly one of `address_id` (a saved address) or `shipping_addre
 as `POST /customers/me/addresses`, validated with the same country rules). `save_address: true`
 also saves an inline address. The recipient phone is the address's own, else the account's.
 
-`expected_total_minor` is a guard, not an input: if the server's total differs (price, rate or
-shipping changed since the quote) nothing is created and the answer is `409 price_changed` with the
-new total in `meta.total_minor`. Show it and let the customer confirm.
+`expected_total_minor` is **required**: the total the customer confirmed (the last quote's
+`total_minor`). It is a guard, not an input. If the server's total differs (a price, the rate,
+shipping or an applied offer changed since the quote) nothing is created and the answer is
+`409 price_changed`. `meta` carries the fresh `total_minor`, the `currency` and the whole new
+`quote` (the same shape as `POST /quote`), so the new numbers can be shown without another request.
+Let the customer confirm the new total and send checkout again with it. A missing
+`expected_total_minor` is `422` (`field: body.expected_total_minor`) and creates nothing.
+
+Replaying a checkout with the same `Idempotency-Key` returns the order that key created, before
+any price check, so a retry after a dropped response never turns into `price_changed`.
 
 ### Checkout errors
 
@@ -107,7 +151,7 @@ new total in `meta.total_minor`. Show it and let the customer confirm.
 | 409 | `cart_unusable` | Cart already converted or empty |
 | 409 | `variant_unavailable` | `meta.variant_id`, `meta.reason`: remove or replace that line. The cart stays active |
 | 409 | `currency_unavailable` | The currency has no fresh rate: offer another |
-| 409 | `price_changed` | `meta.total_minor`, `meta.currency`: show the new total |
+| 409 | `price_changed` | `meta.total_minor`, `meta.currency`, `meta.quote`: show the new total and let the customer confirm it |
 | 422 | `unsupported_currency` | |
 | 422 | `destination_not_served` | `field: shipping_address.country` |
 | 422 | `validation_error` | Address/body problems; see `meta.errors[].type` in customers.md |
@@ -181,6 +225,21 @@ release, payment reviews) is omitted from the customer view. The allowlist fails
 Nothing is emailed when an order is merely created at checkout.
 
 ## Changelog
+
+### 2026-10-19 BREAKING
+
+- Checkout: `expected_total_minor` is **required** (422 without it). `409 price_changed` now carries the
+  whole fresh `quote` in `meta.quote`.
+- Cart responses have `changes` (`price_up`, `price_down`, `unavailable`, `back_available`); new
+  `POST /carts/{id}/acknowledge` clears them.
+- Carts untouched for `CART_ABANDON_DAYS` (30) become `abandoned`; `POST /carts` brings the latest one
+  back with its items.
+
+**Frontend Migration**
+- Send the last quote's `total_minor` as `expected_total_minor` on every checkout.
+- On `price_changed`, show `meta.quote`, let the customer confirm and resubmit with
+  `meta.total_minor`.
+- Show `changes` on the cart and call `acknowledge` once the customer has seen them.
 
 ### 2026-10-17
 
