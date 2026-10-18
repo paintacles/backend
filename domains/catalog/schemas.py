@@ -21,6 +21,7 @@ from pydantic import (
     model_validator,
 )
 
+from core.pagination import PaginatedResponse
 from domains.catalog.artwork_schemas import ProductArtworkResponse
 
 SLUG_PATTERN = r"^[a-z0-9]+(?:-[a-z0-9]+)*$"
@@ -287,6 +288,44 @@ class ProductResponse(BaseModel):
     updated_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class SearchResponse(PaginatedResponse[ProductResponse | dict]):
+    """A page of search results. `fuzzy` says nothing matched exactly and these are the close
+    matches (typo tolerance); `suggestion` is the corrected query when one is clear."""
+
+    query: str
+    sort: str
+    fuzzy: bool = False
+    suggestion: str | None = None
+    facets: dict | None = None
+
+
+class SuggestedProduct(BaseModel):
+    title: str
+    slug: str
+
+
+class SuggestResponse(BaseModel):
+    query: str
+    queries: list[str]  # popular searches that start with the text
+    products: list[SuggestedProduct]
+
+
+class SearchTermCount(BaseModel):
+    term: str
+    searches: int
+    zero_results: int
+
+
+class SearchInsightsResponse(BaseModel):
+    days: int
+    min_count: int
+    searches: int
+    zero_result_searches: int
+    distinct_terms: int
+    top: list[SearchTermCount]
+    zero_results: list[SearchTermCount]
 
 
 _TEXT_FIELD_OPS = {
