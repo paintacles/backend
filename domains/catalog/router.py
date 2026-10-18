@@ -658,7 +658,9 @@ async def update_variant(
 ) -> VariantResponse:
     _ = request
     try:
-        variant = await service.update_variant(db, variant_id, body, actor=f"admin:{admin.id}")
+        variant, removed_from = await service.update_variant_with_highlights(
+            db, variant_id, body, actor=f"admin:{admin.id}"
+        )
     except VariantNotFoundError as exc:
         raise _error(status.HTTP_404_NOT_FOUND, "variant_not_found", str(exc)) from exc
     except ProductArchivedError as exc:
@@ -685,10 +687,28 @@ async def update_variant(
         ) from exc
     except InvalidVariantError as exc:
         raise _error(status.HTTP_422_UNPROCESSABLE_CONTENT, "invalid_variant", str(exc)) from exc
-    changed = sorted(body.model_fields_set - {"reason", "confirmed", "allow_below_cost"})
+    except ProductInHighlightsError as exc:
+        raise AppError(
+            status.HTTP_409_CONFLICT,
+            "product_in_highlights",
+            str(exc),
+            meta={"position": exc.position},
+        ) from exc
+    changed = sorted(
+        body.model_fields_set
+        - {"reason", "confirmed", "allow_below_cost", "remove_from_highlights"}
+    )
     if changed:
         await audit.record(
-            db, admin, "variant_updated", "variant", variant_id, fields=changed, reason=body.reason
+            db,
+            admin,
+            "variant_updated",
+            "variant",
+            variant_id,
+            fields=changed,
+            reason=body.reason,
+            removed_from_highlights=True if removed_from is not None else None,
+            highlight_position=removed_from,
         )
     return variant
 
