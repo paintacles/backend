@@ -390,6 +390,34 @@ async def test_a_highlight_that_stops_being_sellable_comes_off_with_a_warning(
     assert product.title in item["message"]
 
 
+async def test_a_sync_that_retires_some_variants_keeps_the_product_highlighted(
+    client, admin_headers, db
+):
+    """Highlights are about the product: as long as one variant can still be bought, whatever
+    the provider did to the others, the product stays and nothing is logged."""
+    product, raw = await _imported(db)
+    await _put(client, admin_headers, [str(product.id)])
+    enabled = [v for v in raw["variants"] if v["is_enabled"]]
+    assert len(enabled) > 2
+    partial = copy.deepcopy(raw)
+    keep = enabled[0]["id"]
+    for v in partial["variants"]:
+        if v["id"] != keep:
+            v["is_enabled"] = False  # the provider retired every variant but one
+    report = await printify_sync.apply_availability_sync(db, product, partial)
+    assert report["flags_changed"] > 0 and report["warnings"] == []
+    assert await _stored(db) == [(0, str(product.id))]
+    assert (await _public(client))["items"][0]["product"]["id"] == str(product.id)
+
+    await db.refresh(product, attribute_names=["variants"])
+    out_of_stock = copy.deepcopy(raw)  # the last one sells out at the provider instead
+    for v in out_of_stock["variants"]:
+        v["is_available"] = False
+    report = await printify_sync.apply_availability_sync(db, product, out_of_stock)
+    assert [w["kind"] for w in report["warnings"]] == ["highlight_removed"]
+    assert await _stored(db) == []
+
+
 async def test_the_same_sync_twice_warns_once(client, admin_headers, db):
     product, raw = await _imported(db)
     await _put(client, admin_headers, [str(product.id)])
