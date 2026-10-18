@@ -67,8 +67,8 @@ TEMPLATE_META: dict[str, TemplateMeta] = {
     "account_data_exported": TemplateMeta(CUSTOMER, ACCOUNT_SECURITY, True, _NAME),
     "account_deleted": TemplateMeta(CUSTOMER, ACCOUNT_SECURITY, True, _NAME),
     # Promotional mail: opt-in (the customer's marketing choice), never mandatory, and each message
-    # carries its own way out.
-    # A nudge about a cart left alone. Promotional mail, so it needs the opt-in; it offers nothing.
+    # carries its own way out. `cart_reminder` is a nudge about a cart left alone and offers
+    # nothing; `lines` and `subtotal` have no default on purpose, so it never goes out blank.
     "cart_reminder": TemplateMeta(
         CUSTOMER, MARKETING, False, {**_NAME, "more": 0, "link": "", "unsubscribe_url": ""}
     ),

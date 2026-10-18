@@ -129,6 +129,7 @@ customer has ordered since they last touched the cart.
 - **No weekly limit.** Someone who shops two or three times a week gets a reminder for each cart
   they leave.
 - A sweep that was down still sends it for up to 72 hours after the 48 are up, not later.
+- The button links to `{FRONTEND_BASE_URL}/cart`: the storefront must serve that path.
 - The reminder never changes `updated_at` (it says when the customer last touched the cart).
 
 ## Quote (price preview)

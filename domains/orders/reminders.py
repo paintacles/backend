@@ -7,7 +7,8 @@ to promotional email, and only if the cart still has something that can be bough
 A cart is reminded once each time it goes idle: `Cart.reminded_at` is set when the email is
 queued, and touching the cart again starts a new idle period. There is no weekly limit per
 customer: someone who shops two or three times a week gets a reminder for each cart they leave.
-A cart that is reminded late (the sweep was down) is still reminded, within a short grace period.
+A cart whose owner cannot be mailed (suppressed address, choice withdrawn) is still marked, so it
+does not use up the batch again; only emails actually queued are counted. A cart that is reminded late (the sweep was down) is still reminded, within a short grace period.
 """
 
 from datetime import datetime, timedelta
@@ -50,14 +51,19 @@ async def run(db: AsyncSession, now: datetime, limit: int = BATCH) -> dict:
 
     idle_before = now - timedelta(hours=cart_reminder_hours())
     not_before = idle_before - timedelta(hours=CART_REMINDER_LATE_HOURS)
-    sent = 0
+    prepared = []
     for cart, customer in await repository.carts_due_reminder(db, idle_before, not_before, limit):
         lines, more, subtotal = await _lines(db, cart, customer)
-        if not lines:
-            continue  # nothing left to buy: nothing to remind about
-        await dispatch.enqueue_cart_reminder(
+        if lines:  # nothing left to buy: nothing to remind about
+            prepared.append((cart.id, cart.updated_at, customer, lines, more, subtotal))
+    sent = 0
+    # Pricing is done; the rest is quick, so the rows are held only briefly.
+    for cart_id, seen, customer, lines, more, subtotal in prepared:
+        if not await repository.claim_cart_reminder(db, cart_id, seen, now):
+            continue
+        queued = await dispatch.enqueue_cart_reminder(
             db,
-            dedupe=f"cart_reminder:{cart.id}:{int(cart.updated_at.timestamp())}",
+            dedupe=f"cart_reminder:{cart_id}:{int(seen.timestamp())}",
             customer_id=customer.id,
             to_email=customer.email,
             to_name=customer.first_name or "there",
@@ -65,9 +71,9 @@ async def run(db: AsyncSession, now: datetime, limit: int = BATCH) -> dict:
                 "lines": lines,
                 "more": more,
                 "subtotal": subtotal,
-                "link": frontend_base_url(),
+                "link": f"{frontend_base_url()}/cart",
             },
         )
-        await repository.mark_cart_reminded(db, cart.id, now)
-        sent += 1
+        if queued:
+            sent += 1
     return {"cart_reminders": sent}

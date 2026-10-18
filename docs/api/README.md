@@ -40,7 +40,7 @@ counts toward a reward. `CART_REMINDER_HOURS` (48; 1 to 720, always less than `C
 cart sits before its owner (if opted in) gets one reminder email. The sweeps are in ops.md.
 
 **Accounts.** `FRONTEND_BASE_URL` is where emailed links point (required, https, outside local and
-test; boot fails without it): the storefront must serve `/verify-email` and `/reset-password`, each reading
+test; boot fails without it): the storefront must serve `/verify-email`, `/reset-password` and `/cart` (the cart reminder), the first two each reading
 a `token` query parameter. `CUSTOMER_ACCESS_MINUTES` (15), `REFRESH_TOKEN_DAYS` (30),
 `EMAIL_VERIFY_HOURS` (24) and `PASSWORD_RESET_MINUTES` (60) set the lifetimes.
 `REQUIRE_VERIFIED_EMAIL` (default true) makes checkout wait for a confirmed email. The emails go through

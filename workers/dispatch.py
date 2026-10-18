@@ -29,17 +29,18 @@ async def _send(
     to_name: str,
     context: dict,
     customer_id: uuid.UUID | None = None,
-) -> None:
+) -> bool:
     """The one way an email reaches the outbox: every message passes the same gate (deleted
-    account, suppressed address, the customer's choices) before anything is queued."""
+    account, suppressed address, the customer's choices) before anything is queued. True when
+    it was queued, False when the gate stopped it."""
     if to_email.endswith("@deleted.invalid"):
-        return  # the account was deleted: there is nobody to write to
+        return False  # the account was deleted: there is nobody to write to
     reason = await notify_service.skip_reason(
         db, template=template, to_email=to_email, customer_id=customer_id
     )
     if reason is not None:
         log.info("notify.skipped template=%s reason=%s", template, reason)
-        return
+        return False
     meta = TEMPLATE_META[template]
     unsubscribe_url = None
     if not meta.mandatory and customer_id is not None:
@@ -66,6 +67,7 @@ async def _send(
         },
         dedupe_key=dedupe,
     )
+    return True
 
 
 async def enqueue_order_confirmation(
@@ -189,10 +191,10 @@ async def enqueue_cart_reminder(
     to_email: str,
     to_name: str,
     context: dict,
-) -> None:
+) -> bool:
     """The one reminder about a cart left alone. Promotional, so it goes through the same gate as
-    every optional message (opt-in, suppression list, unsubscribe link)."""
-    await _send(
+    every optional message (opt-in, suppression list, unsubscribe link). True when queued."""
+    return await _send(
         db, dedupe, "cart_reminder", to_email, to_name, {**context, "name": to_name}, customer_id
     )
 
