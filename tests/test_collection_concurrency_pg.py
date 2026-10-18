@@ -14,7 +14,8 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from domains.catalog import service
-from domains.catalog.models import Collection, CollectionMember, Product
+from domains.catalog.errors import ProductIsExcludedError, ProductIsPinnedError
+from domains.catalog.models import Collection, CollectionExclusion, CollectionMember, Product
 from domains.catalog.schemas import CollectionCreate, CollectionUpdate
 
 URL = os.environ.get("PAINT_TEST_DB_URL", "")
@@ -31,10 +32,20 @@ async def world():
     collections: list[uuid.UUID] = []
     products: list[uuid.UUID] = []
 
-    async def make_collection(pinned: int = 0) -> tuple[uuid.UUID, list[uuid.UUID]]:
+    async def make_product() -> uuid.UUID:
+        async with factory() as s:
+            product = Product(slug=f"race-{uuid.uuid4().hex[:10]}", title="T")
+            s.add(product)
+            await s.commit()
+            products.append(product.id)
+            return product.id
+
+    async def make_collection(
+        pinned: int = 0, rule: dict | None = None
+    ) -> tuple[uuid.UUID, list[uuid.UUID]]:
         async with factory() as s:
             collection = await service.create_collection(
-                s, CollectionCreate(slug=f"race-{uuid.uuid4().hex[:8]}", title="Race")
+                s, CollectionCreate(slug=f"race-{uuid.uuid4().hex[:8]}", title="Race", rule=rule)
             )
             collections.append(collection.id)
             ids = []
@@ -48,7 +59,7 @@ async def world():
             await s.commit()
             return collection.id, ids
 
-    yield factory, make_collection
+    yield factory, make_collection, make_product
 
     async with factory() as s:
         await s.execute(delete(Collection).where(Collection.id.in_(collections)))
@@ -63,7 +74,7 @@ async def _blocked(task: asyncio.Task, seconds: float = 0.6) -> bool:
 
 
 async def test_two_edits_to_one_collection_run_one_after_the_other(world):
-    factory, make_collection = world
+    factory, make_collection, _ = world
     cid, _ = await make_collection()
 
     first = factory()
@@ -86,7 +97,7 @@ async def test_two_edits_to_one_collection_run_one_after_the_other(world):
 
 
 async def test_two_reorders_never_interleave(world):
-    factory, make_collection = world
+    factory, make_collection, _ = world
     cid, ids = await make_collection(pinned=3)
     a, b, c = ids
 
@@ -116,7 +127,7 @@ async def test_two_reorders_never_interleave(world):
 
 
 async def test_a_delete_waits_for_a_reorder_and_then_removes_everything(world):
-    factory, make_collection = world
+    factory, make_collection, _ = world
     cid, ids = await make_collection(pinned=2)
 
     first = factory()
@@ -139,3 +150,56 @@ async def test_a_delete_waits_for_a_reorder_and_then_removes_everything(world):
             select(CollectionMember).where(CollectionMember.collection_id == cid)
         )
         assert pins.first() is None
+
+
+_RULE = {"match": "all", "conditions": [{"field": "tag", "op": "equals", "value": "x"}]}
+
+
+async def test_pinning_waits_for_a_concurrent_exclusion_and_is_then_refused(world):
+    factory, make_collection, make_product = world
+    cid, _ = await make_collection(rule=_RULE)
+    pid = await make_product()
+
+    first = factory()
+    await service.exclude_product(first, cid, pid)  # lock held, exclusion not yet committed
+
+    async def pin():
+        async with factory() as s:
+            await service.add_member(s, cid, pid)
+
+    waiting = asyncio.create_task(pin())
+    assert await _blocked(waiting)
+    await first.commit()
+    await first.close()
+    with pytest.raises(ProductIsExcludedError):
+        await asyncio.wait_for(waiting, timeout=5)
+
+    async with factory() as s:
+        pins = await s.execute(select(CollectionMember).where(CollectionMember.product_id == pid))
+        assert pins.first() is None  # never both
+
+
+async def test_excluding_waits_for_a_concurrent_pin_and_is_then_refused(world):
+    factory, make_collection, make_product = world
+    cid, _ = await make_collection(rule=_RULE)
+    pid = await make_product()
+
+    first = factory()
+    await service.add_member(first, cid, pid)  # lock held, pin not yet committed
+
+    async def exclude():
+        async with factory() as s:
+            await service.exclude_product(s, cid, pid)
+
+    waiting = asyncio.create_task(exclude())
+    assert await _blocked(waiting)
+    await first.commit()
+    await first.close()
+    with pytest.raises(ProductIsPinnedError):
+        await asyncio.wait_for(waiting, timeout=5)
+
+    async with factory() as s:
+        found = await s.execute(
+            select(CollectionExclusion).where(CollectionExclusion.product_id == pid)
+        )
+        assert found.first() is None

@@ -233,12 +233,16 @@ errors. `artwork_rejected` (422) always means the upload itself is unacceptable.
 | GET | `/collections/{id}/products?page=&page_size=` | role-aware | none | 200 paginated products | 404, 422 |
 | POST | `/collections/{id}/products` | admin | `{product_id, position?}` | 201 member (200 if already in) | 401/403, 404, 422 |
 | PUT | `/collections/{id}/products/order` | admin | `{product_ids: [...]}` | 200 members in the new order | 401/403, 404, 422 `member_order_mismatch` |
+| GET | `/collections/{id}/exclusions?page=&page_size=` | admin | none | 200 paginated `{collection_id, product_id, slug, title}` | 401/403, 404 |
+| POST | `/collections/{id}/exclusions` | admin | `{product_id}` | 201 exclusion (200 if already excluded) | 401/403, 404, 409 `collection_has_no_rule` / `product_is_pinned` |
+| DELETE | `/collections/{id}/exclusions/{product_id}` | admin | none | 204 | 401/403, 404 `exclusion_not_found` |
 | DELETE | `/collections/{id}/products/{product_id}` | admin | none | 204 | 401/403, 404 `member_not_found` |
 
 ### Kinds
 
-A collection has **pinned members** (products added by hand, in `position` order) and
-optionally a **rule**. The response reports which of three kinds it is:
+A collection has **pinned members** (products added by hand, in `position` order),
+optionally a **rule**, and, when it has a rule, **exclusions** (products the rule must never
+show). The response reports which of three kinds it is:
 
 | `kind` | Shape | Products shown |
 |---|---|---|
@@ -246,10 +250,14 @@ optionally a **rule**. The response reports which of three kinds it is:
 | `smart` | a rule, no pinned members | the products the rule matches, newest first |
 | `hybrid` | a rule plus pinned members | pinned members first (by `position`), then the rule's matches, newest first. A product that is both appears once, in the pinned part |
 
+Whatever the kind, a collection shows **its pinned members, plus what its rule matches, less
+its exclusions**. `member_count` counts pinned members and `exclusion_count` counts
+exclusions; exclusions never change `kind`.
+
 `smart: true` means "has a rule" (smart or hybrid). `member_count` counts pinned members
 only. Pinning a product on a rule-driven collection makes it a hybrid; unpinning the last
-one makes it smart again. Unpinning a product the rule still matches does not hide it (there
-are no exclusions).
+one makes it smart again. Unpinning a product the rule still matches does not hide it: exclude
+it to do that.
 
 Product reads follow the same visibility as everywhere else: the public sees only active
 products in the storefront view, admins see every product in full, and the `total` never
@@ -291,9 +299,27 @@ identical before and after and no `confirm` is needed. It is only valid together
 member exactly once, else `422 member_order_mismatch` and nothing changes. Products a rule
 adds are not members and always follow the pinned ones.
 
+### Exclusions
+
+`POST /collections/{id}/exclusions` with `{"product_id": ...}` stops a rule from showing that
+product, whatever it matches, for the public and for admins alike. It holds when the product
+is later published or retitled. `DELETE .../exclusions/{product_id}` lets the rule show it
+again (if it still matches).
+
+- A collection with **no rule** has nothing to exclude from: `409 collection_has_no_rule`.
+  Unpin the product instead.
+- A product is **pinned, excluded, or neither**, never both. Excluding a pinned product is
+  `409 product_is_pinned`; pinning an excluded one is `409 product_is_excluded`. Undo one
+  first.
+- Exclusions survive rule changes. Removing a rule leaves them in place (inert), so putting a
+  rule back restores the same collection. `pin_current_matches` does not pin excluded
+  products, since they were not showing.
+- Excluded products are not counted in the `collection_change_unconfirmed` numbers, which
+  only count what shoppers would see appear or disappear.
+
 ### Deleting
 
-`DELETE /collections/{id}` removes the collection and its pins. The products are untouched.
+`DELETE /collections/{id}` removes the collection, its pins and its exclusions. The products are untouched.
 Its slug can be reused.
 
 ### Rules

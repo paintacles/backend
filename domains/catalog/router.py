@@ -30,7 +30,9 @@ from domains.catalog.artwork_schemas import (
 from domains.catalog.errors import (
     BelowCostError,
     CollectionChangeUnconfirmedError,
+    CollectionHasNoRuleError,
     CollectionNotFoundError,
+    ExclusionNotFoundError,
     GrantExpiredError,
     GrantNotFoundError,
     GrantRejectedError,
@@ -42,6 +44,8 @@ from domains.catalog.errors import (
     PositionConflictError,
     PriceChangeUnconfirmedError,
     ProductArchivedError,
+    ProductIsExcludedError,
+    ProductIsPinnedError,
     ProductNotFoundError,
     ProductNotSellableError,
     ProviderOwnedFieldError,
@@ -55,6 +59,8 @@ from domains.catalog.errors import (
 from domains.catalog.models import ProductStatus
 from domains.catalog.schemas import (
     CollectionCreate,
+    CollectionExclusionAdd,
+    CollectionExclusionResponse,
     CollectionMemberAdd,
     CollectionMemberOrder,
     CollectionMemberResponse,
@@ -671,6 +677,8 @@ async def add_collection_product(
         raise _error(status.HTTP_404_NOT_FOUND, "collection_not_found", str(exc)) from exc
     except ProductNotFoundError as exc:
         raise _error(status.HTTP_404_NOT_FOUND, "product_not_found", str(exc)) from exc
+    except ProductIsExcludedError as exc:
+        raise _error(status.HTTP_409_CONFLICT, "product_is_excluded", str(exc)) from exc
     if created:
         await audit.record(
             db,
@@ -736,6 +744,110 @@ async def reorder_collection_products(
         db, admin, "collection_products_reordered", "collection", collection_id, count=len(members)
     )
     return members
+
+
+@router.post(
+    "/collections/{collection_id}/exclusions",
+    response_model=CollectionExclusionResponse,
+    status_code=201,
+)
+@limit("default")
+async def exclude_collection_product(
+    request: Request,
+    response: Response,
+    collection_id: UUID,
+    body: CollectionExclusionAdd,
+    admin: Admin = Depends(current_admin),
+    db: AsyncSession = Depends(get_db),
+) -> CollectionExclusionResponse:
+    """Never show a product in a rule-driven collection, whatever its rule matches. 201 when
+    added, 200 if it was already excluded. Pinned products must be unpinned first."""
+    _ = request
+    try:
+        exclusion, product, created = await service.exclude_product(
+            db, collection_id, body.product_id
+        )
+    except CollectionNotFoundError as exc:
+        raise _error(status.HTTP_404_NOT_FOUND, "collection_not_found", str(exc)) from exc
+    except ProductNotFoundError as exc:
+        raise _error(status.HTTP_404_NOT_FOUND, "product_not_found", str(exc)) from exc
+    except CollectionHasNoRuleError as exc:
+        raise _error(status.HTTP_409_CONFLICT, "collection_has_no_rule", str(exc)) from exc
+    except ProductIsPinnedError as exc:
+        raise _error(status.HTTP_409_CONFLICT, "product_is_pinned", str(exc)) from exc
+    if created:
+        await audit.record(
+            db,
+            admin,
+            "collection_product_excluded",
+            "collection",
+            collection_id,
+            product_id=str(body.product_id),
+        )
+    response.status_code = status.HTTP_201_CREATED if created else status.HTTP_200_OK
+    return CollectionExclusionResponse(
+        collection_id=exclusion.collection_id,
+        product_id=product.id,
+        slug=product.slug,
+        title=product.title,
+    )
+
+
+@router.get(
+    "/collections/{collection_id}/exclusions",
+    response_model=PaginatedResponse[CollectionExclusionResponse],
+)
+@limit("default")
+async def list_collection_exclusions(
+    request: Request,
+    collection_id: UUID,
+    params: PaginationParams = Depends(pagination),
+    payload: TokenPayload = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> PaginatedResponse[CollectionExclusionResponse]:
+    """The products this collection's rule is told never to show (admin)."""
+    _ = request
+    _ = payload
+    try:
+        rows, total = await service.list_exclusions(
+            db, collection_id, params.page, params.page_size
+        )
+    except CollectionNotFoundError as exc:
+        raise _error(status.HTTP_404_NOT_FOUND, "collection_not_found", str(exc)) from exc
+    items = [
+        CollectionExclusionResponse(
+            collection_id=e.collection_id, product_id=p.id, slug=p.slug, title=p.title
+        )
+        for e, p in rows
+    ]
+    return PaginatedResponse.build(items, total, params)
+
+
+@router.delete("/collections/{collection_id}/exclusions/{product_id}", status_code=204)
+@limit("default")
+async def remove_collection_exclusion(
+    request: Request,
+    collection_id: UUID,
+    product_id: UUID,
+    admin: Admin = Depends(current_admin),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    """Let the rule show this product again (if it matches)."""
+    _ = request
+    try:
+        await service.remove_exclusion(db, collection_id, product_id)
+    except CollectionNotFoundError as exc:
+        raise _error(status.HTTP_404_NOT_FOUND, "collection_not_found", str(exc)) from exc
+    except ExclusionNotFoundError as exc:
+        raise _error(status.HTTP_404_NOT_FOUND, "exclusion_not_found", str(exc)) from exc
+    await audit.record(
+        db,
+        admin,
+        "collection_exclusion_removed",
+        "collection",
+        collection_id,
+        product_id=str(product_id),
+    )
 
 
 @router.patch("/collections/{collection_id}", response_model=CollectionResponse)
