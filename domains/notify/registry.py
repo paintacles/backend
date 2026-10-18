@@ -68,6 +68,10 @@ TEMPLATE_META: dict[str, TemplateMeta] = {
     "account_deleted": TemplateMeta(CUSTOMER, ACCOUNT_SECURITY, True, _NAME),
     # Promotional mail: opt-in (the customer's marketing choice), never mandatory, and each message
     # carries its own way out.
+    # A nudge about a cart left alone. Promotional mail, so it needs the opt-in; it offers nothing.
+    "cart_reminder": TemplateMeta(
+        CUSTOMER, MARKETING, False, {**_NAME, "more": 0, "link": "", "unsubscribe_url": ""}
+    ),
     "promotion_announcement": TemplateMeta(CUSTOMER, MARKETING, False, {**_NAME, **_PROMO}),
     "promotion_reminder": TemplateMeta(
         CUSTOMER, MARKETING, False, {**_NAME, **_PROMO, "ending": False}

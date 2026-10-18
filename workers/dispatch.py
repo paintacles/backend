@@ -181,6 +181,22 @@ async def enqueue_promotion_email(
     await _send(db, dedupe, template, to_email, to_name, {**context, "name": to_name}, customer_id)
 
 
+async def enqueue_cart_reminder(
+    db: AsyncSession,
+    *,
+    dedupe: str,
+    customer_id: uuid.UUID,
+    to_email: str,
+    to_name: str,
+    context: dict,
+) -> None:
+    """The one reminder about a cart left alone. Promotional, so it goes through the same gate as
+    every optional message (opt-in, suppression list, unsubscribe link)."""
+    await _send(
+        db, dedupe, "cart_reminder", to_email, to_name, {**context, "name": to_name}, customer_id
+    )
+
+
 async def enqueue_receipt(
     db: AsyncSession,
     *,
