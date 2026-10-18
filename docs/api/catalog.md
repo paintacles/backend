@@ -1,6 +1,6 @@
 # Catalog — `/api/v1/catalog`
 
-Products, variants, images, artwork snapshots, collections.
+Products, variants, images, artwork snapshots, collections, search.
 
 **Visibility.** Reads are role-aware. Admins see every product in full,
 including `metafields`. Everyone else sees **only active products**, in the
