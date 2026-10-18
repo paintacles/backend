@@ -326,8 +326,15 @@ OUTBOX_RETENTION = timedelta(days=14)
 
 
 async def run_purge_outbox(db: AsyncSession) -> dict:
-    """Delete finished outbox rows past retention (they hold rendered emails). Flushes only."""
-    return {"purged": await ops_service.purge_finished(db, OUTBOX_RETENTION)}
+    """The daily clean-up of data that should not be kept: finished outbox rows past retention
+    (they hold rendered emails) and search term counts past theirs. Flushes only."""
+    from core.config import search_log_retention_days
+    from domains.catalog import search_repository
+
+    return {
+        "purged": await ops_service.purge_finished(db, OUTBOX_RETENTION),
+        "search_terms_purged": await search_repository.purge_terms(db, search_log_retention_days()),
+    }
 
 
 async def run_purge_wrapper() -> dict:

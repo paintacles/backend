@@ -128,10 +128,9 @@ def _flag(key: str) -> ColumnElement[bool]:
     return sa.func.coalesce(Variant.attributes[key].as_boolean(), sa.true())
 
 
-def _sellable_variant() -> ColumnElement[bool]:
-    """rules.is_sellable for USD, for a variant of the enclosing Product row."""
+def sellable_flags() -> ColumnElement[bool]:
+    """rules.is_sellable for USD, about a Variant row alone."""
     return sa.and_(
-        Variant.product_id == Product.id,
         Variant.price_minor >= 1,
         _flag("listed"),
         _flag("provider_enabled"),
@@ -139,8 +138,30 @@ def _sellable_variant() -> ColumnElement[bool]:
     )
 
 
+def _sellable_variant() -> ColumnElement[bool]:
+    """rules.is_sellable for USD, for a variant of the enclosing Product row."""
+    return sa.and_(Variant.product_id == Product.id, sellable_flags())
+
+
 def _has_sellable(*extra: ColumnElement[bool]) -> ColumnElement[bool]:
     return sa.exists().where(_sellable_variant(), *extra)
+
+
+def has_sellable_variant() -> ColumnElement[bool]:
+    """The product has a variant that can be bought (the `available` rule), for search ranking."""
+    return _has_sellable()
+
+
+def on_sale_clause() -> ColumnElement[bool]:
+    """Some buyable variant is marked down (the `on_sale` rule)."""
+    return _has_sellable(
+        Variant.compare_at_minor.is_not(None), Variant.compare_at_minor > Variant.price_minor
+    )
+
+
+def lowest_sellable_price() -> ColumnElement[int]:
+    """The cheapest buyable variant's USD price, correlated to the enclosing Product row."""
+    return sa.select(sa.func.min(Variant.price_minor)).where(_sellable_variant()).scalar_subquery()
 
 
 class _Compiler:
@@ -200,21 +221,14 @@ class _Compiler:
             found = sa.func.lower(Variant.attributes[("options", cond.name)].as_string())
             return _has_sellable(found == str(value).lower())
         if field == "price_minor":
-            lowest = (
-                sa.select(sa.func.min(Variant.price_minor))
-                .where(_sellable_variant())
-                .scalar_subquery()
-            )
+            lowest = lowest_sellable_price()
             test = lowest >= int(value) if op == "gte" else lowest <= int(value)
             return sa.func.coalesce(test, sa.false())  # no sellable variant: no price, no match
         if field == "age_days":
             edge = self.now - timedelta(days=int(value))
             return Product.created_at >= edge if op == "lte" else Product.created_at <= edge
         if field == "on_sale":
-            sale = _has_sellable(
-                Variant.compare_at_minor.is_not(None),
-                Variant.compare_at_minor > Variant.price_minor,
-            )
+            sale = on_sale_clause()
             return sale if value else sa.not_(sale)
         available = _has_sellable()  # available
         return available if value else sa.not_(available)

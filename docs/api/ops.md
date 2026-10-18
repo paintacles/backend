@@ -89,9 +89,12 @@ limited to 60 a minute). These rates are the **fallback** when Printify cannot b
 quote, and are only used while younger than `SHIPPING_MAX_AGE_HOURS`. Importing a new product queues
 one sync for it. Failures dead-letter as `shipping.sync` and rate limiting ends the batch quietly.
 
-## Outbox retention
+## Outbox and search-count retention
 
-`sync.purge_outbox` deletes finished (`done`) outbox rows older than 14 days. They hold the rendered
+`sync.purge_outbox` is the daily clean-up of data that should not be kept. It deletes finished (`done`)
+outbox rows older than 14 days, and the anonymous per-day search term counts older than
+`SEARCH_LOG_RETENTION_DAYS` (default 90, 1 to 730). Its report is `{"purged": n, "search_terms_purged": n}`.
+Outbox rows: They hold the rendered
 emails, some with live links (confirm email, reset password) until those expire. Failed rows and dead
 letters are left for an operator. When a customer deletes their account their finished email rows are
 removed at once.

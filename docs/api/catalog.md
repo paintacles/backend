@@ -1,6 +1,6 @@
 # Catalog — `/api/v1/catalog`
 
-Products, variants, images, artwork snapshots, collections.
+Products, variants, images, artwork snapshots, collections, search.
 
 **Visibility.** Reads are role-aware. Admins see every product in full,
 including `metafields`. Everyone else sees **only active products**, in the
@@ -346,6 +346,122 @@ mean what they did.
 The database evaluates the rule and pages the result, so reading a smart collection costs
 the same however large the catalog is, and membership is always current (nothing is stored).
 A stored rule that no longer validates matches nothing.
+
+## Audit trail
+
+Every catalog write by an admin leaves one row in the admin audit log, in the same transaction as the
+write, naming the acting admin (id and email). A refused or no-op call (a 409 awaiting `confirm`, a 404, a
+repeat that changes nothing) leaves none. `target` is the row's `target_type` and `target_id`; `meta` holds
+the extra fields shown.
+
+| Action | Target | Meta |
+|---|---|---|
+| `product_created` | product | `slug` |
+| `product_updated` | product | `fields` (the fields sent) |
+| `product_published` | product | |
+| `product_archived` | product | |
+| `product_deleted` | product | |
+| `product_image_added` | product | `image_id`, `url` |
+| `image_renditions_rebuilt` | product | `queued` |
+| `variant_added` | variant | `product_id`, `sku` |
+| `variant_updated` | variant | `fields`, `reason` |
+| `variants_reordered` | product | |
+| `variant_deleted` | variant | |
+| `product_artwork_uploaded` | product | `placement`, `content_type`, `bytes` |
+| `artwork_upload_granted` | product | `grant_id`, `content_type`, `placement` |
+| `artwork_upload_finalized` | product | `asset_id`, `placement`, `created` |
+| `collection_created` | collection | `slug` |
+| `collection_updated` | collection | `changed` (slug, title, rule), `kind` (after the change), `slug`, `pinned_matches` (when `pin_current_matches` was used) |
+| `collection_deleted` | collection | `slug` |
+| `collection_product_added` | collection | `product_id` |
+| `collection_product_removed` | collection | `product_id` |
+| `collection_products_reordered` | collection | `count` |
+| `collection_product_excluded` | collection | `product_id` |
+| `collection_exclusion_removed` | collection | `product_id` |
+
+Search records nothing in the audit log: it is a read, and the anonymous term counts are described under Search.
+
+## Search
+
+Full-text product search that runs in the database (PostgreSQL full text and trigrams): no search service to
+run, nothing to keep in sync. It is public and role-aware like the product list: shoppers see live products in
+the storefront view, admins also see the rest (`status=`).
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/catalog/search` | Ranked, paginated, filterable. Public. |
+| GET | `/catalog/suggest?q=` | As-you-type: up to 8 live product titles and up to 5 popular searches. Public. |
+| GET | `/catalog/search/insights?days=&limit=&min_count=` | What shoppers search for and what finds nothing. Admin. |
+
+Search and suggest use the default read limit (200 a minute per address); clients should debounce as-you-type calls.
+
+### Query
+
+`q` is cleaned (Unicode normalized, control characters and extra spaces removed, cut at 100 characters). What
+it understands:
+
+- **Stemming and accents:** `tees` finds Tee, `cafe` finds Café. Case does not matter.
+- **Operators:** `"blue mug"` is a phrase, `-poster` excludes, `poster or mug` widens.
+  An exclusion means exactly that word: its synonyms are not excluded as well.
+- **Prefix:** the last word also matches as a prefix, so `blue hoo` finds Blue Hoodie while typing.
+- **Synonyms:** `tee`, `t-shirt` and `tshirt` search together, `sweatshirt` finds `crewneck`, and so on. The
+  groups are in `domains/catalog/search_synonyms.py`; a test rejects a term in two groups.
+- **Typos:** if nothing matches exactly, the close matches are returned with `fuzzy: true` and, when it is
+  clear what was meant, `suggestion` (`hodie` gives `hoodie`). Exclusions and filters still apply.
+- It never errors on odd input (`"`, `-`, `(`, quotes, SQL): it is text.
+
+Words are matched in the title (weighted most), tags, then description. Ties go to an exact title, then a title
+that starts with the query, then products that can be bought, are on sale, or are newer.
+
+Without `q` the endpoint lists products, newest first, so filters work on their own.
+
+### Filters, sort, facets
+
+| Parameter | Meaning |
+|---|---|
+| `tag` (up to 4) | The product has every tag given |
+| `option=Size:Large` (up to 3) | A buyable variant has that option value |
+| `min_price`, `max_price` | In the `currency` asked for, in its minor units, on the cheapest buyable variant. A bound includes a product exactly when the price shown for it is inside |
+| `on_sale`, `available` | `true` or `false`, same meaning as the collection rules |
+| `sort` | `relevance` (default), `newest`, `price_asc`, `price_desc`. Products with no buyable price sort last |
+| `facets=true` | Add `facets` counted over **everything matched**, not just the page |
+| `page`, `page_size`, `currency` | As on the product list |
+
+Filters are the smart-collection rule compiler, so "tag = summer" means the same here and in a collection.
+
+A currency with no fresh rate prices and sells nothing, like the rest of the storefront: price filters are refused
+(422 `currency_unavailable`), `available=true` finds nothing, and the price facet is empty.
+
+Facets: `tags` (top 20), `options` (per option name, top 12 values; values that differ only by case count as one),
+`price_minor` (`min`, `max` of the buyable prices, in the asked currency), `on_sale` and `available` counts, and
+`total`.
+
+Errors: 422 `invalid_search_filter` (too many filters, `option` not `Name:Value`, blank tag, `min_price` above
+`max_price`), 403 `admin_required` for `status` from a non-admin.
+
+### What is remembered
+
+Each first-page public search adds one to a count for **(day, term)**, and to a second count if it found nothing.
+That is all that is stored: no account, address, device, session, filters, results or time of day, so a row cannot
+be traced to a person or joined into one person's history. Admin searches, further pages, suggestions and empty
+queries are not counted. The term is words only (operators and punctuation dropped, lower case, at most 8 words and
+64 characters). A query that looks like personal data (contains `@`, a link, or a run of five or more digits) or a
+sentence is not stored at all, and a failed count never fails the search. The daily purge deletes days older than
+`SEARCH_LOG_RETENTION_DAYS` (default 90).
+
+`GET /catalog/search/insights` (admin) returns the top terms and the terms that found nothing over the last `days`
+(default 30). Terms searched fewer than `min_count` times (default 2) are left out, so a one-off query is never
+shown. The totals include them. `/suggest` offers a past search only after 5 or more searches, mostly finding
+results.
+
+### Operating it
+
+Migration `d81a3c5e7f20` enables `pg_trgm` and `unaccent` (trusted extensions: a database owner can create them), adds
+two stored generated columns on `products` (`search_vector`, `search_text`) with GIN indexes, and the
+`search_terms` table. The columns follow the product by themselves: there is nothing to reindex when a product
+changes. Adding them rewrites `products` once. They are not on the ORM model (SQLite has no tsvector);
+`alembic/env.py` leaves them out of autogenerate. `domains/catalog/search_index.py` holds the SQL, shared by the
+migration and the Postgres test schema.
 
 ## Currency on storefront reads
 
