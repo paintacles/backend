@@ -60,7 +60,10 @@ class TermsIn(BaseModel):
 
 
 def check_audience(
-    audience: str, qualification: Qualification | None, max_discoveries: int | None, announce: bool
+    audience: str,
+    qualification: Qualification | None,
+    max_discoveries: int | None,
+    send_email: bool,
 ) -> None:
     """What each audience needs and forbids. Raises ValueError with a plain reason."""
     if audience in ("public", "personal"):
@@ -81,8 +84,8 @@ def check_audience(
                 "loyalty rewards are for milestones and frequency; these rules are not allowed: "
                 + ", ".join(wrong)
             )
-    if announce and audience not in ("public", "qualified"):
-        raise ValueError("announce applies to public and qualified promotions only")
+    if send_email and audience not in ("public", "qualified"):
+        raise ValueError("send_email applies to public and qualified promotions only")
 
 
 class PromotionCreate(TermsIn):
@@ -100,11 +103,10 @@ class PromotionCreate(TermsIn):
     qualification: Qualification | None = None
     # Eggs only: how many customers may discover it (1 to 1000).
     max_discoveries: int | None = Field(None, ge=1, le=1000)
-    # Tell the customers it applies to when it is activated, and remind those who have not used
-    # it halfway through and 48 hours before the end (public and qualified only). Unset: on for a
-    # qualified promotion (those customers are expecting it), off for a public one (an open code
-    # may be meant for one audience only).
-    announce: bool | None = None
+    # The tick on the create form: email the customers it applies to when the promotion is
+    # activated, and remind those who have not used it halfway through and 48 hours before the
+    # end (public and qualified only). Unticked, nobody is mailed.
+    send_email: bool = False
 
     @field_validator("name", "title")
     @classmethod
@@ -134,9 +136,7 @@ class PromotionCreate(TermsIn):
             raise ValueError("this audience is applied by a code: give one")
         if self.starts_at is not None and self.ends_at <= self.starts_at:
             raise ValueError("ends_at must be after starts_at")
-        if self.announce is None:
-            self.announce = self.audience == "qualified"
-        check_audience(self.audience, self.qualification, self.max_discoveries, self.announce)
+        check_audience(self.audience, self.qualification, self.max_discoveries, self.send_email)
         return self
 
 
@@ -164,7 +164,7 @@ class PromotionUpdate(BaseModel):
     # Draft only. The audience itself cannot change: make a new promotion instead.
     qualification: Qualification | None = None
     max_discoveries: int | None = Field(None, ge=1, le=1000)
-    announce: bool | None = None
+    send_email: bool | None = None
 
     @field_validator("code")
     @classmethod
@@ -208,7 +208,7 @@ class PromotionResponse(BaseModel):
     activated_at: datetime | None
     qualification: dict | None
     max_discoveries: int | None
-    announce: bool
+    send_email: bool
     announced_at: datetime | None
     max_window_days: int
     created_by: str

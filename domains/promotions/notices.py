@@ -148,7 +148,7 @@ async def announce(db: AsyncSession, now: datetime, limit: int = BATCH) -> dict:
                 select(Promotion)
                 .where(
                     Promotion.status == PromotionStatus.ACTIVE.value,
-                    Promotion.announce.is_(True),
+                    Promotion.send_email.is_(True),
                     Promotion.announced_at.is_(None),
                     Promotion.ends_at > now,
                 )
@@ -250,7 +250,7 @@ async def remind_audience(db: AsyncSession, now: datetime, limit: int = BATCH) -
             await db.execute(
                 select(Promotion).where(
                     Promotion.status == PromotionStatus.ACTIVE.value,
-                    Promotion.announce.is_(True),
+                    Promotion.send_email.is_(True),
                     Promotion.starts_at <= now,
                     Promotion.ends_at > now,
                     Promotion.audience.in_(

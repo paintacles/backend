@@ -94,15 +94,16 @@ account.
 
 | Template | When | To |
 |---|---|---|
-| `promotion_announcement` | once, when the promotion is activated (before it starts if it starts later: the email says when). Never for a draft, which can still change | everyone who qualifies and opted in, sent in batches. For `public` and `qualified` promotions only |
+| `promotion_announcement` | once, when the promotion is activated and `send_email` is ticked (before it starts if it starts later: the email says when). Never for a draft, which can still change | everyone who qualifies and opted in, sent in batches. For `public` and `qualified` promotions only |
 | `reward_issued` | the moment a loyalty coupon is issued | that customer |
 | `egg_discovered` | the moment a hidden find is made | that customer |
-| `promotion_reminder` | halfway through the window, and 48 hours before the end (only the halfway one when the window is under 96 hours) | customers it applies to who have not used it: `public` and `qualified` promotions that have not been silenced, and holders of an unused coupon (loyalty, egg and personal), who need no `announce`. A sweep that was down sends one, not two |
+| `promotion_reminder` | halfway through the window, and 48 hours before the end (only the halfway one when the window is under 96 hours) | customers it applies to who have not used it: `public` and `qualified` promotions with `send_email` ticked, and holders of an unused coupon (loyalty, egg and personal), who need no `send_email`. A sweep that was down sends one, not two |
 
-`announce` is set when creating or editing a draft. Unset, it is **on for a `qualified` promotion** (those
-customers are expecting it) and **off for a `public` one** (an open code may be meant for one audience
-only). `announce: false` silences the announcement **and** the reminders to that audience. Reminders
-are not incentives to hurry: the wording is neutral and no code is made to expire sooner.
+`send_email` is a tick on the create form (a boolean, default `false`): ticked, the promotion emails the
+customers it applies to when it is activated and reminds those who have not used it; unticked, nobody
+is mailed about it. It can be changed while the promotion is a draft and is locked once it is active.
+It applies to `public` and `qualified` promotions. Reminders are not incentives to hurry: the wording
+is neutral and no code is made to expire sooner.
 
 Every promotional email (these four and the cart reminder, orders.md) ends with the same footer: the
 sender's postal address (`COMPANY_POSTAL_ADDRESS`), why the customer receives it, and a "Stop these
@@ -135,7 +136,7 @@ All need an admin session; all changes are audited.
  "scope": "order", "scope_ids": [],
  "starts_at": "2026-11-01T00:00:00Z", "ends_at": "2026-11-30T23:59:59Z",
  "total_cap": 500, "per_customer_cap": 1,
- "qualification": null, "max_discoveries": null, "announce": null}
+ "qualification": null, "max_discoveries": null, "send_email": false}
 ```
 
 - `name` is yours; `title` and `description` are what the customer reads.
@@ -148,7 +149,7 @@ All need an admin session; all changes are audited.
 - `min_subtotal_usd_minor` is judged on the whole order's items, before any discount.
 - `starts_at` defaults to now. Times need a UTC offset (`Z`).
 - `ends_at` is required.
-- `qualification`, `max_discoveries` and `announce`: see "Qualification", "Hidden finds" and "Emails".
+- `qualification`, `max_discoveries` and `send_email`: see "Qualification", "Hidden finds" and "Emails".
   Unknown fields are refused (`422`), including `audience` on an edit.
 
 ### Editing
@@ -156,7 +157,7 @@ All need an admin session; all changes are audited.
 While a promotion is a **draft**, anything can change except its audience. Once it is **active** only
 `name`, `title`, `description`, `ends_at`, `total_cap` and `per_customer_cap` can: asking to change
 the deal (`code`, `kind`, `percent_bp`, `amount_usd_minor`, the limits, `scope`, `scope_ids`,
-`starts_at`, `qualification`, `max_discoveries`, `announce`)
+`starts_at`, `qualification`, `max_discoveries`, `send_email`)
 is `409 promotion_locked` and nothing changes. An ended or archived promotion cannot be edited.
 `total_cap` cannot go below the number already used.
 
@@ -267,7 +268,7 @@ Cart and quote carry `promotion` and `discount_minor` (orders.md):
 | `action` | `target_type` | `meta` |
 |---|---|---|
 | `promotion_created` | promotion | `name`, `audience`, `kind`, `ends_at` |
-| `promotion_updated` | promotion | `changes` (`{field: [before, after]}`, including `qualification`, `max_discoveries` and `announce`); not written when nothing changed |
+| `promotion_updated` | promotion | `changes` (`{field: [before, after]}`, including `qualification`, `max_discoveries` and `send_email`); not written when nothing changed |
 | `promotion_activated` | promotion | |
 | `promotion_archived` | promotion | |
 | `promotion_granted` | promotion | `customer_id`, `grant_id`, `reason`, `expires_at` |
@@ -296,7 +297,7 @@ Code attempts are limited to 20 per minute per customer.
 
 ### 2026-10-20
 
-- New: `qualified`, `loyalty` and `egg` audiences; `qualification`, `max_discoveries` and `announce`
+- New: `qualified`, `loyalty` and `egg` audiences; `qualification`, `max_discoveries` and `send_email`
   on create and edit; `emailable`, `discovered` and `discoveries_left` on the audience numbers.
 - New: `birthday_month` on the customer profile (customers.md).
 - New: four promotional emails (notify.md) and the `sync.promotion_rewards` sweep.
@@ -308,6 +309,6 @@ Code attempts are limited to 20 per minute per customer.
 - New: unpaid orders give their promotion place back after `PROMOTION_HOLD_HOURS`; paying takes it
   again or answers `409 promotion_hold_lapsed` (payments.md). The rewards sweep reports `holds_released`.
 - Changed: the announcement goes out when a promotion is activated, not when it starts, and says when it starts.
-- Changed: `announce` defaults to on for `qualified` and off for `public`; reminders no longer wait for
-  the announcement and are silenced only by `announce: false`.
+- Changed: the flag is named `send_email` (it was `announce`), a plain boolean tick on create (default `false`, no hidden
+  default per audience); reminders no longer wait for the announcement.
 - Changed: promotional email has one footer with the postal address, the reason and the way out.

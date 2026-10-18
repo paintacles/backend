@@ -62,8 +62,8 @@ async def sweep(db, at: datetime | None = None) -> dict:
         {"audience": "loyalty", "qualification": None},
         {"audience": "qualified", "qualification": None},
         {"audience": "loyalty", "qualification": {"rules": [{"type": "purchased_product"}]}},
-        {"audience": "loyalty", "announce": True},
-        {"audience": "egg", "max_discoveries": 10, "announce": True},
+        {"audience": "loyalty", "send_email": True},
+        {"audience": "egg", "max_discoveries": 10, "send_email": True},
         {"audience": "loyalty", "code": None},
     ],
 )
@@ -355,7 +355,7 @@ async def test_an_announcement_goes_once_to_the_qualifying_who_agreed_to_mail(
             await settled_order(db, cid)
         ids[name] = email
     promo = await live(
-        client, admin_headers, audience="qualified", qualification=ONE, announce=True
+        client, admin_headers, audience="qualified", qualification=ONE, send_email=True
     )
 
     assert (await sweep(db))["announced"] == 2
@@ -370,27 +370,29 @@ async def test_an_announcement_goes_once_to_the_qualifying_who_agreed_to_mail(
 async def test_a_public_announcement_reaches_everyone_who_agreed_to_mail(client, admin_headers, db):
     _, _, yes = await customer(client)
     _, _, no = await customer(client, marketing=False)
-    await live(client, admin_headers, audience="public", qualification=None, announce=True)
+    await live(client, admin_headers, audience="public", qualification=None, send_email=True)
     await sweep(db)
     assert templates(await mails(db, yes)) == ["promotion_announcement"]
     assert await mails(db, no) == []
 
 
-async def test_a_qualified_promotion_announces_itself_unless_told_not_to(client, admin_headers, db):
+async def test_the_tick_decides_whether_a_promotion_emails_its_audience(client, admin_headers, db):
     _, cid, email = await customer(client)
     await settled_order(db, cid)
-    on = await live(client, admin_headers, audience="qualified", qualification=ONE)
-    assert on["announce"] is True
-    off = await live(client, admin_headers, audience="qualified", qualification=ONE, announce=False)
-    assert off["announce"] is False
+    ticked = await live(
+        client, admin_headers, audience="qualified", qualification=ONE, send_email=True
+    )
+    assert ticked["send_email"] is True
+    unticked = await live(client, admin_headers, audience="qualified", qualification=ONE)
+    assert unticked["send_email"] is False  # nobody is mailed unless the admin ticks it
     assert (await sweep(db))["announced"] == 1
     assert templates(await mails(db, email)) == ["promotion_announcement"]
 
 
-async def test_an_open_code_is_not_announced_unless_asked(client, admin_headers, db):
+async def test_an_open_code_is_not_emailed_unless_ticked(client, admin_headers, db):
     _, _, email = await customer(client)
-    quiet = await live(client, admin_headers, audience="public", qualification=None)
-    assert quiet["announce"] is False
+    quiet = await live(client, admin_headers, audience="public", qualification=None)  # unticked
+    assert quiet["send_email"] is False
     assert (await sweep(db))["announced"] == 0 and await mails(db, email) == []
 
 
@@ -404,6 +406,7 @@ async def test_a_promotion_that_starts_later_is_announced_now_and_says_when(
         admin_headers,
         audience="qualified",
         qualification=ONE,
+        send_email=True,
         starts_at=iso(3),
         ends_at=iso(20),
     )
@@ -412,7 +415,7 @@ async def test_a_promotion_that_starts_later_is_announced_now_and_says_when(
     assert "It starts on" in text and "and ends on" in text
 
 
-async def test_silencing_a_promotion_silences_its_reminders_too(client, admin_headers, db):
+async def test_an_unticked_promotion_sends_no_reminders_either(client, admin_headers, db):
     _, cid, email = await customer(client)
     await settled_order(db, cid)
     await live(
@@ -420,7 +423,7 @@ async def test_silencing_a_promotion_silences_its_reminders_too(client, admin_he
         admin_headers,
         audience="qualified",
         qualification=ONE,
-        announce=False,
+        send_email=False,
         ends_at=iso(10),
     )
     assert await notices.remind_audience(db, now() + timedelta(days=6)) == 0
@@ -430,7 +433,14 @@ async def test_silencing_a_promotion_silences_its_reminders_too(client, admin_he
 async def test_reminders_do_not_wait_for_the_announcement_to_finish(client, admin_headers, db):
     _, cid, email = await customer(client)
     await settled_order(db, cid)
-    await live(client, admin_headers, audience="qualified", qualification=ONE, ends_at=iso(10))
+    await live(
+        client,
+        admin_headers,
+        audience="qualified",
+        qualification=ONE,
+        send_email=True,
+        ends_at=iso(10),
+    )
     assert await notices.remind_audience(db, now() + timedelta(days=6)) == 1
     assert templates(await mails(db, email)) == ["promotion_reminder"]
 
@@ -442,7 +452,7 @@ async def test_a_large_audience_is_announced_in_batches(client, admin_headers, d
         await settled_order(db, cid)
         emails.append(email)
     promo = await live(
-        client, admin_headers, audience="qualified", qualification=ONE, announce=True
+        client, admin_headers, audience="qualified", qualification=ONE, send_email=True
     )
     sent = 0
     for _ in range(6):
@@ -471,7 +481,7 @@ async def test_those_who_have_not_used_a_code_are_reminded_halfway_and_near_the_
         admin_headers,
         audience="qualified",
         qualification=ONE,
-        announce=True,
+        send_email=True,
         ends_at=(now() + timedelta(days=10)).isoformat(),
     )
     await sweep(db)  # the announcement
@@ -510,7 +520,7 @@ async def test_a_sweep_that_was_down_sends_one_reminder_not_two(client, admin_he
         admin_headers,
         audience="qualified",
         qualification=ONE,
-        announce=True,
+        send_email=True,
         ends_at=(now() + timedelta(days=10)).isoformat(),
     )
     await sweep(db)
@@ -528,7 +538,7 @@ async def test_a_short_promotion_gets_only_the_halfway_reminder(client, admin_he
         admin_headers,
         audience="qualified",
         qualification=ONE,
-        announce=True,
+        send_email=True,
         ends_at=(now() + timedelta(days=3)).isoformat(),
     )
     await sweep(db)
@@ -571,7 +581,7 @@ async def test_every_notice_is_recorded_once_per_stage(client, admin_headers, db
     _, cid, _ = await customer(client)
     await settled_order(db, cid)
     promo = await live(
-        client, admin_headers, audience="qualified", qualification=ONE, announce=True
+        client, admin_headers, audience="qualified", qualification=ONE, send_email=True
     )
     await sweep(db)
     await sweep(db)
@@ -637,7 +647,7 @@ async def test_the_rules_never_reach_a_customer(client, admin_headers, db):
     await live(client, admin_headers, qualification=ONE)
     await sweep(db)
     text = (await client.get(W, headers=h)).text
-    for hidden in ("qualification", "orders_count", "max_discoveries", "announce"):
+    for hidden in ("qualification", "orders_count", "max_discoveries", "send_email"):
         assert hidden not in text
 
 
