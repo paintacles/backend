@@ -29,11 +29,20 @@ response's `handle` is the canonical one: **when it differs from the path you as
 storefront should redirect the visitor** (a 301 for search engines) to the canonical URL. The
 API itself never redirects, so the storefront decides how.
 
-When there is no match, the answer is `404` (`product_not_found` or `collection_not_found`) and
-`error.meta.search_query` holds the handle's words without the uid, for example `blue mug` for
-`blue-mug`, `blue-mug-k3x9q2m7` or a mistyped `blue-mug-k3x9q2`. The storefront should send the
-visitor to a search for that text. It is `null` when nothing is left. Drafts and archived items
-answer exactly like a missing one, so nothing unpublished is revealed.
+When there is no match (no uid, a mistyped uid, or a uid nobody has), the answer is `404`
+(`product_not_found` or `collection_not_found`) and the visitor should land on a "this page does
+not exist, but here are related products" view. The error already carries what that view needs:
+
+- `error.meta.search_query`: the handle's words without the uid or anything that looks like a
+  mistyped one, e.g. `blue mug` for `blue-mug`, `blue-mug-k3x9q2m7` or `blue-mug-k3x9q2`.
+  Put it in the search box. `null` when no words are left (a bare uid).
+- `error.meta.related`: the first 8 results of that search, in the storefront view and the
+  requested `?currency=`: live products only, the same ranking, typo tolerance and synonyms as
+  `GET /search`. Empty when nothing matches. Showing them needs no second request.
+
+The lookup is not counted as a search, so dead links do not distort the search insights.
+Drafts and archived items answer exactly like a missing one (same `meta`, and they are never in
+`related`), so nothing unpublished is revealed.
 
 Imported (Printify) products get their slug from the title, with no suffix.
 
