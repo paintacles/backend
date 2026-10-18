@@ -30,6 +30,7 @@ from tests.recommendation_support import (
     make_products,
     paid_order,
 )
+from tests.search_support import variant
 
 URL = os.environ.get("PAINT_TEST_DB_URL", "")
 pytestmark = pytest.mark.skipif(
@@ -79,9 +80,10 @@ async def test_a_list_that_takes_too_long_is_stored_empty_and_the_run_goes_on(db
     monkeypatch.setattr(jobs.repo, "most_like", sometimes_slow)
     report = await jobs.run_refresh(db, NOW)
     assert report["similar"]["refreshed"] == 2 and report["similar"]["slow"] == 1
-    # its own search timed out, so it holds nothing of its own, but the product that did
-    # compute pushed itself in
-    assert await listed(db, slow) == [str(fine.id)] and await listed(db, fine) == [str(slow.id)]
+    # its own search timed out, so it holds nothing of its own; the product that did compute
+    # may have pushed itself in (depending on which was handled first)
+    assert await listed(db, slow) in ([], [str(fine.id)])
+    assert await listed(db, fine) == [str(slow.id)]
     assert (await db.get(ProductSimilar, slow.id)).content_hash  # not retried every run
     assert (await jobs.run_refresh(db, NOW + timedelta(hours=1)))["similar"]["refreshed"] == 0
 
@@ -304,3 +306,230 @@ async def test_the_tuple_of_uuids_in_a_pair_check_matches_the_database_ordering(
                 text("SELECT CAST(:a AS uuid) < CAST(:b AS uuid)"), {"a": first, "b": second}
             )
             assert in_db == (first < second)
+
+
+# --- forcing a refresh (needs the search index) -----------------------------------------
+
+REFRESH = f"{P}/recommendations/refresh"
+
+
+async def refresh(client, headers, **body):
+    return await client.post(REFRESH, json=body, headers=headers)
+
+
+async def damage(db, product):
+    """Make a product's stored list wrong without changing the content it was made from."""
+    row = await db.get(ProductSimilar, product.id)
+    planted = str(uuid.uuid4())
+    row.related = [[planted, 0.99]]
+    await db.flush()
+    return planted
+
+
+async def test_refresh_rebuilds_one_product_even_though_nothing_changed(client, db, admin_headers):
+    a = await make_product(db, "Lake Poster", tags=["fishing"])
+    b = await make_product(db, "Lake Mug", tags=["fishing"])
+    await jobs.run_refresh(db, NOW)
+    await damage(db, a)
+    quiet = await jobs.run_refresh(db, NOW + timedelta(hours=1))
+    assert quiet["similar"]["refreshed"] == 0  # the scheduled run trusts the hash
+    reply = await refresh(client, admin_headers, scope="product", product_id=str(a.id))
+    body = reply.json()
+    assert reply.status_code == 200
+    assert (body["mode"], body["matched"], body["recomputed"]) == ("inline", 1, 1)
+    assert await listed(db, a) == [str(b.id)]
+
+
+async def test_refresh_covers_a_list_of_products(client, db, admin_headers):
+    a, b, c = [await make_product(db, f"Item {i}", tags=["x"]) for i in range(3)]
+    await jobs.run_refresh(db, NOW)
+    planted = {each.id: await damage(db, each) for each in (a, b, c)}
+    reply = await refresh(
+        client, admin_headers, scope="products", product_ids=[str(a.id), str(b.id)]
+    )
+    assert reply.json()["recomputed"] == 2
+    assert planted[a.id] not in await listed(db, a) and planted[b.id] not in await listed(db, b)
+    assert planted[c.id] in await listed(db, c)  # c was left alone
+
+
+async def test_refresh_covers_a_tag_and_a_rule(client, db, admin_headers):
+    cheap = await make_product(db, "Cheap Mug", tags=["mugs"], variants=[variant(900)])
+    dear = await make_product(db, "Dear Mug", tags=["mugs"], variants=[variant(9000)])
+    other = await make_product(db, "Poster", tags=["prints"])
+    await jobs.run_refresh(db, NOW)
+    for each in (cheap, dear, other):
+        await damage(db, each)
+    by_tag = await refresh(client, admin_headers, scope="tag", tag="Mugs")
+    assert by_tag.json()["matched"] == 2 and by_tag.json()["recomputed"] == 2
+    assert (await listed(db, other))[0] != str(cheap.id)  # untouched
+    for each in (cheap, dear):
+        await damage(db, each)
+    rule = {"match": "all", "conditions": [{"field": "price_minor", "op": "gte", "value": 5000}]}
+    by_rule = await refresh(client, admin_headers, scope="rule", rule=rule)
+    assert by_rule.json()["matched"] == 1 and by_rule.json()["recomputed"] == 1
+    assert await listed(db, dear) == [str(cheap.id)]
+
+
+async def test_refresh_covers_a_collection_as_a_shopper_sees_it(client, db, admin_headers):
+    from domains.catalog import service as catalog_service
+    from domains.catalog.schemas import CollectionCreate, CollectionRule
+
+    pinned = await make_product(db, "Pinned Thing", tags=["odd"])
+    matched = await make_product(db, "Matched Mug", tags=["mugs"])
+    excluded = await make_product(db, "Excluded Mug", tags=["mugs"])
+    outside = await make_product(db, "Outside", tags=["prints"])
+    rule = CollectionRule.model_validate(
+        {"match": "all", "conditions": [{"field": "tag", "op": "equals", "value": "mugs"}]}
+    )
+    collection = await catalog_service.create_collection(
+        db, CollectionCreate(slug=f"c-{uuid.uuid4().hex[:6]}", title="C", rule=rule)
+    )
+    await catalog_service.add_member(db, collection.id, pinned.id)
+    await catalog_service.exclude_product(db, collection.id, excluded.id)
+    await jobs.run_refresh(db, NOW)
+    planted = {each.id: await damage(db, each) for each in (pinned, matched, excluded, outside)}
+    reply = await refresh(
+        client, admin_headers, scope="collection", collection_id=str(collection.id)
+    )
+    assert reply.json()["matched"] == 2  # the pin and the rule's match; not the exclusion
+    assert planted[pinned.id] not in await listed(db, pinned)
+    assert planted[matched.id] not in await listed(db, matched)
+    assert planted[excluded.id] in await listed(db, excluded)
+    assert planted[outside.id] in await listed(db, outside)
+
+
+async def test_a_large_scope_is_queued_to_the_front_not_done_in_the_request(
+    client, db, admin_headers, monkeypatch
+):
+    from domains.catalog import recommendation_service as svc
+
+    monkeypatch.setattr(svc, "INLINE_LIMIT", 2)
+    tagged = [await make_product(db, f"Tagged {i}", tags=["batch"]) for i in range(3)]
+    untagged = [await make_product(db, f"Untagged {i}", tags=["rest"]) for i in range(2)]
+    await jobs.run_refresh(db, NOW)
+    stamps = {}
+    for p in tagged + untagged:
+        stamps[p.id] = (await db.get(ProductSimilar, p.id)).computed_at
+    reply = await refresh(client, admin_headers, scope="tag", tag="batch")
+    assert reply.status_code == 202
+    body = reply.json()
+    assert (body["mode"], body["matched"], body["queued"], body["recomputed"]) == (
+        "queued",
+        3,
+        3,
+        0,
+    )
+    for p in tagged:
+        assert (await db.get(ProductSimilar, p.id)).computed_at < stamps[p.id]
+    for p in untagged:
+        assert (await db.get(ProductSimilar, p.id)).computed_at == stamps[p.id]
+
+    monkeypatch.setattr(jobs, "SIMILAR_BATCH", 2)  # the scheduled run drains it, a batch at a time
+    later = NOW + timedelta(hours=1)
+    first = await jobs.run_refresh(db, later)
+    assert first["similar"]["refreshed"] == 2 and first["similar"]["waiting"] is True
+    done = 0
+    for p in tagged:
+        done += (await db.get(ProductSimilar, p.id)).computed_at == later
+    assert done == 2
+    second = await jobs.run_refresh(db, later)
+    assert second["similar"]["refreshed"] == 1
+    for p in tagged:
+        assert (await db.get(ProductSimilar, p.id)).computed_at == later
+    assert (await jobs.run_refresh(db, later))["similar"]["refreshed"] == 0
+
+
+async def test_everything_needs_confirm_and_is_queued(client, db, admin_headers, monkeypatch):
+    from domains.catalog import recommendation_service as svc
+
+    monkeypatch.setattr(svc, "INLINE_LIMIT", 1)
+    await make_products(db, 3)
+    assert (await refresh(client, admin_headers, scope="all")).status_code == 422
+    reply = await refresh(client, admin_headers, scope="all", confirm=True)
+    assert reply.status_code == 202 and reply.json()["queued"] == 3
+    (row,) = await audit_rows(db, "recommendations_refreshed")
+    assert (row.meta["scope"], row.meta["mode"], row.meta["matched"]) == ("all", "queued", 3)
+
+
+async def test_global_steps_stand_aside_while_a_refresh_is_running(world):
+    from domains.catalog import recommendation_service as svc
+    from domains.catalog.recommendation_schemas import RefreshRequest
+
+    factory, made = world
+    await _seed(factory, made, orders=2)
+    holder = factory()
+    await jobs.run_refresh(holder, NOW)  # holds the bookmark: counted, not yet committed
+    # a scope with nothing in it, so only the global steps are exercised (list writes would
+    # wait on the rows the holder has just written, which is the point of the next test)
+    request = RefreshRequest(scope="tag", tag="nothing-has-this", count_orders=True, trending=True)
+    async with factory() as other:
+        out = await asyncio.wait_for(svc.refresh(other, request, NOW), timeout=15)
+        await other.rollback()
+    busy = {"skipped": "another refresh is running"}
+    assert out.orders == busy and out.trending == busy
+    await holder.commit()
+    await holder.close()
+
+
+async def audit_rows(db, action):
+    from domains.admin.models import AdminAuditLog
+
+    return list(
+        (await db.execute(select(AdminAuditLog).where(AdminAuditLog.action == action))).scalars()
+    )
+
+
+async def test_two_pins_added_at_once_get_different_places(world):
+    from domains.catalog import recommendation_service as svc
+    from domains.catalog.recommendation_models import OverrideAction, RecommendationOverride
+
+    factory, made = world
+    async with factory() as s:
+        anchor = await make_product(s)
+        others = await make_products(s, 6)
+        made["products"] += [anchor.id, *[o.id for o in others]]
+        await s.commit()
+
+    async def pin_one(related):
+        async with factory() as s:
+            await svc.set_override(s, anchor.id, related.id, OverrideAction.PIN)
+            await s.commit()
+
+    await asyncio.wait_for(asyncio.gather(*(pin_one(o) for o in others)), timeout=30)
+    async with factory() as s:
+        rows = list(
+            (
+                await s.execute(
+                    select(RecommendationOverride).where(
+                        RecommendationOverride.product_id == anchor.id
+                    )
+                )
+            ).scalars()
+        )
+    assert sorted(r.position for r in rows) == list(range(6))
+
+
+async def test_overlapping_list_rebuilds_take_turns_instead_of_deadlocking(world):
+    from domains.catalog import recommendation_jobs
+
+    factory, made = world
+    async with factory() as s:
+        products = [await make_product(s, f"Shared {i}", tags=["same"]) for i in range(8)]
+        made["products"] += [p.id for p in products]
+        await s.commit()
+    ids = [p.id for p in products]
+
+    async def rebuild(order):
+        async with factory() as s:
+            await recommendation_jobs.recompute_similar(s, order, NOW)
+            await s.commit()
+
+    forward, backward = ids, list(reversed(ids))
+    await asyncio.wait_for(
+        asyncio.gather(rebuild(forward), rebuild(backward), rebuild(forward), rebuild(backward)),
+        timeout=60,
+    )
+    async with factory() as s:
+        for product_id in ids:
+            row = await s.get(ProductSimilar, product_id)
+            assert row is not None and len(row.related) == 7

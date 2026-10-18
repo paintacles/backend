@@ -13,13 +13,23 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from uuid import UUID
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domains.catalog import collection_rules
+from domains.catalog import recommendation_jobs as jobs
 from domains.catalog import recommendation_math as rmath
 from domains.catalog import recommendation_repository as repo
-from domains.catalog.errors import ProductNotFoundError
+from domains.catalog import repository as catalog_repository
+from domains.catalog import service as catalog_service
+from domains.catalog.errors import (
+    CollectionNotFoundError,
+    PinOrderMismatchError,
+    ProductNotFoundError,
+)
 from domains.catalog.models import Product
 from domains.catalog.recommendation_models import OverrideAction, RecommendationOverride
+from domains.catalog.schemas import CollectionRule
 
 log = logging.getLogger("paintacles.recommendations")
 
@@ -202,9 +212,10 @@ async def set_override(
     """Pin or exclude `related_id` on `product_id`'s page. A product is pinned or excluded,
     never both, so setting the other action replaces the first. Returns (row, outcome) with
     outcome "created", "changed" or "same" (a repeat that does nothing)."""
-    for each in (product_id, related_id):
-        if not await db.get(Product, each):
-            raise ProductNotFoundError(each)
+    if not await repo.lock_product(db, product_id):  # also orders concurrent pin changes
+        raise ProductNotFoundError(product_id)
+    if not await db.get(Product, related_id):
+        raise ProductNotFoundError(related_id)
     row = await repo.get_override(db, product_id, related_id)
     position = await repo.next_pin_position(db, product_id) if action == OverrideAction.PIN else 0
     if row is None:
@@ -230,3 +241,105 @@ async def remove_override(db: AsyncSession, product_id: UUID, related_id: UUID) 
     await db.delete(row)
     await db.flush()
     return removed
+
+
+async def reorder_pins(
+    db: AsyncSession, product_id: UUID, related_ids: list[UUID]
+) -> tuple[list[RecommendationOverride], bool]:
+    """Set the order the pinned products lead in. `related_ids` must be every pinned product
+    exactly once. Returns (pins in the new order, whether the order changed)."""
+    if not await repo.lock_product(db, product_id):
+        raise ProductNotFoundError(product_id)
+    current = await repo.pins(db, product_id)
+    have = [p.related_id for p in current]
+    repeated = len(related_ids) - len(set(related_ids))
+    unexpected = len(set(related_ids) - set(have))
+    missing = len(set(have) - set(related_ids))
+    if repeated or unexpected or missing:
+        raise PinOrderMismatchError(missing, unexpected, repeated)
+    by_id = {p.related_id: p for p in current}
+    for position, related_id in enumerate(related_ids):
+        by_id[related_id].position = position
+    await db.flush()
+    return [by_id[r] for r in related_ids], related_ids != have
+
+
+# --- forcing a refresh (admin) ----------------------------------------------------------
+
+INLINE_LIMIT = 25  # at most this many lists are rebuilt during the request itself
+STALE_AT = datetime(2000, 1, 1, tzinfo=UTC)  # older than any list: sorts to the queue's front
+
+
+@dataclass
+class RefreshOutcome:
+    scope: str
+    matched: int = 0
+    mode: str = "none"
+    recomputed: int = 0
+    pushed: int = 0
+    slow: int = 0
+    queued: int = 0
+    orders: dict | None = None
+    trending: dict | None = None
+
+
+async def _scope_clause(db: AsyncSession, request):
+    """The SQL for "in this scope", or None for everything. Unknown targets are errors, not
+    an empty scope that looks like success."""
+    dialect = db.get_bind().dialect.name
+    if request.scope == "product":
+        if not await db.get(Product, request.product_id):
+            raise ProductNotFoundError(request.product_id)
+        return Product.id == request.product_id
+    if request.scope == "products":
+        wanted = set(request.product_ids)
+        found = set((await db.execute(select(Product.id).where(Product.id.in_(wanted)))).scalars())
+        if missing := wanted - found:
+            raise ProductNotFoundError(min(missing, key=str))
+        return Product.id.in_(wanted)
+    if request.scope == "collection":
+        collection = await catalog_repository.get_collection(db, request.collection_id)
+        if collection is None:
+            raise CollectionNotFoundError(request.collection_id)
+        return catalog_service.membership_clause(collection, dialect)
+    if request.scope == "tag":
+        rule = CollectionRule.model_validate(
+            {"match": "all", "conditions": [{"field": "tag", "op": "equals", "value": request.tag}]}
+        )
+        return collection_rules.sql_clause(rule, dialect)
+    if request.scope == "rule":
+        return collection_rules.sql_clause(request.rule, dialect)
+    return None
+
+
+async def refresh(db: AsyncSession, request, now: datetime | None = None) -> RefreshOutcome:
+    """Rebuild similar lists for a group of products now (small groups) or first in line at the
+    next scheduled runs (large ones), and optionally run the global steps too."""
+    moment = now or datetime.now(UTC)
+    scope = await _scope_clause(db, request)
+    out = RefreshOutcome(scope=request.scope, matched=await repo.count_in_scope(db, scope))
+    if out.matched:
+        if db.get_bind().dialect.name != "postgresql":
+            out.mode = "skipped"
+        elif out.matched <= INLINE_LIMIT:
+            ids = await repo.ids_in_scope(db, scope, INLINE_LIMIT)
+            report = await jobs.recompute_similar(db, ids, moment)
+            out.mode = "inline"
+            out.recomputed = report["refreshed"]
+            out.pushed = report["pushed"]
+            out.slow = report.get("slow", 0)
+        else:
+            await repo.mark_similar_stale(db, scope, STALE_AT)
+            out.mode, out.queued = "queued", out.matched
+    if request.count_orders or request.trending:
+        state = await repo.lock_state(db)
+        busy = {"skipped": "another refresh is running"}
+        if request.count_orders:
+            out.orders = busy if state is None else await jobs.count_orders(db, state, moment)
+        if request.trending:
+            if state is None:
+                out.trending = busy
+            else:
+                state.trending_dirty, state.trending_built_at = True, None
+                out.trending = await jobs.rebuild_trending(db, state, moment)
+    return out

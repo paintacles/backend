@@ -119,7 +119,10 @@ in order, each step bounded and safe to repeat:
 
 Only one run works at a time: a run that finds another holding the bookmark returns
 `{"skipped": "another refresh is running"}` at once, so the worker schedule and the serverless route can both
-be on. A step that fails is recorded as a dead letter (`catalog.recommendations_refresh`, key = the step name)
+be on. An admin can force this work for a group of products (`POST /catalog/recommendations/refresh`, catalog.md): small
+groups are rebuilt at once and large ones are put at the front of step 4's queue.
+
+A step that fails is recorded as a dead letter (`catalog.recommendations_refresh`, key = the step name)
 and shown under `failed` in the report; the other steps still run, and the next run tries again.
 `GET /catalog/recommendations/status` (admin) shows how far orders are counted and what is waiting.
 
