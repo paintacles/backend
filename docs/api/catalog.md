@@ -439,9 +439,8 @@ always safe to render.
   `live: false` is hidden from the public until it can be bought again.
 - **Switching it off from our side.** An admin cannot turn a highlighted product off without it being deliberate.
   Two actions are refused with 409 `product_in_highlights` (`error.meta.position` is its spot, 0 first) until the
-  product is off the list: archiving it ("Status machine and the publish gate"), and unlisting its **last sellable
-  variant** with `PATCH /variants/{id}` `{"attributes": {"listed": false}}` (unlisting one of several variants is
-  fine, and so is unlisting a variant that was not for sale anyway). Both take the optional `remove_from_highlights:
+  product is off the list: archiving it ("Status machine and the publish gate"), and unlisting **any of its variants**
+  with `PATCH /variants/{id}` `{"attributes": {"listed": false}}`. Both take the optional `remove_from_highlights:
   true`, which takes the product off the list and does the action in one step; a refusal changes nothing. The
   provider sync is different: it is authoritative, so it is never blocked. It removes the product and logs a warning
   (below). A highlight replacement and an archive
@@ -788,7 +787,7 @@ web-sized copies:
 
 - New: collection `banner` and `card` pictures (`PUT`/`DELETE /collections/{id}/images/{slot}`); store highlights
   (`GET /highlights`, `GET /highlights/curated`, `PUT /highlights`); archiving a highlighted product answers
-  409 `product_in_highlights`, and so does unlisting its last sellable variant; `POST /products/{id}/archive` and
+  409 `product_in_highlights`, and so does unlisting any of its variants; `POST /products/{id}/archive` and
   `PATCH /variants/{id}` take an optional `remove_from_highlights`. Sync reports gain `warnings`.
 
 ### Changelog 2026-10-19

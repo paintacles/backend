@@ -264,9 +264,7 @@ async def _unlist(client, admin, variant_id, **extra):
     )
 
 
-async def test_unlisting_the_last_sellable_variant_of_a_highlight_is_refused(
-    client, admin_headers, db
-):
+async def test_unlisting_a_variant_of_a_highlight_is_refused(client, admin_headers, db):
     ids = await _live(client, admin_headers, 2)
     await _put(client, admin_headers, ids)
     (variant,) = await _variant_ids(db, ids[1])
@@ -295,7 +293,7 @@ async def test_the_unlist_can_take_the_product_off_the_highlights_in_one_step(
     assert row.meta["removed_from_highlights"] is True and row.meta["highlight_position"] == 0
 
 
-async def test_unlisting_one_of_several_variants_is_fine_but_not_the_last(
+async def test_unlisting_any_variant_of_a_highlight_is_refused_not_only_the_last(
     client, admin_headers, db
 ):
     (pid,) = await _live(client, admin_headers, 1)
@@ -311,10 +309,19 @@ async def test_unlisting_one_of_several_variants_is_fine_but_not_the_last(
     db.add(extra)
     await db.flush()
     await _put(client, admin_headers, [pid])
-    assert (await _unlist(client, admin_headers, first)).status_code == 200  # another is left
+    for variant in (str(extra.id), first):  # a spare variant and the first one alike
+        r = await _unlist(client, admin_headers, variant)
+        assert r.status_code == 409 and r.json()["error"]["code"] == "product_in_highlights"
+    assert await rows(db, "variant_updated") == []
     assert await _stored(db) == [(0, pid)]
-    last = await _unlist(client, admin_headers, str(extra.id))
-    assert last.status_code == 409 and last.json()["error"]["code"] == "product_in_highlights"
+    # listing again (or any other edit) is not an unlist and stays allowed
+    ok = await client.patch(
+        f"{P}/variants/{extra.id}", json={"attributes": {"listed": True}}, headers=admin_headers
+    )
+    assert ok.status_code == 200
+    # and the explicit flag does it, removing the product from the highlights
+    done = await _unlist(client, admin_headers, str(extra.id), remove_from_highlights=True)
+    assert done.status_code == 200 and await _stored(db) == []
 
 
 async def test_a_product_that_is_not_highlighted_can_be_unlisted_freely(client, admin_headers, db):
@@ -335,16 +342,18 @@ async def test_the_flag_changes_nothing_when_the_product_is_not_highlighted(
     assert "removed_from_highlights" not in row.meta
 
 
-async def test_a_variant_that_was_not_for_sale_anyway_is_not_a_switch_off(
-    client, admin_headers, db
-):
+async def test_the_provider_going_dark_is_not_ours_to_block(client, admin_headers, db):
+    """Provider flags are sync-owned and the sync is authoritative: the lock only guards the
+    admin's own unlist. (The sync side is covered under the provider sync tests.)"""
     ids = await _live(client, admin_headers, 1)
     await _put(client, admin_headers, ids)
     (variant,) = await _variant_ids(db, ids[0])
-    row = await db.get(Variant, uuid.UUID(variant))
-    row.attributes = {**row.attributes, "provider_available": False}  # sold out at the provider
-    await db.flush()
-    assert (await _unlist(client, admin_headers, variant)).status_code == 200  # nothing to protect
+    reserved = await client.patch(
+        f"{P}/variants/{variant}",
+        json={"attributes": {"provider_enabled": False}},
+        headers=admin_headers,
+    )
+    assert reserved.status_code == 422  # an admin cannot forge a provider flag to get around it
 
 
 # --- the provider sync ---------------------------------------------------------------------------

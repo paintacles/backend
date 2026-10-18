@@ -712,9 +712,9 @@ async def update_variant_with_highlights(
     db: AsyncSession, variant_id: UUID, data: VariantUpdate, actor: str
 ) -> tuple[Variant, int | None]:
     """Edit a variant. Returns (variant, the highlight position the product was taken off, if
-    any). Unlisting a product's last sellable variant is switching the product off from our
-    side; for a store highlight that is refused (ProductInHighlightsError) unless
-    `remove_from_highlights` asks to take it off the highlights in the same step."""
+    any). Unlisting any variant of a store highlight is refused (ProductInHighlightsError)
+    unless `remove_from_highlights` asks to take the product off the highlights in the same
+    step."""
     product, variant = await _product_and_variant(db, variant_id)
     if product.status == ProductStatus.ARCHIVED:
         raise ProductArchivedError(product.id)
@@ -784,16 +784,15 @@ async def update_variant_with_highlights(
         if _json_size(merged) > MAX_ATTRIBUTES_BYTES:
             raise InvalidVariantError(f"attributes would exceed {MAX_ATTRIBUTES_BYTES} bytes")
         was_listed = rules.is_listed(variant)
-        was_sellable = rules.is_sellable(variant)
         before = variant.attributes
         variant.attributes = merged
-        if was_sellable and not rules.is_sellable(variant):
-            others = [v for v in product.variants if v.id != variant.id and rules.is_sellable(v)]
+        if was_listed and not rules.is_listed(variant):
+            # Unlisting any variant is the admin switching part of the product off. For a store
+            # highlight that must be deliberate (provider flags are sync-owned, so a change
+            # from listed to unlisted here can only be ours).
             # no_autoflush: a refusal must not have written the unlisted state first.
             with db.no_autoflush:
-                position = (
-                    None if others else await highlight_repository.position_of(db, product.id)
-                )
+                position = await highlight_repository.position_of(db, product.id)
             if position is not None:
                 if not data.remove_from_highlights:
                     variant.attributes = before
