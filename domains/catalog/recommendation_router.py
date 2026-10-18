@@ -18,16 +18,23 @@ from domains.admin.models import Admin
 from domains.catalog import recommendation_jobs, service
 from domains.catalog import recommendation_repository as repo
 from domains.catalog import recommendation_service as recommend
-from domains.catalog.errors import ProductNotFoundError
+from domains.catalog.errors import (
+    CollectionNotFoundError,
+    PinOrderMismatchError,
+    ProductNotFoundError,
+)
 from domains.catalog.models import ProductStatus
 from domains.catalog.recommendation_models import OverrideAction
 from domains.catalog.recommendation_schemas import (
     OverrideResponse,
     OverrideSet,
+    PinOrder,
     RecommendationItem,
     RecommendationReason,
     RecommendationsResponse,
     RecommendationStatus,
+    RefreshRequest,
+    RefreshResult,
 )
 from domains.catalog.router import (
     _error,
@@ -234,6 +241,36 @@ async def set_recommendation_override(
     return _override_row(row, related.slug, related.title)
 
 
+@router.put(
+    "/products/{product_id}/recommendation-overrides/order",
+    response_model=list[OverrideResponse],
+)
+@limit("default")
+async def reorder_recommendation_pins(
+    request: Request,
+    product_id: UUID,
+    body: PinOrder,
+    admin: Admin = Depends(current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """Set the order the pinned products lead in. `related_ids` must list every pinned product
+    exactly once, else 422 `pin_order_mismatch` and nothing changes."""
+    _ = request
+    try:
+        pins, changed = await recommend.reorder_pins(db, product_id, body.related_ids)
+    except ProductNotFoundError as exc:
+        raise _error(status.HTTP_404_NOT_FOUND, "product_not_found", str(exc)) from exc
+    except PinOrderMismatchError as exc:
+        raise _error(status.HTTP_422_UNPROCESSABLE_CONTENT, "pin_order_mismatch", str(exc)) from exc
+    if changed:
+        await audit.record(
+            db, admin, "recommendation_pins_reordered", "product", product_id, count=len(pins)
+        )
+    rows, _total = await repo.list_overrides(db, product_id, 100, 0)
+    titles = {o.related_id: (slug, title) for o, slug, title in rows}
+    return [_override_row(p, *titles[p.related_id]) for p in pins]
+
+
 @router.delete("/products/{product_id}/recommendation-overrides/{related_id}", status_code=204)
 @limit("default")
 async def remove_recommendation_override(
@@ -259,6 +296,49 @@ async def remove_recommendation_override(
         was=removed,
     )
     return Response(status_code=204)
+
+
+@router.post("/recommendations/refresh", response_model=RefreshResult)
+@limit("default")
+async def refresh_recommendations(
+    request: Request,
+    response: Response,
+    body: RefreshRequest,
+    admin: Admin = Depends(current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """Refresh recommendations now for a group of products: one product, a list, a
+    collection, a tag, anything a collection rule can match, or all (with `confirm`).
+    A small group (up to 25 live products) is rebuilt during the call (`mode: inline`); a
+    larger one goes to the front of the scheduled refresh's queue (`mode: queued`, 202).
+    `count_orders` and `trending` also run those global steps now."""
+    _ = request
+    try:
+        out = await recommend.refresh(db, body)
+    except ProductNotFoundError as exc:
+        raise _error(status.HTTP_404_NOT_FOUND, "product_not_found", str(exc)) from exc
+    except CollectionNotFoundError as exc:
+        raise _error(status.HTTP_404_NOT_FOUND, "collection_not_found", str(exc)) from exc
+    if out.mode in ("inline", "queued") or out.orders or out.trending:
+        target = {
+            "product": ("product", body.product_id),
+            "collection": ("collection", body.collection_id),
+        }.get(body.scope, (None, None))
+        await audit.record(
+            db,
+            admin,
+            "recommendations_refreshed",
+            *target,
+            scope=body.scope,
+            matched=out.matched,
+            mode=out.mode,
+            tag=body.tag,
+            counted_orders=body.count_orders or None,
+            trending=body.trending or None,
+        )
+    if out.mode == "queued":
+        response.status_code = status.HTTP_202_ACCEPTED
+    return RefreshResult(**vars(out))
 
 
 @router.get("/recommendations/status", response_model=RecommendationStatus)

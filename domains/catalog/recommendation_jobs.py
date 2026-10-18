@@ -61,6 +61,8 @@ COMMON_WORD_MIN_CATALOG = 40  # below this every word is "common"; keep them all
 # is cut off and gives an empty list, rather than holding up the run (and the products after it).
 SIMILAR_TIME_LIMIT = "3s"
 
+SIMILAR_LOCK_KEY = 727001  # arbitrary, only has to be the same everywhere
+
 RETENTION_DAYS = 730
 TASK = "catalog.recommendations_refresh"
 
@@ -201,19 +203,25 @@ def _tsquery(words: list[str]) -> str:
     return " | ".join(quoted)
 
 
-async def refresh_similar(db: AsyncSession, now: datetime) -> dict:
+async def recompute_similar(db: AsyncSession, product_ids: list[UUID], now: datetime) -> dict:
+    """Recompute these products' similar lists now, changed or not, and push each into its
+    neighbours' lists. Shared by the scheduled refresh and the admin's forced refresh, so the
+    same inputs give the same lists either way."""
     if db.get_bind().dialect.name != "postgresql":
         return {"skipped": "needs PostgreSQL (reads the search index)"}
-    todo = await repo.stale_similar(db, now - SIMILAR_REFRESH_EVERY, SIMILAR_BATCH)
-    if not todo:
+    if not product_ids:
         return {"refreshed": 0}
+    # One batch of list writes at a time. Each product's write also touches its neighbours'
+    # lists, so two batches overlapping could each wait on rows the other holds; taking turns
+    # (until this transaction ends) rules that out.
+    await db.execute(sa.text(f"SELECT pg_advisory_xact_lock({SIMILAR_LOCK_KEY})"))
     frequency, total = await repo.document_frequencies(db)
     judge_common = total >= COMMON_WORD_MIN_CATALOG
     refreshed = slow = pushed = 0
-    # Set inside this step's savepoint, so a failure undoes it; on success it is lifted below
-    # so the later steps are not held to it.
+    # Set inside the caller's savepoint (or request transaction), so a failure undoes it; on
+    # success it is lifted below so later work is not held to it.
     await db.execute(sa.text(f"SET LOCAL statement_timeout = '{SIMILAR_TIME_LIMIT}'"))
-    for product_id in todo:
+    for product_id in product_ids:
         digest, terms = await repo.product_terms(db, product_id)
         if digest is None:
             continue
@@ -243,8 +251,18 @@ async def refresh_similar(db: AsyncSession, now: datetime) -> dict:
         )
         refreshed += 1
     await db.execute(sa.text("RESET statement_timeout"))
-    report = {"refreshed": refreshed, "waiting": len(todo) == SIMILAR_BATCH, "pushed": pushed}
+    report = {"refreshed": refreshed, "pushed": pushed}
     return {**report, "slow": slow} if slow else report
+
+
+async def refresh_similar(db: AsyncSession, now: datetime) -> dict:
+    if db.get_bind().dialect.name != "postgresql":
+        return {"skipped": "needs PostgreSQL (reads the search index)"}
+    todo = await repo.stale_similar(db, now - SIMILAR_REFRESH_EVERY, SIMILAR_BATCH)
+    if not todo:
+        return {"refreshed": 0}
+    report = await recompute_similar(db, todo, now)
+    return {**report, "waiting": len(todo) == SIMILAR_BATCH}
 
 
 async def prune(db: AsyncSession, state, now: datetime) -> dict:

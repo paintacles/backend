@@ -601,3 +601,192 @@ async def test_pairs_table_rejects_an_unordered_pair(db):
     db.add(ProductPair(product_a=high, product_b=low, together=1, weight=1.0, as_of=NOW.date()))
     with pytest.raises(IntegrityError):
         await db.flush()
+
+
+# --- reordering pins --------------------------------------------------------------------
+
+
+def order_url(product):
+    return f"{overrides_url(product)}/order"
+
+
+async def pin(client, headers, product, *others):
+    for each in others:
+        reply = await client.post(
+            overrides_url(product),
+            json={"related_id": str(each.id), "action": "pin"},
+            headers=headers,
+        )
+        assert reply.status_code == 201, reply.text[:200]
+
+
+async def test_pins_can_be_reordered_in_place(client, db, admin_headers):
+    a, first, second, third = await make_products(db, 4)
+    await pin(client, admin_headers, a, first, second, third)
+    assert ids(await recs(client, a))[:3] == [str(first.id), str(second.id), str(third.id)]
+    body = {"related_ids": [str(third.id), str(first.id), str(second.id)]}
+    reply = await client.put(order_url(a), json=body, headers=admin_headers)
+    assert reply.status_code == 200
+    assert [p["related_id"] for p in reply.json()] == body["related_ids"]
+    assert [p["position"] for p in reply.json()] == [0, 1, 2]
+    assert ids(await recs(client, a))[:3] == body["related_ids"]
+    listed = (await client.get(overrides_url(a), headers=admin_headers)).json()["items"]
+    assert [o["related_id"] for o in listed] == body["related_ids"]
+    (row,) = await audit_rows(db, "recommendation_pins_reordered")
+    assert (row.target_type, row.target_id, row.meta["count"]) == ("product", str(a.id), 3)
+
+
+async def test_a_new_pin_goes_to_the_end_of_the_reordered_list(client, db, admin_headers):
+    a, first, second, late = await make_products(db, 4)
+    await pin(client, admin_headers, a, first, second)
+    await client.put(
+        order_url(a), json={"related_ids": [str(second.id), str(first.id)]}, headers=admin_headers
+    )
+    await pin(client, admin_headers, a, late)
+    assert ids(await recs(client, a))[:3] == [str(second.id), str(first.id), str(late.id)]
+
+
+async def test_reordering_to_the_same_order_is_not_audited(client, db, admin_headers):
+    a, first, second = await make_products(db, 3)
+    await pin(client, admin_headers, a, first, second)
+    same = {"related_ids": [str(first.id), str(second.id)]}
+    assert (await client.put(order_url(a), json=same, headers=admin_headers)).status_code == 200
+    assert await audit_rows(db, "recommendation_pins_reordered") == []
+
+
+async def test_a_wrong_order_changes_nothing(client, db, admin_headers):
+    a, first, second, other = await make_products(db, 4)
+    await pin(client, admin_headers, a, first, second)
+    await client.post(
+        overrides_url(a),
+        json={"related_id": str(other.id), "action": "exclude"},
+        headers=admin_headers,
+    )
+    f, s_, o = str(first.id), str(second.id), str(other.id)
+    for related in ([f], [f, s_, s_], [s_, f, str(uuid.uuid4())], [f, s_, o], [], [f, f]):
+        reply = await client.put(order_url(a), json={"related_ids": related}, headers=admin_headers)
+        assert reply.status_code == 422, related
+        assert reply.json()["error"]["code"] == "pin_order_mismatch"
+    assert ids(await recs(client, a))[:2] == [f, s_]
+    assert await audit_rows(db, "recommendation_pins_reordered") == []
+
+
+async def test_reorder_needs_a_product_and_an_admin(client, db, admin_headers, customer_headers):
+    a = await make_product(db)
+    url = order_url(a)
+    nowhere = f"{P}/products/{uuid.uuid4()}/recommendation-overrides/order"
+    assert (
+        await client.put(nowhere, json={"related_ids": []}, headers=admin_headers)
+    ).status_code == 404
+    assert (await client.put(url, json={"related_ids": []})).status_code == 401
+    assert (
+        await client.put(url, json={"related_ids": []}, headers=customer_headers)
+    ).status_code == 403
+    assert (
+        await client.put(url, json={"related_ids": []}, headers=admin_headers)
+    ).status_code == 200
+
+
+# --- forcing a refresh ------------------------------------------------------------------
+
+REFRESH = f"{P}/recommendations/refresh"
+
+
+async def refresh(client, headers, **body):
+    return await client.post(REFRESH, json=body, headers=headers)
+
+
+async def test_refresh_is_admin_only(client, customer_headers):
+    body = {"scope": "all", "confirm": True}
+    assert (await client.post(REFRESH, json=body)).status_code == 401
+    assert (await client.post(REFRESH, json=body, headers=customer_headers)).status_code == 403
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"scope": "product"},
+        {"scope": "product", "product_id": str(uuid.uuid4()), "tag": "x"},
+        {"scope": "products", "product_ids": []},
+        {"scope": "products", "product_ids": [str(uuid.uuid4())] * 101},
+        {"scope": "collection"},
+        {"scope": "tag", "tag": ""},
+        {"scope": "rule", "rule": {"match": "all", "conditions": []}},
+        {"scope": "all"},
+        {"scope": "all", "confirm": False},
+        {"scope": "all", "confirm": True, "tag": "x"},
+        {"scope": "everything"},
+    ],
+)
+async def test_a_refresh_must_name_exactly_what_it_covers(client, admin_headers, body):
+    assert (await refresh(client, admin_headers, **body)).status_code == 422
+
+
+async def test_unknown_targets_are_errors_not_empty_successes(client, db, admin_headers):
+    real = await make_product(db)
+    ghost = str(uuid.uuid4())
+    one = await refresh(client, admin_headers, scope="product", product_id=ghost)
+    assert one.status_code == 404 and one.json()["error"]["code"] == "product_not_found"
+    many = await refresh(client, admin_headers, scope="products", product_ids=[str(real.id), ghost])
+    assert many.status_code == 404
+    coll = await refresh(client, admin_headers, scope="collection", collection_id=ghost)
+    assert coll.status_code == 404 and coll.json()["error"]["code"] == "collection_not_found"
+
+
+async def test_only_live_products_count_and_nothing_to_do_is_not_audited(client, db, admin_headers):
+    draft = await make_product(db, status=ProductStatus.DRAFT)
+    reply = await refresh(client, admin_headers, scope="product", product_id=str(draft.id))
+    assert reply.status_code == 200
+    assert reply.json() | {"x": 0} == {
+        "scope": "product",
+        "matched": 0,
+        "mode": "none",
+        "recomputed": 0,
+        "pushed": 0,
+        "slow": 0,
+        "queued": 0,
+        "orders": None,
+        "trending": None,
+        "x": 0,
+    }
+    assert await audit_rows(db, "recommendations_refreshed") == []
+
+
+async def test_refresh_can_count_orders_and_rebuild_trending_now(
+    client, db, admin_headers, monkeypatch
+):
+    me = await make_customer(db)
+    a, b = await make_products(db, 2)
+    await together(db, me, a, b, 2, paid_at=NOW - timedelta(days=3))
+    # the orders are months old by the real clock the endpoint uses, so they have settled
+    reply = await refresh(
+        client,
+        admin_headers,
+        scope="products",
+        product_ids=[str(a.id)],
+        count_orders=True,
+        trending=True,
+    )
+    body = reply.json()
+    assert reply.status_code == 200
+    assert body["orders"]["orders"] == 2 and body["trending"]["rebuilt"] is True
+    (row,) = await audit_rows(db, "recommendations_refreshed")
+    assert row.meta["counted_orders"] is True and row.meta["trending"] is True
+    again = (
+        await refresh(client, admin_headers, scope="all", confirm=True, count_orders=True)
+    ).json()
+    assert again["orders"] == {"orders": 0}  # counted once, however often it is asked
+
+
+async def test_trending_can_be_rebuilt_again_inside_the_hour_when_asked(client, db, admin_headers):
+    me = await make_customer(db)
+    a, b = await make_products(db, 2)
+    await paid_order(db, me, [a], paid_at=NOW - timedelta(days=3))
+    from datetime import UTC, datetime
+
+    await jobs.run_refresh(db, datetime.now(UTC) + timedelta(days=2))
+    await paid_order(db, me, [b], paid_at=NOW - timedelta(days=3))
+    held = await jobs.run_refresh(db, datetime.now(UTC) + timedelta(days=2, minutes=5))
+    assert held["trending"] == {"rebuilt": False}
+    forced = (await refresh(client, admin_headers, scope="all", confirm=True, trending=True)).json()
+    assert forced["trending"]["rebuilt"] is True

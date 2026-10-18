@@ -11,7 +11,7 @@ PUBLIC_WRITES = {"/catalog/products/{product_id}/view"}
 def test_every_admin_recommendation_write_takes_the_acting_admin():
     routes = _mutating(router)
     admin = [r for r in routes if r.path not in PUBLIC_WRITES]
-    assert len(admin) == 2  # a count to make a new route a deliberate decision
+    assert len(admin) == 4  # a count to make a new route a deliberate decision
     assert [r.path for r in admin if not _depends_on(r, current_admin)] == []
     assert {r.path for r in routes} - {r.path for r in admin} == PUBLIC_WRITES
 

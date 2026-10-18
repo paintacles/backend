@@ -5,7 +5,7 @@ from datetime import UTC, date, datetime
 from uuid import UUID
 
 import sqlalchemy as sa
-from sqlalchemy import func, select
+from sqlalchemy import ColumnElement, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domains.catalog import collection_rules
@@ -467,6 +467,25 @@ async def next_pin_position(db: AsyncSession, product_id: UUID) -> int:
     return 0 if last is None else last + 1
 
 
+async def lock_product(db: AsyncSession, product_id: UUID) -> bool:
+    """Take the product's row lock, so pins added and reordered at the same moment are applied
+    one after the other. False when there is no such product."""
+    found = await db.scalar(select(Product.id).where(Product.id == product_id).with_for_update())
+    return found is not None
+
+
+async def pins(db: AsyncSession, product_id: UUID) -> list[RecommendationOverride]:
+    rows = await db.execute(
+        select(RecommendationOverride)
+        .where(
+            RecommendationOverride.product_id == product_id,
+            RecommendationOverride.action == OverrideAction.PIN,
+        )
+        .order_by(RecommendationOverride.position, RecommendationOverride.id)
+    )
+    return list(rows.scalars())
+
+
 async def list_overrides(
     db: AsyncSession, product_id: UUID, limit: int, offset: int
 ) -> tuple[list[tuple[RecommendationOverride, str, str]], int]:
@@ -481,6 +500,40 @@ async def list_overrides(
         .offset(offset)
     )
     return [(o, slug, title) for o, slug, title in rows], total
+
+
+# --- refresh scopes (admin) -------------------------------------------------------------
+
+
+def live_in(scope: ColumnElement[bool] | None):
+    clause = [Product.status == ProductStatus.ACTIVE]
+    if scope is not None:
+        clause.append(scope)
+    return clause
+
+
+async def count_in_scope(db: AsyncSession, scope: ColumnElement[bool] | None) -> int:
+    query = select(func.count()).select_from(Product).where(*live_in(scope))
+    return await db.scalar(query) or 0
+
+
+async def ids_in_scope(
+    db: AsyncSession, scope: ColumnElement[bool] | None, limit: int
+) -> list[UUID]:
+    query = select(Product.id).where(*live_in(scope)).order_by(Product.id).limit(limit)
+    return list((await db.execute(query)).scalars())
+
+
+async def mark_similar_stale(
+    db: AsyncSession, scope: ColumnElement[bool] | None, stale_at: datetime
+) -> None:
+    """Put the scope's lists at the front of the refresh queue. Products with no list yet are
+    already first, so only existing lists need marking."""
+    await db.execute(
+        sa.update(ProductSimilar)
+        .where(ProductSimilar.product_id.in_(select(Product.id).where(*live_in(scope))))
+        .values(computed_at=stale_at)
+    )
 
 
 # --- status (admin) ---------------------------------------------------------------------
