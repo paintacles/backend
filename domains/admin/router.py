@@ -4,7 +4,7 @@ writes need the admin role.
 
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Request, status
+from fastapi import APIRouter, Depends, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.db import get_db
@@ -30,12 +30,16 @@ from domains.admin.schemas import (
     CurrencyRateResponse,
     CurrencyRatesResponse,
     ForceFulfillRequest,
+    MarkWarningsRead,
     OverrideTotalRequest,
     PrintifyImportRequest,
     ReasonedRequest,
     ReviewQueueResponse,
     SyncReport,
     SyncRequest,
+    SyncWarningResponse,
+    UnreadWarningCount,
+    WarningsMarked,
 )
 from domains.fulfillment.errors import (
     CancelNotAllowedError,
@@ -43,6 +47,7 @@ from domains.fulfillment.errors import (
     IllegalFulfillmentTransitionError,
 )
 from domains.fulfillment.schemas import FulfillmentResponse
+from domains.ops import service as ops_service
 from domains.orders.errors import OrderNotFoundError
 from domains.orders.schemas import OrderResponse
 from shared.providers import ProviderError
@@ -361,3 +366,92 @@ async def get_customer(
         raise AppError(
             status.HTTP_404_NOT_FOUND, "customer_not_found", "Customer not found"
         ) from None
+
+
+# --- sync warnings -----------------------------------------------------------------------
+
+
+@router.get("/sync-warnings", response_model=PaginatedResponse[SyncWarningResponse])
+@limit("default")
+async def list_sync_warnings(
+    request: Request,
+    unread: bool | None = None,
+    kind: str | None = Query(None, min_length=1, max_length=64),
+    params: PaginationParams = Depends(pagination),
+    _: TokenPayload = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> PaginatedResponse[SyncWarningResponse]:
+    """What provider syncs did that an admin should know about, newest first. `unread=true`
+    shows only the unread, `unread=false` only the read; `kind` narrows to one sort of warning
+    (for example `highlight_removed`, a product taken off the store highlights because it can
+    no longer be bought)."""
+    _ = request
+    items, total = await ops_service.list_warnings(
+        db,
+        unread=unread,
+        kind=kind,
+        limit=params.page_size,
+        offset=(params.page - 1) * params.page_size,
+    )
+    return PaginatedResponse.build(items, total, params)
+
+
+@router.get("/sync-warnings/unread-count", response_model=UnreadWarningCount)
+@limit("default")
+async def unread_sync_warnings(
+    request: Request,
+    _: TokenPayload = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> UnreadWarningCount:
+    """How many warnings are unread (for a badge)."""
+    _ = request
+    return UnreadWarningCount(unread=await ops_service.unread_warning_count(db))
+
+
+@router.post("/sync-warnings/read", response_model=WarningsMarked)
+@limit("default")
+async def mark_sync_warnings_read(
+    request: Request,
+    body: MarkWarningsRead,
+    admin: Admin = Depends(current_admin),
+    db: AsyncSession = Depends(get_db),
+) -> WarningsMarked:
+    """Mark the named warnings read (`ids`), or every unread one (`all: true`). Ones already
+    read are left as they were. Answers how many changed."""
+    _ = request
+    marked = await ops_service.mark_warnings_read(db, admin.email, ids=body.ids)
+    if marked:
+        await audit.record(
+            db,
+            admin,
+            "sync_warnings_marked_read",
+            "sync_warning",
+            body.ids[0] if body.ids and len(body.ids) == 1 else None,
+            count=marked,
+            all=True if body.all else None,
+        )
+    return WarningsMarked(marked=marked)
+
+
+@router.post("/sync-warnings/{warning_id}/read", response_model=SyncWarningResponse)
+@limit("default")
+async def mark_sync_warning_read(
+    request: Request,
+    warning_id: UUID,
+    admin: Admin = Depends(current_admin),
+    db: AsyncSession = Depends(get_db),
+) -> SyncWarningResponse:
+    """Mark one warning read (404 if it does not exist; reading it twice is fine)."""
+    _ = request
+    warning = await ops_service.get_warning(db, warning_id)
+    if warning is None:
+        raise AppError(
+            status.HTTP_404_NOT_FOUND, "warning_not_found", f"warning not found: {warning_id}"
+        )
+    if warning.read_at is None:
+        await ops_service.mark_warnings_read(db, admin.email, ids=[warning_id])
+        await db.refresh(warning)
+        await audit.record(
+            db, admin, "sync_warnings_marked_read", "sync_warning", warning_id, count=1
+        )
+    return warning

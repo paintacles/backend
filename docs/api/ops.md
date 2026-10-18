@@ -24,7 +24,8 @@ curl -XPOST https://YOUR_API/internal/sync/printify-availability \
 ```
 
 Responses are the sweep reports (`{swept, flags_changed, levels_written,
-failed}` / `{swept, advanced, failed}`). Per-item failures dead-letter to
+failed, warnings}` / `{swept, advanced, failed}`). `warnings` lists the products the availability sweep took off the
+store highlights because they could no longer be bought (each is also saved to the sync warnings log, admin.md). Per-item failures dead-letter to
 `dead_letters`; rows never 500-loop the cron.
 
 ## Payment reconcile sweep
@@ -94,7 +95,9 @@ one sync for it. Failures dead-letter as `shipping.sync` and rate limiting ends 
 
 `sync.purge_outbox` is the daily clean-up of data that should not be kept. It deletes finished (`done`)
 outbox rows older than 14 days, and the anonymous per-day search term counts older than
-`SEARCH_LOG_RETENTION_DAYS` (default 90, 1 to 730). Its report is `{"purged": n, "search_terms_purged": n}`.
+`SEARCH_LOG_RETENTION_DAYS` (default 90, 1 to 730), and sync warnings that were marked read more than
+`SYNC_WARNING_RETENTION_DAYS` ago (default 180, 1 to 3650; unread warnings are never deleted). Its report is
+`{"purged": n, "search_terms_purged": n, "sync_warnings_purged": n}`.
 Outbox rows: They hold the rendered
 emails, some with live links (confirm email, reset password) until those expire. Failed rows and dead
 letters are left for an operator. When a customer deletes their account their finished email rows are

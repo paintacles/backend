@@ -109,7 +109,13 @@ Publishing (`→ active`) is refused with 409 `product_not_sellable` unless:
    (`cost_minor`, recorded by Printify sync).
 
 The error's `meta.reasons` lists what is missing. A refused publish changes
-nothing. Archive is not gated.
+nothing.
+
+Archive (`POST /products/{id}/archive`) is not gated by the publish rules, but a product that is one of
+the [store highlights](#store-highlights) is refused with 409 `product_in_highlights` (`error.meta.position`
+is its spot, 0 first). The UI should ask the admin, then repeat the call with the optional body
+`{"remove_from_highlights": true}`, which takes it off the highlights and archives it in one step (the other
+highlights keep their spots). Without a body the call behaves as before for any product that is not highlighted.
 
 ## Variants
 
@@ -273,6 +279,32 @@ errors. `artwork_rejected` (422) always means the upload itself is unacceptable.
 | POST | `/collections/{id}/exclusions` | admin | `{product_id}` | 201 exclusion (200 if already excluded) | 401/403, 404, 409 `collection_has_no_rule` / `product_is_pinned` |
 | DELETE | `/collections/{id}/exclusions/{product_id}` | admin | none | 204 | 401/403, 404 `exclusion_not_found` |
 | DELETE | `/collections/{id}/products/{product_id}` | admin | none | 204 | 401/403, 404 `member_not_found` |
+| PUT | `/collections/{id}/images/{slot}` | admin | `{url, alt}` | 200 collection | 401/403, 404 `collection_not_found`, 422 (unknown slot, missing or blank `alt`, URL not https or host not allowed) |
+| DELETE | `/collections/{id}/images/{slot}` | admin | none | 204 (also when the slot was empty) | 401/403, 404 `collection_not_found`, 422 unknown slot |
+
+### Pictures: `banner` and `card`
+
+A collection has two picture slots. The `banner` is the wide picture at the top of the collection's own page.
+The `card` is the tile picture for the home page and the `/collections` list. Collection responses carry both as
+`banner` and `card` (each an object or `null`):
+
+```json
+{"slot": "card", "url": "https://...", "alt": "Rolling waves", "width": 2400, "height": 1200,
+ "renditions": [{"width": 320, "height": 160, "url": "https://..."}], "source": "own"}
+```
+
+- `PUT /collections/{id}/images/{slot}` with `{url, alt}` sets or replaces one slot (`slot` is `banner` or
+  `card`). `alt` is required (1 to 255 characters, not blank) because it is what screen readers say. `url` must be
+  https on the image host allowlist, the same rule as product images. The response is the whole collection.
+- `DELETE /collections/{id}/images/{slot}` clears a slot, and the fallback below applies again.
+- Pictures are resized by the same worker sweep as product images. Right after a set, `renditions` is empty and
+  `width`/`height` are `null`: show `url` until they fill in, then build `srcset` as for products (see
+  "Resized images"). Replacing a picture starts the resizing over.
+- **Fallbacks**, so a page is rarely bare. `source` says which one applied: `own` (set for that slot), `card` (a
+  banner with none of its own uses the card picture) and `product` (a card with none of its own uses the first
+  picture of the collection's first live product, in the order shoppers see the collection). Only active products
+  lend a picture. With no picture of its own and no product with a picture, the field is `null`.
+- Deleting a collection deletes its pictures.
 
 ### Kinds
 
@@ -382,6 +414,44 @@ mean what they did.
 The database evaluates the rule and pages the result, so reading a smart collection costs
 the same however large the catalog is, and membership is always current (nothing is stored).
 A stored rule that no longer validates matches nothing.
+
+## Store highlights
+
+The (at most 8) products the store features in its highlight spots. An admin picks them; the public list is
+always safe to render.
+
+| Method | Path | Auth | Body | Success | Errors |
+|---|---|---|---|---|---|
+| GET | `/highlights?currency=` | none (admins see the full product) | none | 200 `{items, curated_count}` | 422 `unsupported_currency` |
+| GET | `/highlights/curated` | admin | none | 200 the raw picks `[{position, product_id, handle, title, status, live}]` | 401/403 |
+| PUT | `/highlights` | admin | `{product_ids: [...]}` the complete list, first spot first | 200 the new raw picks | 401/403, 422 `highlight_unknown_product` / `highlight_not_active` (`error.meta.product_ids` names the offenders), 422 for more than 8 or a repeated id |
+
+- **Replace whole.** `PUT` replaces the list atomically; an empty list clears it. A refused call changes nothing.
+  Only `active` products can be highlighted. The limit of 8 is also enforced by the database.
+- **Public read.** `GET /highlights` returns the picks in order, each `{position, curated: true, product}`. A pick
+  that cannot be bought right now (sold out, no sellable variant, withdrawn) is skipped on every read, and the
+  gap is filled from what is trending (the same list as `/recommendations/trending`, never a product already
+  shown) with `curated: false`, so the list is not short of live products. `curated_count` is how many are real
+  picks. With no picks at all the list is simply what is trending or new. `position` is the spot in the list as
+  shown (0 first). Anonymous reads are cacheable for 5 minutes (`Cache-Control: public, max-age=300`); admin reads
+  are `private, no-store`.
+- **Admin list.** `GET /highlights/curated` shows the stored picks, each with `live` (buyable now). A pick with
+  `live: false` is hidden from the public until it can be bought again.
+- **Switching it off from our side.** An admin cannot turn a highlighted product off without it being deliberate.
+  Two actions are refused with 409 `product_in_highlights` (`error.meta.position` is its spot, 0 first) until the
+  product is off the list: archiving it ("Status machine and the publish gate"), and unlisting **any of its variants**
+  with `PATCH /variants/{id}` `{"attributes": {"listed": false}}`. Both take the optional `remove_from_highlights:
+  true`, which takes the product off the list and does the action in one step; a refusal changes nothing. The
+  provider sync is different: it is authoritative, so it is never blocked. It removes the product and logs a warning
+  (below). A highlight replacement and an archive
+  at the same moment cannot leave an archived product highlighted.
+- **Provider sync.** Printify sync never archives a product; it can leave it with no sellable variant (all variants
+  retired, out of stock, or the product deleted at the provider). When a sync (availability or content, one product
+  or the sweep) leaves a highlighted product unbuyable, it is **removed from the highlights** and a warning is
+  logged (see admin.md, "Sync warnings"). The removal happens in the same transaction as the sync. If the product
+  comes back, it is not re-added: an admin picks again. The sync report gains `warnings`: a list of
+  `{id, kind: "highlight_removed", product_id, product_title, position, message}` (empty when nothing was removed);
+  the availability sweep result has the same list.
 
 ## Recommendations
 
@@ -550,12 +620,12 @@ the extra fields shown.
 | `product_created` | product | `slug` |
 | `product_updated` | product | `fields` (the fields sent) |
 | `product_published` | product | |
-| `product_archived` | product | |
+| `product_archived` | product | `removed_from_highlights`, `highlight_position` (only when the archive took it off the highlights) |
 | `product_deleted` | product | |
 | `product_image_added` | product | `image_id`, `url` |
 | `image_renditions_rebuilt` | product | `queued` |
 | `variant_added` | variant | `product_id`, `sku` |
-| `variant_updated` | variant | `fields`, `reason` |
+| `variant_updated` | variant | `fields`, `reason`, `removed_from_highlights` and `highlight_position` (only when the change took the product off the highlights) |
 | `variants_reordered` | product | |
 | `variant_deleted` | variant | |
 | `product_artwork_uploaded` | product | `placement`, `content_type`, `bytes` |
@@ -569,6 +639,9 @@ the extra fields shown.
 | `collection_products_reordered` | collection | `count` |
 | `collection_product_excluded` | collection | `product_id` |
 | `collection_exclusion_removed` | collection | `product_id` |
+| `collection_image_set` | collection | `slot`, `alt` |
+| `collection_image_removed` | collection | `slot` (only when the slot had a picture) |
+| `highlights_replaced` | none | `before`, `after` (product ids in order) |
 | `recommendation_pinned` | product | `related_id` |
 | `recommendation_excluded` | product | `related_id` |
 | `recommendation_override_removed` | product | `related_id`, `was` (`pin` or `exclude`) |
@@ -655,7 +728,7 @@ results.
 Migration `d81a3c5e7f20` enables `pg_trgm` and `unaccent` (trusted extensions: a database owner can create them), adds
 two stored generated columns on `products` (`search_vector`, `search_text`) with GIN indexes, and the
 `search_terms` table. The columns follow the product by themselves: there is nothing to reindex when a product
-changes. Adding them rewrites `products` once. They are not on the ORM model (SQLite has no tsvector);
+changes. Adding them rewrites `products` once. They are not on the ORM model;
 `alembic/env.py` leaves them out of autogenerate. `domains/catalog/search_index.py` holds the SQL, shared by the
 migration and the Postgres test schema.
 
@@ -709,6 +782,13 @@ web-sized copies:
   A changed source gets new URLs, so never cache the product JSON for as long.
 - The source host must be on `IMAGE_HOST_ALLOWLIST` (or be the R2 public host). **Add Printify's mockup
   host there**, or imported mockups stay unresized.
+
+### Changelog 2026-10-20
+
+- New: collection `banner` and `card` pictures (`PUT`/`DELETE /collections/{id}/images/{slot}`); store highlights
+  (`GET /highlights`, `GET /highlights/curated`, `PUT /highlights`); archiving a highlighted product answers
+  409 `product_in_highlights`, and so does unlisting any of its variants; `POST /products/{id}/archive` and
+  `PATCH /variants/{id}` take an optional `remove_from_highlights`. Sync reports gain `warnings`.
 
 ### Changelog 2026-10-19
 

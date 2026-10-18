@@ -46,6 +46,11 @@ goes dark immediately reads as zero stock.
 | POST | `/sync/printify/products/{id}/refresh` | `{reason, confirmed, mirror_images?}` | 200 report (`variants_updated/added/retired`, `images_reconciled`, `artwork_fetched`, `artwork_failed`) | 404, 409 `sync_conflict` (a new variant's SKU is taken), 422 `provider_payload_invalid`/`sync_not_linked`/`unconfirmed`, 503 |
 | POST | `/sync/printify/products/{id}/availability` | `{reason, confirmed}` | 200 report (`flags_changed`, `levels_written`) — no content writes | 404, 422, 503 |
 
+Every sync report also carries `warnings`: what the sync did that an admin should know about (empty most of the
+time). Today there is one kind, `highlight_removed`: a product on the store highlights (catalog.md, "Store
+highlights") could no longer be bought after the sync, so it was taken off them. Each entry is
+`{id, kind, product_id, product_title, position, message}`, and it is also saved to the log below.
+
 `mirror_images: true` copies new mockups to R2 (slow); default keeps the
 Printify source URL with `images_meta` tracking what came from where.
 
@@ -55,6 +60,30 @@ placements whose download failed (they stay flagged in `artwork_missing_placemen
 and are retried on the next refresh; the sync itself still succeeds). Both keys are absent when
 the sync did not try (a refresh that found nothing changed and nothing missing, or a
 provider-deleted product). A placement an admin uploaded to is never replaced. See catalog.md.
+
+## Sync warnings
+
+A log of what provider syncs did that needs attention, kept with read/unread so a team can work through it. Written
+by the sync itself in the same transaction as the change it describes. Reading it needs the admin role; marking
+entries read does not need a reason (it only moves the unread badge) but is audited.
+
+| Method | Path | Body | Success | Errors |
+|---|---|---|---|---|
+| GET | `/sync-warnings?unread=&kind=&page=&page_size=` | none | 200 paginated, newest first | 401/403, 422 |
+| GET | `/sync-warnings/unread-count` | none | 200 `{unread}` | 401/403 |
+| POST | `/sync-warnings/{id}/read` | none | 200 the warning | 401/403, 404 `warning_not_found` |
+| POST | `/sync-warnings/read` | `{ids: [...]}` (1 to 200) or `{all: true}`, exactly one | 200 `{marked}` | 401/403, 422 |
+
+A warning is `{id, kind, source, product_id, product_title, message, details, created_at, read_at, read_by, unread}`.
+`source` is the sync that raised it (`availability_sync` or `content_sync`). `product_id` becomes `null` if the product
+is later deleted; `product_title` is a copy kept for that case. For `highlight_removed`, `details` holds the `position`
+the product had and its `status`. `unread=true` lists only unread entries, `unread=false` only read ones, and `kind`
+narrows to one sort of warning.
+
+Marking is safe to repeat: an entry already read keeps its first `read_at` and `read_by`, unknown ids in a bulk call
+are ignored, and `marked` counts only the entries that changed. Each call that changed something is audited as
+`sync_warnings_marked_read` (`count`, and `all: true` for a mark-all). Read entries are deleted after
+`SYNC_WARNING_RETENTION_DAYS` (default 180); **unread entries are never deleted** (ops.md).
 
 ## Currency rates
 

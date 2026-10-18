@@ -19,6 +19,8 @@ os.environ["SECRET_KEY"] = "pytest-only-secret-padded-to-32-bytes"
 
 import pytest_asyncio
 
+pytest_plugins = ("tests.image_support",)
+
 
 def _engine():
     """Test engine using SQLAlchemy's documented pysqlite SAVEPOINT recipe.

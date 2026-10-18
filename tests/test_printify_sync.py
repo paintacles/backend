@@ -159,7 +159,13 @@ async def test_availability_sweep_updates_flags_and_levels(db, monkeypatch, raw)
     report = await run_printify_availability_sweep(db)
     # The disabled variant's SKU is written too (as 0): a stale level would keep
     # telling provider selection that stock exists.
-    assert report == {"swept": 1, "flags_changed": 2, "levels_written": 100, "failed": 0}
+    assert report == {
+        "swept": 1,
+        "flags_changed": 2,
+        "levels_written": 100,
+        "failed": 0,
+        "warnings": [],
+    }
 
     from domains.catalog import service as catalog_service
     from domains.inventory import service as inventory_service
@@ -181,6 +187,7 @@ async def test_availability_sweep_empty_is_credential_free(db):
         "flags_changed": 0,
         "levels_written": 0,
         "failed": 0,
+        "warnings": [],
     }
 
 

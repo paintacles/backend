@@ -729,6 +729,7 @@ async def apply_content_sync(
             "variants_retired": 0,
             "images_reconciled": 0,
             "below_cost": below_cost,
+            "warnings": [],
         }
     manage_price = bool(prev_sync.get("manage_price", False))
     by_pid = _variant_by_provider_id(product)
@@ -845,10 +846,18 @@ async def apply_content_sync(
         "variants_retired": retired,
         "images_reconciled": images_reconciled,
         "below_cost": _below_cost_count(product),
+        "warnings": [],
     }
     if fetch_artwork and not provider_deleted:
         report.update(await sync_artwork(db, product, norm))
         await db.refresh(product, attribute_names=["artwork_revisions"])
+    from domains.catalog import highlight_service
+
+    # A sync can retire every variant (or the provider can delete the product): a highlighted
+    # product that can no longer be bought comes off the highlights, with a warning.
+    warning = await highlight_service.drop_unavailable(db, product, "content_sync")
+    if warning:
+        report["warnings"].append(warning)
     return report
 
 
@@ -969,8 +978,12 @@ async def apply_availability_sync(db: AsyncSession, product: Product, raw: dict)
     meta["sync"] = sync
     product.metafields = meta
     await catalog_repo.save(db, product)
+    from domains.catalog import highlight_service
+
+    warning = await highlight_service.drop_unavailable(db, product, "availability_sync")
     return {
         "flags_changed": flags_changed,
         "levels_written": levels_written,
         "levels": len(snapshot),
+        "warnings": [warning] if warning else [],
     }

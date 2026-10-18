@@ -13,7 +13,7 @@ from sqlalchemy import and_, not_, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domains.catalog import collection_rules, image_service, repository, rules
+from domains.catalog import collection_rules, highlight_repository, image_service, repository, rules
 from domains.catalog.errors import (
     BelowCostError,
     CollectionChangeUnconfirmedError,
@@ -28,6 +28,7 @@ from domains.catalog.errors import (
     PositionConflictError,
     PriceChangeUnconfirmedError,
     ProductArchivedError,
+    ProductInHighlightsError,
     ProductIsExcludedError,
     ProductIsPinnedError,
     ProductNotFoundError,
@@ -41,6 +42,7 @@ from domains.catalog.errors import (
 from domains.catalog.models import (
     Collection,
     CollectionExclusion,
+    CollectionImage,
     CollectionMember,
     Product,
     ProductImage,
@@ -51,6 +53,7 @@ from domains.catalog.models import (
 from domains.catalog.schemas import (
     MAX_ATTRIBUTES_BYTES,
     CollectionCreate,
+    CollectionImageSet,
     CollectionUpdate,
     ImageCreate,
     ProductCreate,
@@ -221,17 +224,43 @@ async def _assert_sellable(db: AsyncSession, product: Product) -> None:
         raise ProductNotSellableError(reasons)
 
 
-async def transition(db: AsyncSession, product_id: UUID, to: ProductStatus) -> Product:
+async def transition(
+    db: AsyncSession, product_id: UUID, to: ProductStatus, *, remove_from_highlights: bool = False
+) -> Product:
+    product, _ = await transition_with_highlights(
+        db, product_id, to, remove_from_highlights=remove_from_highlights
+    )
+    return product
+
+
+async def transition_with_highlights(
+    db: AsyncSession, product_id: UUID, to: ProductStatus, *, remove_from_highlights: bool = False
+) -> tuple[Product, int | None]:
+    """Move a product along its status machine. Returns (product, the highlight position it
+    was taken off, if any).
+
+    Archiving a store highlight is refused (ProductInHighlightsError, with its position) so a
+    spot is never left pointing at a product nobody can buy; `remove_from_highlights` takes it
+    off in the same transaction instead."""
     # Row lock: without it a concurrent publish and archive both read DRAFT and
     # the last write wins, which could reactivate an archived (terminal) product.
+    # It is also what orders an archive against a highlight replacement, which share-locks
+    # the product row (see highlight_repository.products_for_share).
     product = await get_by_id(db, product_id, for_update=True)
     if to not in TRANSITIONS[product.status]:
         raise IllegalStatusTransitionError(product.status.value, to.value)
     if to == ProductStatus.ACTIVE:
         await _assert_sellable(db, product)
+    removed_from: int | None = None
+    if to == ProductStatus.ARCHIVED:
+        position = await highlight_repository.position_of(db, product.id)
+        if position is not None:
+            if not remove_from_highlights:
+                raise ProductInHighlightsError(product.id, position)
+            removed_from = await highlight_repository.remove(db, product.id)
     product.status = to
     await repository.save(db, product)
-    return product
+    return product, removed_from
 
 
 async def delete_draft(db: AsyncSession, product_id: UUID) -> None:
@@ -267,15 +296,88 @@ def _dialect(db: AsyncSession) -> str:
     return db.get_bind().dialect.name
 
 
+def _image_view(slot: str, row: CollectionImage | ProductImage, source: str) -> dict:
+    return {
+        "slot": slot,
+        "url": row.url,
+        "alt": row.alt,
+        "width": row.width_px,
+        "height": row.height_px,
+        "renditions": row.renditions or [],
+        "source": source,
+    }
+
+
+async def _with_images(db: AsyncSession, *collections: Collection) -> None:
+    """Give each collection the banner and card to show. Own pictures come in one query. A
+    collection with no card falls back to its first product's picture (one query for it), and
+    a banner falls back to the card, so a page always has something once it has any product
+    with a picture."""
+    own = await repository.collection_images(db, [c.id for c in collections])
+    for collection in collections:
+        banner, card = own.get((collection.id, "banner")), own.get((collection.id, "card"))
+        product = None
+        if card is None:
+            rule = _rule_clause(collection.id, collection.rule, _dialect(db))
+            product = await repository.first_member_image(db, collection.id, rule)
+        if card is not None:
+            card_view = _image_view("card", card, "own")
+        elif product is not None:
+            card_view = _image_view("card", product, "product")
+        else:
+            card_view = None
+        if banner is not None:
+            banner_view = _image_view("banner", banner, "own")
+        elif card is not None:
+            banner_view = _image_view("banner", card, "card")
+        elif product is not None:
+            banner_view = _image_view("banner", product, "product")
+        else:
+            banner_view = None
+        collection.card, collection.banner = card_view, banner_view
+
+
 async def _with_counts(db: AsyncSession, *collections: Collection) -> None:
-    """Stamp each collection with its pinned-member count (which also decides its kind) and
-    its exclusion count."""
+    """Stamp each collection with its pinned-member count (which also decides its kind), its
+    exclusion count and the pictures to show."""
     ids = [c.id for c in collections]
     pinned = await repository.member_counts(db, ids)
     excluded = await repository.exclusion_counts(db, ids)
     for collection in collections:
         collection.member_count = pinned.get(collection.id, 0)
         collection.exclusion_count = excluded.get(collection.id, 0)
+    await _with_images(db, *collections)
+
+
+async def set_collection_image(
+    db: AsyncSession, collection_id: UUID, slot: str, data: CollectionImageSet
+) -> CollectionImage:
+    """Set (or replace) one slot. A replaced picture starts over: its resized copies are
+    cleared and rebuilt from the new source."""
+    collection = await _locked_collection(db, collection_id)
+    row = await repository.get_collection_image(db, collection.id, slot)
+    if row is None:
+        row = CollectionImage(collection_id=collection.id, slot=slot, url=data.url, alt=data.alt)
+    row.url, row.alt = data.url, data.alt
+    row.width_px = row.height_px = None
+    row.renditions = []
+    row.rendition_status = "pending"
+    row.rendition_error = None
+    row.rendition_attempts = 0
+    await repository.save(db, row)
+    await image_service.kick(db)
+    return row
+
+
+async def remove_collection_image(db: AsyncSession, collection_id: UUID, slot: str) -> bool:
+    """Clear one slot (the fallback applies again). False when there was nothing to clear."""
+    collection = await _locked_collection(db, collection_id)
+    row = await repository.get_collection_image(db, collection.id, slot)
+    if row is None:
+        return False
+    await db.delete(row)
+    await db.flush()
+    return True
 
 
 def _rule_clause(collection_id: UUID, rule: dict | None, dialect: str, now: datetime | None = None):
@@ -602,12 +704,29 @@ async def add_variant(db: AsyncSession, product_id: UUID, data: VariantAdd) -> V
 async def update_variant(
     db: AsyncSession, variant_id: UUID, data: VariantUpdate, actor: str
 ) -> Variant:
+    variant, _ = await update_variant_with_highlights(db, variant_id, data, actor)
+    return variant
+
+
+async def update_variant_with_highlights(
+    db: AsyncSession, variant_id: UUID, data: VariantUpdate, actor: str
+) -> tuple[Variant, int | None]:
+    """Edit a variant. Returns (variant, the highlight position the product was taken off, if
+    any). Unlisting any variant of a store highlight is refused (ProductInHighlightsError)
+    unless `remove_from_highlights` asks to take the product off the highlights in the same
+    step."""
     product, variant = await _product_and_variant(db, variant_id)
     if product.status == ProductStatus.ARCHIVED:
         raise ProductArchivedError(product.id)
-    sent = data.model_fields_set - {"reason", "confirmed", "allow_below_cost"}
+    sent = data.model_fields_set - {
+        "reason",
+        "confirmed",
+        "allow_below_cost",
+        "remove_from_highlights",
+    }
     if not sent:
-        return variant
+        return variant, None
+    removed_from: int | None = None
     linked = _is_provider_linked(variant)
 
     if "title" in sent:
@@ -665,7 +784,20 @@ async def update_variant(
         if _json_size(merged) > MAX_ATTRIBUTES_BYTES:
             raise InvalidVariantError(f"attributes would exceed {MAX_ATTRIBUTES_BYTES} bytes")
         was_listed = rules.is_listed(variant)
+        before = variant.attributes
         variant.attributes = merged
+        if was_listed and not rules.is_listed(variant):
+            # Unlisting any variant is the admin switching part of the product off. For a store
+            # highlight that must be deliberate (provider flags are sync-owned, so a change
+            # from listed to unlisted here can only be ours).
+            # no_autoflush: a refusal must not have written the unlisted state first.
+            with db.no_autoflush:
+                position = await highlight_repository.position_of(db, product.id)
+            if position is not None:
+                if not data.remove_from_highlights:
+                    variant.attributes = before
+                    raise ProductInHighlightsError(product.id, position)
+                removed_from = await highlight_repository.remove(db, product.id)
         if product.status == ProductStatus.ACTIVE and not was_listed and rules.is_listed(variant):
             # Putting a variant on sale: same readiness bar as publishing the product.
             reasons = await _readiness_reasons(db, [variant])
@@ -679,7 +811,7 @@ async def update_variant(
         variant.position = data.position
 
     await repository.save(db, variant)
-    return variant
+    return variant, removed_from
 
 
 async def delete_variant(db: AsyncSession, variant_id: UUID) -> None:

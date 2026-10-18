@@ -143,6 +143,9 @@ class VariantUpdate(BaseModel):
     reason: str | None = Field(None, min_length=10, max_length=1000)
     confirmed: bool = False
     allow_below_cost: bool = False
+    # Unlisting any variant of a store highlight is refused (409
+    # `product_in_highlights`); true takes the product off the highlights and does it.
+    remove_from_highlights: bool = False
 
     model_config = ConfigDict(str_strip_whitespace=True)
 
@@ -203,6 +206,23 @@ class VariantResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+def check_image_url(value: str) -> str:
+    parts = urlsplit(value.strip())
+    if parts.scheme != "https" or not parts.hostname or parts.username or parts.password:
+        raise ValueError("image url must be https without credentials")
+    # Fail closed: with no allowlist configured nothing is accepted.
+    if parts.hostname.lower() not in _allowed_image_hosts():
+        raise ValueError("image host is not allowed")
+    return value.strip()
+
+
+class ArchiveRequest(BaseModel):
+    """Optional body of an archive. A product that is one of the store highlights is refused
+    (409 `product_in_highlights`) unless this asks to take it off them as part of archiving."""
+
+    remove_from_highlights: bool = False
+
+
 class ImageCreate(BaseModel):
     url: str = Field(..., min_length=1, max_length=2048)
     alt: str | None = Field(None, max_length=255)
@@ -212,13 +232,7 @@ class ImageCreate(BaseModel):
     @field_validator("url")
     @classmethod
     def _url_allowed(cls, value: str) -> str:
-        parts = urlsplit(value.strip())
-        if parts.scheme != "https" or not parts.hostname or parts.username or parts.password:
-            raise ValueError("image url must be https without credentials")
-        # Fail closed: with no allowlist configured nothing is accepted.
-        if parts.hostname.lower() not in _allowed_image_hosts():
-            raise ValueError("image host is not allowed")
-        return value.strip()
+        return check_image_url(value)
 
 
 class RenditionResponse(BaseModel):
@@ -437,6 +451,42 @@ class CollectionUpdate(BaseModel):
         return self
 
 
+class CollectionImageSet(BaseModel):
+    """Sets one slot (banner or card). The alt text is required: it is what a screen reader
+    says and what shows when the picture does not load."""
+
+    url: str = Field(..., min_length=1, max_length=2048)
+    alt: str = Field(..., min_length=1, max_length=255)
+
+    @field_validator("url")
+    @classmethod
+    def _url_allowed(cls, value: str) -> str:
+        return check_image_url(value)
+
+    @field_validator("alt")
+    @classmethod
+    def _alt_not_blank(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("alt text cannot be blank")
+        return value
+
+
+class CollectionImageResponse(BaseModel):
+    """`source` says where the picture came from: `own` (set for this slot), `card` (a banner
+    that falls back to the card picture) or `product` (the first product's picture, used when
+    no card was set). `renditions` fill in shortly after an image is set; show `url` until
+    then."""
+
+    slot: Literal["banner", "card"]
+    url: str
+    alt: str | None
+    width: int | None
+    height: int | None
+    renditions: list[RenditionResponse]
+    source: Literal["own", "card", "product"]
+
+
 class CollectionResponse(BaseModel):
     id: UUID
     slug: str
@@ -450,6 +500,8 @@ class CollectionResponse(BaseModel):
     rule: dict | None
     member_count: int  # pinned members only; rule matches are not counted
     exclusion_count: int  # products the rule is told never to show
+    banner: CollectionImageResponse | None = None  # None only when there is nothing to show
+    card: CollectionImageResponse | None = None
     created_at: datetime
     updated_at: datetime
 

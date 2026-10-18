@@ -388,6 +388,12 @@ def search_log_retention_days() -> int:
     return _env_int("SEARCH_LOG_RETENTION_DAYS", 90, 1, 730)
 
 
+def sync_warning_retention_days() -> int:
+    """How long a sync warning that has been marked read is kept before the daily purge.
+    Unread warnings are never purged."""
+    return _env_int("SYNC_WARNING_RETENTION_DAYS", 180, 1, 3650)
+
+
 def email_verify_hours() -> int:
     return _env_int("EMAIL_VERIFY_HOURS", 24, 1, 168)
 
