@@ -362,9 +362,21 @@ def test_every_mutating_catalog_route_takes_the_acting_admin():
     from domains.catalog.router import router
 
     routes = _mutating(router)
-    assert len(routes) == 22  # a count to make a new route a deliberate decision
+    assert len(routes) == 24  # a count to make a new route a deliberate decision
     missing = [r.path for r in routes if not _depends_on(r, current_admin)]
     assert missing == []
+
+
+def test_the_highlight_write_takes_the_acting_admin_and_the_reads_are_scoped():
+    from core.dependencies import require_admin  # noqa: F401
+    from domains.admin.deps import current_admin
+    from domains.catalog.highlight_router import router
+
+    writes = _mutating(router)
+    assert [r.path for r in writes] == ["/catalog/highlights"]  # a new write is a decision
+    assert [r.path for r in writes if not _depends_on(r, current_admin)] == []
+    raw = next(r for r in router.routes if r.path == "/catalog/highlights/curated")
+    assert _depends_on(raw, current_admin)  # the raw list is for admins only
 
 
 def test_every_mutating_admin_sync_and_rate_route_takes_the_acting_admin():
@@ -376,6 +388,8 @@ def test_every_mutating_admin_sync_and_rate_route_takes_the_acting_admin():
         "/admin/sync/printify/products/{product_id}/refresh",
         "/admin/sync/printify/products/{product_id}/availability",
         "/admin/currency-rates/{currency}",
+        "/admin/sync-warnings/read",
+        "/admin/sync-warnings/{warning_id}/read",
     }
     by_path = {r.path: r for r in _mutating(router)}
     assert audited <= set(by_path)

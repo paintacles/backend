@@ -13,7 +13,7 @@ from sqlalchemy import and_, not_, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domains.catalog import collection_rules, image_service, repository, rules
+from domains.catalog import collection_rules, highlight_repository, image_service, repository, rules
 from domains.catalog.errors import (
     BelowCostError,
     CollectionChangeUnconfirmedError,
@@ -28,6 +28,7 @@ from domains.catalog.errors import (
     PositionConflictError,
     PriceChangeUnconfirmedError,
     ProductArchivedError,
+    ProductInHighlightsError,
     ProductIsExcludedError,
     ProductIsPinnedError,
     ProductNotFoundError,
@@ -223,17 +224,43 @@ async def _assert_sellable(db: AsyncSession, product: Product) -> None:
         raise ProductNotSellableError(reasons)
 
 
-async def transition(db: AsyncSession, product_id: UUID, to: ProductStatus) -> Product:
+async def transition(
+    db: AsyncSession, product_id: UUID, to: ProductStatus, *, remove_from_highlights: bool = False
+) -> Product:
+    product, _ = await transition_with_highlights(
+        db, product_id, to, remove_from_highlights=remove_from_highlights
+    )
+    return product
+
+
+async def transition_with_highlights(
+    db: AsyncSession, product_id: UUID, to: ProductStatus, *, remove_from_highlights: bool = False
+) -> tuple[Product, int | None]:
+    """Move a product along its status machine. Returns (product, the highlight position it
+    was taken off, if any).
+
+    Archiving a store highlight is refused (ProductInHighlightsError, with its position) so a
+    spot is never left pointing at a product nobody can buy; `remove_from_highlights` takes it
+    off in the same transaction instead."""
     # Row lock: without it a concurrent publish and archive both read DRAFT and
     # the last write wins, which could reactivate an archived (terminal) product.
+    # It is also what orders an archive against a highlight replacement, which share-locks
+    # the product row (see highlight_repository.products_for_share).
     product = await get_by_id(db, product_id, for_update=True)
     if to not in TRANSITIONS[product.status]:
         raise IllegalStatusTransitionError(product.status.value, to.value)
     if to == ProductStatus.ACTIVE:
         await _assert_sellable(db, product)
+    removed_from: int | None = None
+    if to == ProductStatus.ARCHIVED:
+        position = await highlight_repository.position_of(db, product.id)
+        if position is not None:
+            if not remove_from_highlights:
+                raise ProductInHighlightsError(product.id, position)
+            removed_from = await highlight_repository.remove(db, product.id)
     product.status = to
     await repository.save(db, product)
-    return product
+    return product, removed_from
 
 
 async def delete_draft(db: AsyncSession, product_id: UUID) -> None:

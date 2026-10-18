@@ -213,6 +213,13 @@ def check_image_url(value: str) -> str:
     return value.strip()
 
 
+class ArchiveRequest(BaseModel):
+    """Optional body of an archive. A product that is one of the store highlights is refused
+    (409 `product_in_highlights`) unless this asks to take it off them as part of archiving."""
+
+    remove_from_highlights: bool = False
+
+
 class ImageCreate(BaseModel):
     url: str = Field(..., min_length=1, max_length=2048)
     alt: str | None = Field(None, max_length=255)
