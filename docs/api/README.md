@@ -6,7 +6,7 @@ Mutating checkout/payment routes require `Idempotency-Key` semantics (see orders
 
 | Domain | Doc |
 |---|---|
-| catalog | [catalog.md](catalog.md) — products, variants, images, artwork, collections |
+| catalog | [catalog.md](catalog.md) — products, variants, images, artwork, collections, search |
 | customers | [customers.md](customers.md) — register/login, profile, addresses |
 | orders | [orders.md](orders.md) — carts, idempotent checkout, tracking, cancel |
 | payments | [payments.md](payments.md) — card pay (3DS/PIN/OTP), async refunds with reasons, ledger |
