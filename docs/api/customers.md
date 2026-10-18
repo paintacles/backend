@@ -20,7 +20,7 @@ auth ceiling. Everything else needs a customer token; address reads are owner-sc
 | POST | `/password/reset` | public (10/min) | `{token, new_password≥12}` | 204. Signs out every session | 400 `invalid_or_expired_token`, 422 |
 | GET | `/me` | customer | — | 200 profile (with `onboarding`) | 401 |
 | PATCH | `/me` | customer | `first_name`, `last_name`, `phone` (anything else is a 422) | 200 profile | 422 |
-| PATCH | `/me/preferences` | customer | `{preferred_currency?, marketing_emails?}` | 200 profile | 422 |
+| PATCH | `/me/preferences` | customer | `{preferred_currency?, marketing_emails?, birthday_month?}` | 200 profile | 409 `birthday_locked`, 422 |
 | GET | `/me/email-preferences` | customer | none | 200 `{order_updates, marketing, always_sent}` | 401 |
 | PATCH | `/me/email-preferences` | customer | `{order_updates?, marketing?}` | 200 same shape | 401, 422 |
 | POST | `/me/email` | customer | `{new_email, password}` | 202 `{pending_email}`. Sends a link to the NEW address; the email changes only when it is opened | 401 `invalid_credentials`, 409 `email_taken`, 422 `email_unchanged`, 429 `too_many_attempts`/`resend_too_soon` |
@@ -94,6 +94,20 @@ receipt and account-security emails are not promotional. Receipts, refunds and a
 always sent; shipping updates (`order_updates`) are on until the customer switches them off with
 `PATCH /me/email-preferences` or an unsubscribe link (notify.md).
 
+### Birthday month
+
+`birthday_month` (1 to 12) is collected on the account profile and used for **one thing**: a reward in
+that month. Show `birthday_notice` next to the field (the profile returns the wording). Only the month
+is stored, never a day or a year.
+
+- `PATCH /me/preferences {"birthday_month": 7}` sets it; `null` clears it; leaving it out changes
+  nothing. Setting the same month again is a no-op.
+- It can be **changed once a year**. A change inside the year is `409 birthday_locked` with
+  `meta.can_change_after`. The profile's `birthday_can_change_after` says when it next can change
+  (`null`: now). Clearing is always allowed, but it does not reset the clock, so clearing and setting
+  again does not get around the limit.
+- Deleting the account clears it. The data export includes it.
+
 ## Email confirmation and the welcome email
 
 Registering sends **one** email that both welcomes the customer and carries the confirmation link
@@ -161,6 +175,11 @@ Editing an address re-checks it as a whole: changing only the country can fail o
 code (`error.code` is then the type above and `error.field` the field to fix).
 
 ## Changelog
+
+### 2026-10-20 (birthday month)
+
+- New: `birthday_month` on `PATCH /me/preferences`; the profile gains `birthday_month`,
+  `birthday_can_change_after` and `birthday_notice`. `409 birthday_locked`.
 
 ### 2026-10-17 (email controls)
 

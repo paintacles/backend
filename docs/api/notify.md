@@ -21,7 +21,11 @@ Each template has a **category**. Mandatory categories are never affected by a c
 | `account_verify_email`, `account_password_reset`, `account_password_changed`, `account_confirm_email_change`, `account_email_change_requested`, `account_email_changed`, `account_locked`, `account_data_exported`, `account_deleted` | `account_security` | yes | The matching account event |
 | `admin_invite`, `admin_mfa_reset`, `admin_password_reset`, `admin_password_changed`, `admin_new_signin`, `admin_backup_code_used` | `admin` | yes (staff only) | The matching admin event |
 
-There is no marketing email yet. The `marketing` choice exists so consent is recorded before the first one.
+| `promotion_announcement`, `promotion_reminder`, `reward_issued`, `egg_discovered` | `marketing` | **no** | A promotion goes live, is halfway or 48 hours from its end, or a reward or hidden find is issued (promotions.md) |
+
+The four promotional emails go only to customers who opted in (`marketing_emails`), never to a
+suppressed address, carry an unsubscribe link and the one-click header, and are sent once per
+customer, promotion and stage. They never say why a customer qualified.
 
 ## Templates
 
@@ -47,7 +51,7 @@ They are rendered by `domains/notify/rendering.py` with Jinja2:
 inputs, escaping, that text and HTML carry the same values, Outlook-safe structure, brand colours only,
 and contrast.
 
-**Previewing:** `python scripts/preview_emails.py` writes all 24 emails (HTML and text) and an index
+**Previewing:** `python scripts/preview_emails.py` writes all 28 emails (HTML and text) and an index
 page to `./email-previews`. Open them in a browser; switch the system to dark mode for the dark layout.
 
 **Logo:** set `EMAIL_LOGO_URL` and `EMAIL_LOGO_DARK_URL` (https, 336 x 80 px, shown at 168 x 40; the
@@ -160,6 +164,10 @@ the send ledger. A successful send clears the email's dead letter.
 6. Send a test message to a mailbox you control and check the headers.
 
 ## Changelog
+
+### 2026-10-20
+
+- New: the first marketing emails: `promotion_announcement`, `promotion_reminder`, `reward_issued`, `egg_discovered`.
 
 ### 2026-10-17 NON-BREAKING
 

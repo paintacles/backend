@@ -139,6 +139,8 @@ class PromotionUpdate(BaseModel):
     """Every field optional. While the promotion is a draft any of them may change; once it is
     active only the wording, the end date and the caps can (a customer is relying on the rest)."""
 
+    model_config = ConfigDict(extra="forbid")
+
     name: str | None = Field(None, min_length=1, max_length=120)
     title: str | None = Field(None, min_length=1, max_length=120)
     description: str | None = Field(None, max_length=500)
@@ -154,6 +156,10 @@ class PromotionUpdate(BaseModel):
     ends_at: datetime | None = None
     total_cap: int | None = Field(None, ge=1, le=10_000_000)
     per_customer_cap: int | None = Field(None, ge=1, le=1000)
+    # Draft only. The audience itself cannot change: make a new promotion instead.
+    qualification: Qualification | None = None
+    max_discoveries: int | None = Field(None, ge=1, le=1000)
+    announce: bool | None = None
 
     @field_validator("code")
     @classmethod

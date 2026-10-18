@@ -112,9 +112,13 @@ async def settled_order(
     return order
 
 
+PROMOTIONAL = ("promotion_", "reward_", "egg_")
+
+
 async def mails(db, to_email: str | None = None) -> list[dict]:
+    """The promotional emails queued (not the sign-up mail every customer also gets)."""
     rows = (
         await db.execute(select(TaskOutbox).where(TaskOutbox.task_name == "notify.send_email"))
     ).scalars()
-    found = [r.payload for r in rows]
+    found = [r.payload for r in rows if r.payload["template"].startswith(PROMOTIONAL)]
     return found if to_email is None else [m for m in found if m["to_email"] == to_email]
