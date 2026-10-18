@@ -392,6 +392,15 @@ both ranks above something that goes with one. Pinned products lead, and trendin
 - A sale counts 24 hours after payment and only if still a sale, once per order however many of a product it holds
   (an order is capped at 10 distinct products). Refunds after that are not subtracted.
 
+What an admin can do. Any signed-in admin can: pin a product so it always leads another product's recommendations
+(pins keep the order they were added in), exclude a product so it never appears there, switch a pin to an exclusion
+or back, remove an override, list a product's overrides, read the recommendations of a product that is not yet
+published (with the full admin product view), and read `/catalog/recommendations/status`. Every change is audited
+(`recommendation_pinned`, `recommendation_excluded`, `recommendation_override_removed`). Overrides apply to that
+product's own page only, and a pinned product still has to be buyable to be shown. An admin cannot change the
+scoring, thresholds or half-lives (they are code), recommend a product on the home page or in carts, reorder pins in
+place (remove and add again), or trigger the refresh from the API (it runs on its schedule or the serverless route).
+
 Freshness. The refresh runs twice an hour. A sale appears in lists within about a day and an hour (it counts 24
 hours after payment, then the next run). A new or retitled product gets its similar list on the next run and is
 pushed into the lists of the products most like it at the same time; every list is fully rechecked about monthly,

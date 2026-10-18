@@ -113,7 +113,7 @@ in order, each step bounded and safe to repeat:
 4. **similar**: up to 100 lists are recomputed: products with none, then those whose title or tags changed, then
    the longest unrefreshed (every list is rechecked about monthly, as a safety net). A recomputed product is also
    pushed into the lists of the products most like it, so a new product appears beside its neighbours at once. A
-   list that takes more than 3 seconds to compute is stored empty (`slow` in the report). PostgreSQL only, it reads
+   list that takes more than 3 seconds to compute is stored empty (`slow` in the report). It reads
    the search index.
 5. **prune**: once a day, counters untouched for two years are deleted.
 
