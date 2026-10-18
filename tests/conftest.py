@@ -185,16 +185,6 @@ async def _fulfillment_adapters(monkeypatch):
 
 
 @pytest_asyncio.fixture(autouse=True)
-async def _catalog_caches():
-    """The smart-collection match cache lives in the process: every test starts without it."""
-    from domains.catalog import service as catalog_service
-
-    catalog_service.clear_match_cache()
-    yield
-    catalog_service.clear_match_cache()
-
-
-@pytest_asyncio.fixture(autouse=True)
 async def _no_artwork_downloads(monkeypatch):
     """No test downloads from Printify: the artwork fetch fails like an unreachable host
     (tests of the artwork sync patch `_fetch_artwork` themselves)."""

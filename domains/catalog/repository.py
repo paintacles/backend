@@ -9,13 +9,15 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from uuid import UUID
 
-from sqlalchemy import exists, func, select
+from sqlalchemy import ColumnElement, and_, case, exists, func, or_, select
+from sqlalchemy import delete as sql_delete
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from domains.catalog.artwork_models import ArtworkAsset
 from domains.catalog.models import (
     Collection,
+    CollectionExclusion,
     CollectionMember,
     CurrencyRate,
     CurrencyRateChange,
@@ -111,23 +113,6 @@ async def iter_products(
         offset += batch
 
 
-async def get_products_by_ids(db: AsyncSession, ids: list[UUID]) -> list[Product]:
-    """These products with their detail loaded, in the order of `ids` (unknown ids drop out)."""
-    if not ids:
-        return []
-    rows = await db.execute(select(Product).options(*_DETAIL).where(Product.id.in_(ids)))
-    by_id = {product.id: product for product in rows.scalars()}
-    return [by_id[i] for i in ids if i in by_id]
-
-
-async def catalog_version(db: AsyncSession) -> tuple:
-    """A cheap fingerprint of everything a smart collection's rules read: how many products
-    and variants exist and when either last changed. Two aggregates, no row data."""
-    products = (await db.execute(select(func.count(), func.max(Product.updated_at)))).one()
-    variants = (await db.execute(select(func.count(), func.max(Variant.updated_at)))).one()
-    return (*products, *variants)
-
-
 async def get_variant(db: AsyncSession, variant_id: UUID) -> Variant | None:
     result = await db.execute(select(Variant).where(Variant.id == variant_id))
     return result.scalar_one_or_none()
@@ -191,13 +176,15 @@ async def get_variants_with_status(
     return {variant.id: (variant, status) for variant, status in rows}
 
 
-async def get_collection(db: AsyncSession, collection_id: UUID) -> Collection | None:
-    result = await db.execute(
-        select(Collection)
-        .options(selectinload(Collection.members))
-        .where(Collection.id == collection_id)
-    )
-    return result.scalar_one_or_none()
+async def get_collection(
+    db: AsyncSession, collection_id: UUID, *, for_update: bool = False
+) -> Collection | None:
+    """`for_update` takes the row lock that serializes changes to one collection's
+    rule, slug and member order. Members are not loaded; ask for them when needed."""
+    query = select(Collection).where(Collection.id == collection_id)
+    if for_update:
+        query = query.with_for_update(of=Collection)
+    return (await db.execute(query)).scalar_one_or_none()
 
 
 async def get_member(
@@ -240,35 +227,176 @@ async def get_collection_by_slug(db: AsyncSession, slug: str) -> Collection | No
     return result.scalar_one_or_none()
 
 
-async def list_collection_members(
-    db: AsyncSession, collection_id: UUID, limit: int, offset: int, status: ProductStatus | None
+def _pinned(collection_id: UUID) -> ColumnElement[bool]:
+    """The product is a pinned member of this collection."""
+    return exists().where(
+        CollectionMember.collection_id == collection_id, CollectionMember.product_id == Product.id
+    )
+
+
+def not_excluded(collection_id: UUID) -> ColumnElement[bool]:
+    """The product is not on this collection's exclusion list."""
+    return ~exists().where(
+        CollectionExclusion.collection_id == collection_id,
+        CollectionExclusion.product_id == Product.id,
+    )
+
+
+async def get_exclusion(
+    db: AsyncSession, collection_id: UUID, product_id: UUID
+) -> CollectionExclusion | None:
+    return (
+        await db.execute(
+            select(CollectionExclusion).where(
+                CollectionExclusion.collection_id == collection_id,
+                CollectionExclusion.product_id == product_id,
+            )
+        )
+    ).scalar_one_or_none()
+
+
+async def delete_exclusion(db: AsyncSession, collection_id: UUID, product_id: UUID) -> bool:
+    exclusion = await get_exclusion(db, collection_id, product_id)
+    if exclusion is None:
+        return False
+    await db.delete(exclusion)
+    await db.flush()
+    return True
+
+
+async def list_exclusions(
+    db: AsyncSession, collection_id: UUID, limit: int, offset: int
+) -> tuple[list[tuple[CollectionExclusion, Product]], int]:
+    where = CollectionExclusion.collection_id == collection_id
+    rows = (
+        await db.execute(
+            select(CollectionExclusion, Product)
+            .join(Product, Product.id == CollectionExclusion.product_id)
+            .where(where)
+            .order_by(Product.title, Product.id)
+            .limit(limit)
+            .offset(offset)
+        )
+    ).all()
+    total = await db.scalar(select(func.count()).select_from(CollectionExclusion).where(where))
+    return [(e, p) for e, p in rows], total or 0
+
+
+async def exclusion_counts(db: AsyncSession, collection_ids: list[UUID]) -> dict[UUID, int]:
+    if not collection_ids:
+        return {}
+    rows = await db.execute(
+        select(CollectionExclusion.collection_id, func.count())
+        .where(CollectionExclusion.collection_id.in_(collection_ids))
+        .group_by(CollectionExclusion.collection_id)
+    )
+    return {collection_id: n for collection_id, n in rows.all()}
+
+
+async def delete_collection(db: AsyncSession, collection: Collection) -> None:
+    """Remove the collection with its pins and exclusions (explicitly, so it does not depend
+    on the database enforcing the foreign keys' cascade)."""
+    await db.execute(
+        sql_delete(CollectionExclusion).where(CollectionExclusion.collection_id == collection.id)
+    )
+    await db.delete(collection)
+    await db.flush()
+
+
+async def list_collection_products(
+    db: AsyncSession,
+    collection_id: UUID,
+    rule: ColumnElement[bool] | None,
+    limit: int,
+    offset: int,
+    status: ProductStatus | None,
 ) -> tuple[list[Product], int]:
-    """A manual collection's products in member order. `status` filters items and
-    the total together, so the public cannot count what it cannot see."""
-    base = (
-        select(Product)
-        .join(CollectionMember, CollectionMember.product_id == Product.id)
-        .where(CollectionMember.collection_id == collection_id)
+    """A collection's products: pinned members first (member order), then, for a rule-driven
+    collection, the products the rule matches, newest first. One query decides both, so the
+    page and the total always agree. `status` filters items and the total together, so the
+    public cannot count what it cannot see."""
+    pin = and_(
+        CollectionMember.collection_id == collection_id, CollectionMember.product_id == Product.id
     )
-    count = (
-        select(func.count())
-        .select_from(Product)
-        .join(CollectionMember, CollectionMember.product_id == Product.id)
-        .where(CollectionMember.collection_id == collection_id)
-    )
+    if rule is None:
+        base = select(Product).join(CollectionMember, pin)
+        count = select(func.count()).select_from(Product).join(CollectionMember, pin)
+    else:
+        base = (
+            select(Product)
+            .outerjoin(CollectionMember, pin)
+            .where(or_(CollectionMember.id.is_not(None), rule))
+        )
+        count = (
+            select(func.count())
+            .select_from(Product)
+            .outerjoin(CollectionMember, pin)
+            .where(or_(CollectionMember.id.is_not(None), rule))
+        )
     if status is not None:
         base = base.where(Product.status == status)
         count = count.where(Product.status == status)
     rows = (
         await db.execute(
             base.options(*_DETAIL)
-            .order_by(CollectionMember.position, Product.created_at.desc(), Product.id)
+            .order_by(
+                case((CollectionMember.id.is_(None), 1), else_=0),
+                CollectionMember.position,
+                Product.created_at.desc(),
+                Product.id.desc(),
+            )
             .limit(limit)
             .offset(offset)
         )
     ).scalars()
     total = await db.scalar(count)
     return list(rows), total or 0
+
+
+async def count_unpinned_matches(
+    db: AsyncSession,
+    collection_id: UUID,
+    gained: ColumnElement[bool],
+    status: ProductStatus | None = None,
+) -> int:
+    """Products satisfying `gained` that are not pinned (a pinned product shows either way)."""
+    query = select(func.count()).select_from(Product).where(gained, ~_pinned(collection_id))
+    if status is not None:
+        query = query.where(Product.status == status)
+    return await db.scalar(query) or 0
+
+
+async def unpinned_match_ids(
+    db: AsyncSession, collection_id: UUID, rule: ColumnElement[bool]
+) -> list[UUID]:
+    """Every product the rule matches that is not yet pinned, in the order the collection
+    would show them (newest first). Ids only: the catalog is never loaded."""
+    rows = await db.execute(
+        select(Product.id)
+        .where(rule, ~_pinned(collection_id))
+        .order_by(Product.created_at.desc(), Product.id.desc())
+    )
+    return list(rows.scalars())
+
+
+async def member_counts(db: AsyncSession, collection_ids: list[UUID]) -> dict[UUID, int]:
+    if not collection_ids:
+        return {}
+    rows = await db.execute(
+        select(CollectionMember.collection_id, func.count())
+        .where(CollectionMember.collection_id.in_(collection_ids))
+        .group_by(CollectionMember.collection_id)
+    )
+    return {collection_id: n for collection_id, n in rows.all()}
+
+
+async def next_member_position(db: AsyncSession, collection_id: UUID) -> int:
+    top = await db.scalar(
+        select(func.max(CollectionMember.position)).where(
+            CollectionMember.collection_id == collection_id
+        )
+    )
+    return 0 if top is None else top + 1
 
 
 async def delete_member(db: AsyncSession, collection_id: UUID, product_id: UUID) -> bool:

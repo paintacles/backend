@@ -6,25 +6,30 @@ only this unit. Pre-checks give friendly errors fast; the catch guards the
 check-then-insert race.
 """
 
-import time
 from datetime import UTC, datetime
 from uuid import UUID
 
+from sqlalchemy import and_, not_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domains.catalog import collection_rules, image_service, repository, rules
 from domains.catalog.errors import (
     BelowCostError,
-    CollectionIsSmartError,
+    CollectionChangeUnconfirmedError,
+    CollectionHasNoRuleError,
     CollectionNotFoundError,
+    ExclusionNotFoundError,
     IllegalStatusTransitionError,
     ImageVariantMismatchError,
     InvalidVariantError,
     MemberNotFoundError,
+    MemberOrderMismatchError,
     PositionConflictError,
     PriceChangeUnconfirmedError,
     ProductArchivedError,
+    ProductIsExcludedError,
+    ProductIsPinnedError,
     ProductNotFoundError,
     ProductNotSellableError,
     ProviderOwnedFieldError,
@@ -36,6 +41,7 @@ from domains.catalog.errors import (
 )
 from domains.catalog.models import (
     Collection,
+    CollectionExclusion,
     CollectionMember,
     Product,
     ProductImage,
@@ -46,6 +52,7 @@ from domains.catalog.models import (
 from domains.catalog.schemas import (
     MAX_ATTRIBUTES_BYTES,
     CollectionCreate,
+    CollectionUpdate,
     ImageCreate,
     ProductCreate,
     ProductUpdate,
@@ -168,11 +175,6 @@ async def update(db: AsyncSession, product_id: UUID, data: ProductUpdate) -> Pro
     return product
 
 
-def _utc(moment: datetime) -> datetime:
-    """Rows read back from SQLite are naive while in-session ones are aware; compare in UTC."""
-    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
-
-
 async def _readiness_reasons(db: AsyncSession, variants: list[Variant]) -> list[str]:
     """Why these variants must not be sold yet (empty list: ready).
 
@@ -259,6 +261,31 @@ async def requeue_renditions(db: AsyncSession, product_id: UUID) -> int:
     return await image_service.requeue_product(db, product.id)
 
 
+def _dialect(db: AsyncSession) -> str:
+    return db.get_bind().dialect.name
+
+
+async def _with_counts(db: AsyncSession, *collections: Collection) -> None:
+    """Stamp each collection with its pinned-member count (which also decides its kind) and
+    its exclusion count."""
+    ids = [c.id for c in collections]
+    pinned = await repository.member_counts(db, ids)
+    excluded = await repository.exclusion_counts(db, ids)
+    for collection in collections:
+        collection.member_count = pinned.get(collection.id, 0)
+        collection.exclusion_count = excluded.get(collection.id, 0)
+
+
+def _rule_clause(collection_id: UUID, rule: dict | None, dialect: str, now: datetime | None = None):
+    """What a rule shows for this collection: its matches less the excluded products. None
+    for a collection with no rule. Every read and every impact count goes through here, so
+    "what the shopper sees" has one definition."""
+    clause = collection_rules.stored_clause(rule, dialect, now)
+    if clause is None:
+        return None
+    return and_(clause, repository.not_excluded(collection_id))
+
+
 async def create_collection(db: AsyncSession, data: CollectionCreate) -> Collection:
     if await repository.collection_slug_exists(db, data.slug):
         raise SlugConflictError(data.slug)
@@ -272,19 +299,24 @@ async def create_collection(db: AsyncSession, data: CollectionCreate) -> Collect
     except IntegrityError as exc:
         await db.rollback()
         raise SlugConflictError(data.slug) from exc
+    collection.member_count = 0
+    collection.exclusion_count = 0
     return collection
 
 
 async def list_collections(
     db: AsyncSession, page: int, page_size: int
 ) -> tuple[list[Collection], int]:
-    return await repository.list_collections(db, page_size, (page - 1) * page_size)
+    items, total = await repository.list_collections(db, page_size, (page - 1) * page_size)
+    await _with_counts(db, *items)
+    return items, total
 
 
 async def get_collection(db: AsyncSession, collection_id: UUID) -> Collection:
     collection = await repository.get_collection(db, collection_id)
     if collection is None:
         raise CollectionNotFoundError(collection_id)
+    await _with_counts(db, collection)
     return collection
 
 
@@ -292,20 +324,122 @@ async def get_collection_by_slug(db: AsyncSession, slug: str) -> Collection:
     collection = await repository.get_collection_by_slug(db, slug)
     if collection is None:
         raise CollectionNotFoundError(slug)
+    await _with_counts(db, collection)
     return collection
 
 
+async def _locked_collection(db: AsyncSession, collection_id: UUID) -> Collection:
+    """The collection under a row lock, with its pinned members freshly loaded. Rule, slug and
+    member-order changes all start here, so they serialize per collection."""
+    collection = await repository.get_collection(db, collection_id, for_update=True)
+    if collection is None:
+        raise CollectionNotFoundError(collection_id)
+    await db.refresh(collection, attribute_names=["members"])
+    await _with_counts(db, collection)
+    return collection
+
+
+def _kind(rule: dict | None, pinned: int) -> str:
+    if rule is None:
+        return "manual"
+    return "hybrid" if pinned else "smart"
+
+
+async def update_collection(
+    db: AsyncSession, collection_id: UUID, data: CollectionUpdate
+) -> Collection:
+    """Change a collection's title, slug and/or rule.
+
+    A rule change that would add or drop live products is refused until `confirm` is set,
+    with the numbers in the refusal. Everything is checked before anything is written, so a
+    refusal leaves the collection as it was. Removing a rule with `pin_current_matches` turns
+    today's matches into pinned members, so no product disappears.
+    """
+    collection = await _locked_collection(db, collection_id)
+    sent = data.model_fields_set
+    if (
+        "slug" in sent
+        and data.slug != collection.slug
+        and await repository.collection_slug_exists(db, data.slug)
+    ):
+        raise SlugConflictError(data.slug)
+
+    new_rule = data.rule.model_dump(mode="json") if data.rule is not None else None
+    pin_ids: list[UUID] = []
+    if "rule" in sent and new_rule != collection.rule:
+        dialect, now = _dialect(db), datetime.now(UTC)
+        old = _rule_clause(collection.id, collection.rule, dialect, now)
+        new = _rule_clause(collection.id, new_rule, dialect, now)
+        added = removed = 0
+        if new is not None:
+            appears = new if old is None else and_(new, not_(old))
+            added = await repository.count_unpinned_matches(
+                db, collection.id, appears, ProductStatus.ACTIVE
+            )
+        if old is not None:
+            if data.pin_current_matches:
+                pin_ids = await repository.unpinned_match_ids(db, collection.id, old)
+            else:
+                goes = old if new is None else and_(old, not_(new))
+                removed = await repository.count_unpinned_matches(
+                    db, collection.id, goes, ProductStatus.ACTIVE
+                )
+        if (added or removed) and not data.confirm:
+            raise CollectionChangeUnconfirmedError(
+                _kind(collection.rule, collection.member_count),
+                _kind(new_rule, collection.member_count),
+                added,
+                removed,
+            )
+
+    if "slug" in sent:
+        collection.slug = data.slug
+    if "title" in sent:
+        collection.title = data.title
+    if "rule" in sent:
+        collection.rule = new_rule
+    if pin_ids:
+        start = await repository.next_member_position(db, collection.id)
+        db.add_all(
+            CollectionMember(collection_id=collection.id, product_id=pid, position=start + n)
+            for n, pid in enumerate(pin_ids)
+        )
+    try:
+        await db.flush()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise SlugConflictError(data.slug or collection.slug) from exc
+    await db.refresh(collection)
+    await _with_counts(db, collection)
+    return collection
+
+
+async def delete_collection(db: AsyncSession, collection_id: UUID) -> str:
+    """Delete a collection with its pins and exclusions; returns its slug. The products
+    themselves are untouched."""
+    collection = await _locked_collection(db, collection_id)
+    slug = collection.slug
+    await repository.delete_collection(db, collection)
+    return slug
+
+
 async def add_member(
-    db: AsyncSession, collection_id: UUID, product_id: UUID, position: int = 0
+    db: AsyncSession, collection_id: UUID, product_id: UUID, position: int | None = None
 ) -> tuple[CollectionMember, bool]:
-    """Add a product to a MANUAL collection. Returns (member, created); idempotent."""
-    collection = await get_collection(db, collection_id)
-    if collection.smart:
-        raise CollectionIsSmartError(collection.id)
+    """Pin a product to a collection (any kind: pinning on a rule-driven one makes it hybrid).
+    Returns (member, created); idempotent. No position appends after the last member. A
+    product the collection excludes cannot be pinned until the exclusion is removed."""
+    collection = await repository.get_collection(db, collection_id, for_update=True)
+    if collection is None:
+        raise CollectionNotFoundError(collection_id)
     await get_by_id(db, product_id)  # fail fast on unknown products
     existing = await repository.get_member(db, collection.id, product_id)
     if existing is not None:
         return existing, False
+    if await repository.get_exclusion(db, collection.id, product_id) is not None:
+        raise ProductIsExcludedError(collection.id, product_id)
+    if position is None:
+        position = await repository.next_member_position(db, collection.id)
     member = CollectionMember(collection_id=collection.id, product_id=product_id, position=position)
     try:
         await repository.save(db, member)
@@ -319,50 +453,68 @@ async def add_member(
 
 
 async def remove_member(db: AsyncSession, collection_id: UUID, product_id: UUID) -> None:
+    """Unpin a product. On a rule-driven collection it still shows if the rule matches it;
+    exclude it to hide it."""
     collection = await get_collection(db, collection_id)
-    if collection.smart:
-        raise CollectionIsSmartError(collection.id)
     if not await repository.delete_member(db, collection.id, product_id):
         raise MemberNotFoundError(collection.id, product_id)
 
 
-# Which products a smart collection matches, remembered per (collection, catalog version) so a
-# public GET does not page the whole catalog through the rule every time. The version comes
-# from the database (see repository.catalog_version), so every instance agrees and a change to
-# any product or variant starts a fresh scan. The TTL is only a ceiling for the one case the
-# version cannot see: a transaction that began before a newer write but committed after it
-# (Postgres stamps updated_at with the transaction start).
-_MATCH_TTL_SECONDS = 60.0
-_MATCH_CACHE_MAX = 256
-_matches: dict[tuple, tuple[float, list[tuple[UUID, ProductStatus]]]] = {}
+async def exclude_product(
+    db: AsyncSession, collection_id: UUID, product_id: UUID
+) -> tuple[CollectionExclusion, Product, bool]:
+    """Never show this product in a rule-driven collection, whatever the rule matches.
+    Returns (exclusion, product, created); idempotent. A pinned product must be unpinned
+    first, and a collection with no rule has nothing to exclude from."""
+    collection = await repository.get_collection(db, collection_id, for_update=True)
+    if collection is None:
+        raise CollectionNotFoundError(collection_id)
+    if collection.rule is None:
+        raise CollectionHasNoRuleError(collection.id)
+    product = await get_by_id(db, product_id)
+    existing = await repository.get_exclusion(db, collection.id, product_id)
+    if existing is not None:
+        return existing, product, False
+    if await repository.get_member(db, collection.id, product_id) is not None:
+        raise ProductIsPinnedError(collection.id, product_id)
+    exclusion = CollectionExclusion(collection_id=collection.id, product_id=product_id)
+    try:
+        await repository.save(db, exclusion)
+    except IntegrityError:
+        await db.rollback()  # lost a race to exclude the same pair: it exists now
+        raced = await repository.get_exclusion(db, collection.id, product_id)
+        if raced is None:
+            raise
+        return raced, product, False
+    return exclusion, product, True
 
 
-def clear_match_cache() -> None:
-    _matches.clear()
+async def remove_exclusion(db: AsyncSession, collection_id: UUID, product_id: UUID) -> None:
+    """Let a rule show this product again (if it matches)."""
+    collection = await get_collection(db, collection_id)
+    if not await repository.delete_exclusion(db, collection.id, product_id):
+        raise ExclusionNotFoundError(collection.id, product_id)
 
 
-async def _smart_matches(
-    db: AsyncSession, collection: Collection
-) -> list[tuple[UUID, ProductStatus]]:
-    """(id, status) of every product the rule matches, newest first. Status stays in the entry
-    so the cache is shared by admins (all statuses) and the public (active only)."""
-    key = (collection.id, collection.updated_at, await repository.catalog_version(db))
-    now = time.monotonic()
-    hit = _matches.get(key)
-    if hit is not None and now - hit[0] < _MATCH_TTL_SECONDS:
-        return hit[1]
-    matches = collection_rules.matcher(collection.rule)
-    found: list[Product] = []
-    async for chunk in repository.iter_products(db):
-        found.extend(p for p in chunk if matches(p))
-    found.sort(key=lambda p: (_utc(p.created_at), p.id), reverse=True)
-    entry = [(p.id, p.status) for p in found]
-    for stale in [k for k in _matches if k[0] == collection.id]:
-        del _matches[stale]  # older versions of this collection can never be asked for again
-    if len(_matches) >= _MATCH_CACHE_MAX:
-        _matches.pop(next(iter(_matches)))
-    _matches[key] = (now, entry)
-    return entry
+async def list_exclusions(
+    db: AsyncSession, collection_id: UUID, page: int, page_size: int
+) -> tuple[list[tuple[CollectionExclusion, Product]], int]:
+    collection = await get_collection(db, collection_id)
+    return await repository.list_exclusions(db, collection.id, page_size, (page - 1) * page_size)
+
+
+async def reorder_members(
+    db: AsyncSession, collection_id: UUID, product_ids: list[UUID]
+) -> list[CollectionMember]:
+    """Set the complete order of the pinned members (rule matches are not part of it)."""
+    collection = await _locked_collection(db, collection_id)
+    by_product = {m.product_id: m for m in collection.members}
+    if len(product_ids) != len(by_product) or set(product_ids) != set(by_product):
+        raise MemberOrderMismatchError()
+    for position, product_id in enumerate(product_ids):
+        by_product[product_id].position = position
+    await db.flush()
+    return [by_product[product_id] for product_id in product_ids]
 
 
 async def collection_products(
@@ -372,23 +524,17 @@ async def collection_products(
     page_size: int,
     status: ProductStatus | None,
 ) -> tuple[list[Product], int]:
-    """A collection's products, newest-first for smart ones, member order for manual.
+    """A collection's products: pinned members first in member order, then (for a rule-driven
+    collection) the products its rule matches, newest first, less the excluded ones.
 
-    `status` limits to products in that state (the public passes ACTIVE).
-    Smart collections are evaluated by paging the catalog through the rule, so membership is
-    always current with no stored copy to drift; the matching ids are cached per catalog
-    version (see _smart_matches) and only the requested page is loaded.
+    `status` limits to products in that state (the public passes ACTIVE). The database
+    evaluates the rule and pages the result, so the cost of a read does not grow with the
+    catalog, and membership is always current because nothing is stored.
     """
-    if not collection.smart:
-        return await repository.list_collection_members(
-            db, collection.id, page_size, (page - 1) * page_size, status
-        )
-    visible = [
-        pid for pid, st in await _smart_matches(db, collection) if status is None or st == status
-    ]
-    start = (page - 1) * page_size
-    items = await repository.get_products_by_ids(db, visible[start : start + page_size])
-    return items, len(visible)
+    rule = _rule_clause(collection.id, collection.rule, _dialect(db))
+    return await repository.list_collection_products(
+        db, collection.id, rule, page_size, (page - 1) * page_size, status
+    )
 
 
 # --- variants ---------------------------------------------------------------------------
