@@ -194,3 +194,18 @@ async def pull_abandon_carts(
     from workers.tasks.sync import run_abandon_carts
 
     return await run_abandon_carts(db)
+
+
+@router.post("/sync/expire-promotions", response_model=dict)
+@limit("default")
+async def pull_expire_promotions(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    x_task_secret: str | None = Header(None, alias="X-Task-Secret"),
+) -> dict:
+    """Serverless mirror of the daily sweep that marks ended promotions and coupons expired."""
+    _ = request
+    _require_pull_secret(x_task_secret)
+    from workers.tasks.sync import run_expire_promotions
+
+    return await run_expire_promotions(db)

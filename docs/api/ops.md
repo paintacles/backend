@@ -13,6 +13,7 @@ crons 1:1 — same run functions, inline execution.
 | `sync.printify_shipping` daily | `POST /internal/sync/printify-shipping` | `0 3 * * *` |
 | `sync.purge_outbox` daily | `POST /internal/sync/purge-outbox` | `0 4 * * *` |
 | `sync.abandon_carts` daily | `POST /internal/sync/abandon-carts` | `30 4 * * *` |
+| `sync.expire_promotions` daily | `POST /internal/sync/expire-promotions` | `45 4 * * *` |
 | `sync.notify_health` hourly | `POST /internal/sync/notify-health` | `5 * * * *` |
 | `catalog.image_renditions` every 10 min (backstop) | `POST /internal/sync/image-renditions` | `*/10 * * * *` |
 | `catalog.recommendations_refresh` twice an hour | `POST /internal/sync/recommendations` | `7,37 * * * *` |
@@ -36,6 +37,13 @@ store highlights because they could no longer be bought (each is also saved to t
 than `CART_ABANDON_DAYS` (default 30, 1 to 365) ago as `abandoned`. Report: `{abandoned}`. Nothing
 is deleted and `updated_at` keeps the customer's last touch. The customer's next `POST /orders/carts`
 reactivates the latest abandoned cart with its items.
+
+## Expired promotions
+
+`POST /internal/sync/expire-promotions` (worker mode: `sync.expire_promotions`, cron `45 4 * * *`; both run
+`workers.tasks.sync.run_expire_promotions`) marks active promotions past their end `expired` and unused
+coupons past theirs `expired`. Report: `{promotions_expired, coupons_expired}`. It changes status
+only: nothing is deleted, and customers already see these as archived without waiting for it.
 
 ## Payment reconcile sweep
 

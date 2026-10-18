@@ -16,6 +16,8 @@ Flow: **cart → quote → checkout → pay → short hold → print → ship**.
 | POST | `/carts/{id}/items?currency=` | customer (owner) | `{variant_id, quantity 1–99}` | 200 cart (upsert, capped 99) | 404 `cart_not_found`, 409 `cart_converted`, 409 `variant_unavailable`/`currency_unavailable` (`meta.reason`), 422 `unsupported_currency` |
 | PATCH | `/carts/{id}/items/{item_id}?currency=` | customer (owner) | `{quantity 1–99}` | 200 cart (raising a quantity re-checks availability) | 404 `cart_not_found`/`cart_item_not_found`, 409 |
 | DELETE | `/carts/{id}/items/{item_id}?currency=` | customer (owner) | — | 200 cart | 404 `cart_item_not_found` |
+| PUT | `/carts/{id}/promotion?currency=` | customer (owner), 20/min | `{code}` | 200 cart with the discount. One code per cart; applying another replaces it | 404 `cart_not_found`, 409 `cart_converted` / `promotion_not_applicable` (`meta.reason`: `no_eligible_items` or `min_subtotal`, `meta.min_subtotal_minor`), 422 `code_invalid` (always the same answer for a code that does not work for this customer), 429 |
+| DELETE | `/carts/{id}/promotion?currency=` | customer (owner) | none | 200 cart without the code (a no-op when there is none) | 404 `cart_not_found`, 409 `cart_converted` |
 | POST | `/carts/{id}/acknowledge?currency=` | customer (owner) | none | 200 cart with `changes: []`. "The customer has seen this cart as it stands" (see "What changed since the customer looked") | 404 `cart_not_found`, 409 `cart_converted`, 422 `unsupported_currency` |
 | POST | `/quote` | customer | `{cart_id, address_id \| destination{country, province?, postal_code?}, currency?}` | 200 quote (writes nothing) | 404, 422, 503 `shipping_unavailable`, 422 `destination_not_served` |
 | POST | `/checkout` | customer + `Idempotency-Key` | `{cart_id, address_id \| shipping_address, save_address?, currency?, expected_total_minor}` | 201 order (frozen breakdown + snapshots) | see "Checkout errors" |
@@ -65,6 +67,18 @@ applies, so nothing surprising waits at checkout:
 `currency_unavailable`. Unavailable lines are not in `subtotal_minor`; show them struck out and
 let the customer remove them. They cannot be added, increased or checked out. A line that stops
 being sellable is **kept**, never removed behind the customer's back.
+
+### Discount codes
+
+`PUT /carts/{id}/promotion` puts a discount code on the cart (promotions.md has the rules). The cart
+then carries `promotion` and `discount_minor`; `subtotal_minor` stays the price of the items before the
+discount, so the discounted items total is `subtotal_minor - discount_minor`. Shipping and tax are
+never discounted. The same fields are on the quote, with `discount_minor` per line.
+
+The code is checked again on every read and at checkout. If it stops working (it ended, was used up,
+was withdrawn) the cart keeps it but shows `promotion.applied: false` with an `issue`, the discount
+becomes 0, and checkout answers `409 price_changed` until the customer confirms the new total.
+`promotion.discount_limited: true` comes with a fixed `notice` to show as is.
 
 ### What changed since the customer looked
 
@@ -225,6 +239,12 @@ release, payment reviews) is omitted from the customer view. The allowlist fails
 Nothing is emailed when an order is merely created at checkout.
 
 ## Changelog
+
+### 2026-10-19 (discount codes)
+
+- New: `PUT`/`DELETE /carts/{id}/promotion`. Cart and quote responses gain `promotion` and
+  `discount_minor`; quote lines and order items gain `discount_minor`; the order's `price_breakdown`
+  gains `promotion` and `discount_limited`. See promotions.md.
 
 ### 2026-10-19 BREAKING
 
