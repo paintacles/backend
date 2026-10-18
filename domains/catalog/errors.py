@@ -197,3 +197,14 @@ class ExclusionNotFoundError(Exception):
 class MemberNotFoundError(Exception):
     def __init__(self, collection_id: UUID, product_id: UUID) -> None:
         super().__init__(f"product {product_id} is not in collection {collection_id}")
+
+
+class PinOrderMismatchError(Exception):
+    def __init__(self, missing: int, unexpected: int, repeated: int) -> None:
+        super().__init__(
+            "the order must list every pinned product exactly once "
+            f"({missing} missing, {unexpected} not pinned, {repeated} repeated)"
+        )
+        self.missing = missing
+        self.unexpected = unexpected
+        self.repeated = repeated
