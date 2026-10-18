@@ -31,6 +31,7 @@ from domains.admin.console_router import router as admin_console_router
 from domains.admin.router import router as admin_router
 from domains.admin.team_router import router as admin_team_router
 from domains.billing.router import router as billing_router
+from domains.catalog.recommendation_router import router as recommendation_router
 from domains.catalog.router import router as catalog_router
 from domains.customers.router import router as customers_router
 from domains.fulfillment.router import router as fulfillment_router
@@ -117,6 +118,7 @@ async def ready(response: Response) -> dict[str, str]:
 
 
 app.include_router(catalog_router, prefix="/api/v1")
+app.include_router(recommendation_router, prefix="/api/v1")
 app.include_router(admin_auth_router, prefix="/api/v1")
 app.include_router(admin_team_router, prefix="/api/v1")
 app.include_router(admin_console_router, prefix="/api/v1")

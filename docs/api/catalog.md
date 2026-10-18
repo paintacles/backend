@@ -1,6 +1,6 @@
 # Catalog — `/api/v1/catalog`
 
-Products, variants, images, artwork snapshots, collections, search.
+Products, variants, images, artwork snapshots, collections, search, recommendations.
 
 **Visibility.** Reads are role-aware. Admins see every product in full,
 including `metafields`. Everyone else sees **only active products**, in the
@@ -347,9 +347,71 @@ The database evaluates the rule and pages the result, so reading a smart collect
 the same however large the catalog is, and membership is always current (nothing is stored).
 A stored rule that no longer validates matches nothing.
 
+## Recommendations
+
+Products to show beside a product, in a cart, on an account and on the home page. They come from what customers
+bought together, from products alike in title and tags, and from what is selling lately, and each one says why it
+is there. A background refresh (ops.md) does the heavy work, so reads are a few keyed lookups.
+
+| Method | Path | Auth | Notes |
+|---|---|---|---|
+| GET | `/catalog/products/{id}/recommendations?limit=&currency=` | none | Beside a product. `limit` 1 to 24, default 8. 404 `product_not_found` for a product the public cannot see |
+| GET | `/catalog/recommendations/trending?limit=&currency=` | none | Home page |
+| GET | `/catalog/recommendations/cart?limit=&currency=` | customer | Goes with what is in the caller's active cart, never what is in it. With no cart, the general list |
+| GET | `/catalog/recommendations/me?limit=&currency=` | customer | From the caller's own purchases, never what they own. `personalized: false` when they have none |
+| POST | `/catalog/products/{id}/view` | none | Anonymous view beacon. Always 204 |
+| GET | `/catalog/products/{id}/recommendation-overrides?page=&page_size=` | admin | Pins and exclusions on this product's page |
+| POST | `/catalog/products/{id}/recommendation-overrides` | admin | `{related_id, action: "pin" \| "exclude"}`. 201 added, 200 changed or unchanged. 404 `product_not_found`, 422 `recommendation_self` |
+| DELETE | `/catalog/products/{id}/recommendation-overrides/{related_id}` | admin | 204, 404 `override_not_found` |
+| GET | `/catalog/recommendations/status` | admin | How current things are |
+
+Every list is `{"items": [{"reason": {"source", "times"?}, "product": ...}], "personalized": bool}`, the product in
+the same storefront view (and `currency`) as the product list. `source` says why:
+
+| `source` | Meaning |
+|---|---|
+| `pinned` | An admin pinned it on this product |
+| `bought_together` | Customers bought it in the same order; `times` is how often |
+| `similar` | Alike in title and tags |
+| `trending` | Selling and being viewed lately |
+| `new` | The newest products; the last resort, so a list is never empty |
+
+Ranking. Bought-together and similar evidence is blended into one score (a purchase signal counts 1.0, similar
+wording 0.4) and added up across the products asked about, so with two things in a cart, something that goes with
+both ranks above something that goes with one. Pinned products lead, and trending then new fill what is left.
+
+- **Bought together** needs 3 co-purchases (ever) and is scored by how strongly the two sell together against
+  how often each sells at all (cosine), so a best seller that is in everyone's order is not a partner for
+  everything.
+- **Counters fade.** A pair's weight halves every 90 days and trending halves every 7, so last year's habit does
+  not outrank this month's, and a pair whose faded weight drops below 1 is no longer suggested.
+- **Only products that can be bought right now** are returned, checked against the live catalog on every read: a
+  product that sells out or is withdrawn disappears at once, whatever the age of the lists.
+- Excluded products never appear; the product itself and (for cart and account) what is already in the cart or
+  owned never appear. Overrides apply to a product's own page only.
+- A sale counts 24 hours after payment and only if still a sale, once per order however many of a product it holds
+  (an order is capped at 10 distinct products). Refunds after that are not subtracted.
+
+Freshness. The refresh runs twice an hour. A sale appears in lists within about a day and an hour (it counts 24
+hours after payment, then the next run). A new or retitled product gets its similar list on the next run and is
+pushed into the lists of the products most like it at the same time; every list is fully rechecked about monthly,
+so a product that stopped being alike lingers in a neighbour's list for at most that long. A list that mentions a
+product that has since been deleted or hidden simply omits it. Public responses are cacheable for 5 minutes
+(`Cache-Control: public, max-age=300`); admin, cart and account responses are `private, no-store`.
+
+What is stored. Counters about products (sales, pairs bought together, views, similar lists) and nothing about
+customers: no list says who bought what. Account picks are worked out from the caller's own orders when asked and not
+kept. The view beacon records one view in five (counted as five) against the product and the day, reads nothing about
+the viewer, and ignores unknown and unpublished products; views only nudge trending, and a product's views count for
+at most 1000 a day.
+
+`GET /catalog/recommendations/status` returns `counted_through` (paid orders up to this time are counted),
+`uncounted_orders` (waiting, capped at 1000), `trending_built_at`, `trending_stale`, `trending_listed`,
+`live_products`, `live_products_with_similar`, `oldest_similar`, `products_with_sales_or_views` and `pairs`.
+
 ## Audit trail
 
-Every catalog write by an admin leaves one row in the admin audit log, in the same transaction as the
+Every catalog write by an admin (recommendation overrides included) leaves one row in the admin audit log, in the same transaction as the
 write, naming the acting admin (id and email). A refused or no-op call (a 409 awaiting `confirm`, a 404, a
 repeat that changes nothing) leaves none. `target` is the row's `target_type` and `target_id`; `meta` holds
 the extra fields shown.
@@ -378,6 +440,9 @@ the extra fields shown.
 | `collection_products_reordered` | collection | `count` |
 | `collection_product_excluded` | collection | `product_id` |
 | `collection_exclusion_removed` | collection | `product_id` |
+| `recommendation_pinned` | product | `related_id` |
+| `recommendation_excluded` | product | `related_id` |
+| `recommendation_override_removed` | product | `related_id`, `was` (`pin` or `exclude`) |
 
 Search records nothing in the audit log: it is a read, and the anonymous term counts are described under Search.
 

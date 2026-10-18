@@ -151,6 +151,8 @@ class OrderEvent(IdMixin, Base):
     """Append-only ledger. No update or delete path exists by design."""
 
     __tablename__ = "order_events"
+    # Lets the recommendation refresh walk newly paid orders in time order without a scan.
+    __table_args__ = (Index("ix_order_events_kind_created", "kind", "created_at", "id"),)
 
     order_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("orders.id", ondelete="CASCADE"), nullable=False, index=True
