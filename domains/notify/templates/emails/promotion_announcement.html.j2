@@ -9,11 +9,5 @@
 {% if description %}
 {% call ui.paragraph() %}{{ description }}{% endcall %}
 {% endif %}
-{% call ui.paragraph() %}Use the code <strong>{{ code }}</strong> at checkout. It ends on {{ ends_on }}.{% endcall %}
-{% endblock %}
-{% block after_action %}
-{% if unsubscribe_url|safe_url %}
-{{ ui.spacer(28) }}
-{% call ui.meta() %}Do not want offers like this? {% call ui.link(unsubscribe_url|safe_url) %}Stop these emails{% endcall %}.{% endcall %}
-{% endif %}
+{% call ui.paragraph() %}Use the code <strong>{{ code }}</strong> at checkout.{% if starts_on %} It starts on {{ starts_on }} and ends on {{ ends_on }}.{% else %} It ends on {{ ends_on }}.{% endif %}{% endcall %}
 {% endblock %}

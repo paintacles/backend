@@ -32,7 +32,7 @@ class TemplateMeta(NamedTuple):
 
 _NAME = {"name": "there"}
 _LINK = {"link": ""}
-_PROMO = {"description": "", "link": "", "unsubscribe_url": ""}
+_PROMO = {"description": "", "link": "", "unsubscribe_url": "", "starts_on": ""}
 
 TEMPLATE_META: dict[str, TemplateMeta] = {
     "order_confirmation": TemplateMeta(

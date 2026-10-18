@@ -13,9 +13,3 @@
 {{ ui.spacer(12) }}
 {% call ui.paragraph() %}Total {{ subtotal }}, before shipping and tax. Prices are as they are today.{% endcall %}
 {% endblock %}
-{% block after_action %}
-{% if unsubscribe_url|safe_url %}
-{{ ui.spacer(28) }}
-{% call ui.meta() %}Do not want reminders like this? {% call ui.link(unsubscribe_url|safe_url) %}Stop these emails{% endcall %}.{% endcall %}
-{% endif %}
-{% endblock %}

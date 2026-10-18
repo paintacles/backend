@@ -18,7 +18,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from core.config import promotion_max_days
+from core.config import min_charge_usd_minor, promotion_hold_hours, promotion_max_days
 from domains.catalog import repository as catalog_repo
 from domains.catalog import service as catalog_service
 from domains.catalog.models import Product
@@ -30,6 +30,7 @@ from domains.promotions.errors import (
     GrantNotFoundError,
     GrantStateError,
     PromotionCodeTakenError,
+    PromotionHoldLapsedError,
     PromotionLockedError,
     PromotionNotApplicableError,
     PromotionNotFoundError,
@@ -478,6 +479,7 @@ async def evaluate(
         ),
         discount_lines,
         fx,
+        convert_usd_minor(min_charge_usd_minor(), fx),
     )
     return Evaluation(promotion, grant, result)
 
@@ -541,13 +543,25 @@ async def hold(
 
 
 async def consume_for_order(db: AsyncSession, order_id: UUID) -> None:
-    """The order was paid. Safe to call for an order with no promotion, or twice."""
+    """The order was paid. Safe to call for an order with no promotion, or twice. A place that
+    had been given back (the order sat unpaid) is taken again: the money is in and the customer
+    was promised this price, so it is honoured whatever the caps say now."""
     redemption = await repository.get_redemption_for_order(db, order_id, for_update=True)
-    if redemption is None or redemption.status != RedemptionStatus.HELD.value:
+    if redemption is None or redemption.status not in (
+        RedemptionStatus.HELD.value,
+        RedemptionStatus.RELEASED.value,
+    ):
         return
+    was_released = redemption.status == RedemptionStatus.RELEASED.value
     redemption.status = RedemptionStatus.CONSUMED.value
     redemption.settled_at = datetime.now(UTC)
     await repository.save(db, redemption)
+    if was_released and redemption.grant_id is not None:
+        grant = await repository.get_grant_by_id(db, redemption.grant_id, for_update=True)
+        if grant is not None and grant.status == GrantStatus.AVAILABLE.value:
+            grant.status = GrantStatus.USED.value
+            grant.used_order_id = order_id
+            await repository.save(db, grant)
 
 
 async def release_for_order(db: AsyncSession, order_id: UUID) -> None:
@@ -556,6 +570,10 @@ async def release_for_order(db: AsyncSession, order_id: UUID) -> None:
     redemption = await repository.get_redemption_for_order(db, order_id, for_update=True)
     if redemption is None or redemption.status != RedemptionStatus.HELD.value:
         return
+    await _release(db, redemption)
+
+
+async def _release(db: AsyncSession, redemption: PromotionRedemption) -> None:
     now = datetime.now(UTC)
     redemption.status = RedemptionStatus.RELEASED.value
     redemption.settled_at = now
@@ -571,6 +589,45 @@ async def release_for_order(db: AsyncSession, order_id: UUID) -> None:
         )
         grant.used_order_id = None
         await repository.save(db, grant)
+
+
+async def release_stale_holds(db: AsyncSession, now: datetime, limit: int = 200) -> int:
+    """Give back the places of orders that have sat unpaid for `PROMOTION_HOLD_HOURS`, so
+    abandoned checkouts cannot use up a cap. The order is untouched and can still be paid:
+    `reclaim_for_order` takes the place again then, if one is free."""
+    held_before = now - timedelta(hours=promotion_hold_hours())
+    released = 0
+    for redemption in await repository.stale_holds(db, held_before, limit):
+        await _release(db, redemption)
+        released += 1
+    return released
+
+
+async def reclaim_for_order(db: AsyncSession, order_id: UUID, customer_id: UUID) -> None:
+    """Before an unpaid order is paid: if its place was given back, take it again. Raises
+    `PromotionHoldLapsedError` when it cannot be had (the promotion ended or ran out, or the
+    coupon was used on another order), so the customer is not charged a price we cannot honour.
+    Nothing to do for an order with no promotion or one whose place is still held."""
+    seen = await repository.get_redemption_for_order(db, order_id)
+    if seen is None or seen.status != RedemptionStatus.RELEASED.value:
+        return
+    promotion = await repository.get(db, seen.promotion_id, for_update=True)  # one at a time
+    redemption = await repository.get_redemption_for_order(db, order_id, for_update=True)
+    if promotion is None or redemption is None:
+        raise PromotionHoldLapsedError(order_id)
+    if redemption.status != RedemptionStatus.RELEASED.value:
+        return  # another request got there first
+    try:
+        grant = await usable_grant(db, promotion, customer_id, datetime.now(UTC))
+    except CodeInvalidError:
+        raise PromotionHoldLapsedError(order_id) from None
+    if grant is not None:
+        grant.status = GrantStatus.USED.value
+        grant.used_order_id = order_id
+        await repository.save(db, grant)
+    redemption.status = RedemptionStatus.HELD.value
+    redemption.settled_at = None
+    await repository.save(db, redemption)
 
 
 # -- coupons -----------------------------------------------------------------------------

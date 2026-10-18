@@ -166,6 +166,7 @@ async def run(db: AsyncSession, now: datetime | None = None) -> dict:
     now = now or datetime.now(UTC)
     announced = await notices.announce(db, now)
     return {
+        "holds_released": await service.release_stale_holds(db, now),
         "announced": announced["announced"],
         "loyalty_issued": await issue_loyalty(db, now),
         "eggs_found": await discover_eggs(db, now),

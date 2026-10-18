@@ -1,0 +1,9 @@
+{% if postal_address %}
+
+{{ postal_address }}
+{% endif %}
+
+You are getting this because you agreed to receive offers and rewards from Paintacles.
+{% if unsubscribe_url|safe_url %}
+Stop these emails: {{ unsubscribe_url|safe_url }}
+{% endif %}

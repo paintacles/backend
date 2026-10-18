@@ -8,9 +8,3 @@
 {% call ui.paragraph() %}Hi {{ name }}, you have not used {{ title }} yet: {{ value }}.{% endcall %}
 {% call ui.paragraph() %}Use the code <strong>{{ code }}</strong> at checkout. It ends on {{ ends_on }}.{% endcall %}
 {% endblock %}
-{% block after_action %}
-{% if unsubscribe_url|safe_url %}
-{{ ui.spacer(28) }}
-{% call ui.meta() %}Do not want reminders like this? {% call ui.link(unsubscribe_url|safe_url) %}Stop these emails{% endcall %}.{% endcall %}
-{% endif %}
-{% endblock %}
