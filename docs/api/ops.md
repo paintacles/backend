@@ -14,6 +14,7 @@ crons 1:1 — same run functions, inline execution.
 | `sync.purge_outbox` daily | `POST /internal/sync/purge-outbox` | `0 4 * * *` |
 | `sync.abandon_carts` daily | `POST /internal/sync/abandon-carts` | `30 4 * * *` |
 | `sync.expire_promotions` daily | `POST /internal/sync/expire-promotions` | `45 4 * * *` |
+| `sync.promotion_rewards` every 15 min | `POST /internal/sync/promotion-rewards` | `3,18,33,48 * * * *` |
 | `sync.notify_health` hourly | `POST /internal/sync/notify-health` | `5 * * * *` |
 | `catalog.image_renditions` every 10 min (backstop) | `POST /internal/sync/image-renditions` | `*/10 * * * *` |
 | `catalog.recommendations_refresh` twice an hour | `POST /internal/sync/recommendations` | `7,37 * * * *` |
@@ -44,6 +45,18 @@ reactivates the latest abandoned cart with its items.
 `workers.tasks.sync.run_expire_promotions`) marks active promotions past their end `expired` and unused
 coupons past theirs `expired`. Report: `{promotions_expired, coupons_expired}`. It changes status
 only: nothing is deleted, and customers already see these as archived without waiting for it.
+
+## Promotion rewards
+
+`POST /internal/sync/promotion-rewards` (worker mode: `sync.promotion_rewards`, cron
+`3,18,33,48 * * * *`; both run `workers.tasks.sync.run_promotion_rewards`) does, in one bounded pass:
+sends announcements of promotions that asked for one (a batch at a time), issues loyalty coupons to
+customers who now qualify, hands out hidden finds to customers who met their rule, and sends
+halfway and 48-hour reminders. Report: `{announced, loyalty_issued, eggs_found, reminders}`. Safe to
+run twice: a coupon and each email are recorded once per customer and stage. A large audience is
+reached over several runs. `REWARD_SETTLE_DAYS` (default 30, 0 to 365) is how long after delivery an
+order counts toward a reward. The emails go through the outbox, so the worker or `/internal/tasks/pull`
+must be running.
 
 ## Payment reconcile sweep
 

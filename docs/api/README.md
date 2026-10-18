@@ -9,7 +9,7 @@ Mutating checkout/payment routes require `Idempotency-Key` semantics (see orders
 | catalog | [catalog.md](catalog.md) — products, variants, images, artwork, collections, search, recommendations |
 | customers | [customers.md](customers.md) — register/login, profile, addresses |
 | orders | [orders.md](orders.md) — carts, idempotent checkout, tracking, cancel |
-| promotions | [promotions.md](promotions.md): discount codes, the coupons customers hold, the cost floor, admin CRUD |
+| promotions | [promotions.md](promotions.md): discount codes, the coupons customers hold, the cost floor, admin CRUD, qualified rewards, hidden finds |
 | payments | [payments.md](payments.md) — card pay (3DS/PIN/OTP), async refunds with reasons, ledger |
 | billing | [billing.md](billing.md) — saved cards, invoices, credit notes |
 | inventory | [inventory.md](inventory.md) — provider locations, levels, availability |
@@ -35,7 +35,8 @@ serverless mode hit `/internal/tasks/pull` at least every minute.
 
 **Promotions.** `PROMOTION_MAX_DAYS` (89; 1 to 89) is the longest any promotion may run: every promotion
 needs an end date inside it. `CART_ABANDON_DAYS` (30) is how long a cart can sit untouched before the
-daily sweep marks it abandoned. Both sweeps are in ops.md.
+daily sweep marks it abandoned. `REWARD_SETTLE_DAYS` (30; 0 to 365) is how long after delivery an order
+counts toward a reward. The sweeps are in ops.md.
 
 **Accounts.** `FRONTEND_BASE_URL` is where emailed links point (required, https, outside local and
 test; boot fails without it): the storefront must serve `/verify-email` and `/reset-password`, each reading
