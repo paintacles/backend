@@ -142,13 +142,56 @@ class CollectionNotFoundError(Exception):
         self.ref = ref
 
 
-class CollectionIsSmartError(Exception):
+class CollectionChangeUnconfirmedError(Exception):
+    """A rule change would add or drop live products and was not confirmed."""
+
+    def __init__(self, kind_from: str, kind_to: str, added: int, removed: int) -> None:
+        super().__init__(
+            f"this change turns a {kind_from} collection into a {kind_to} one: "
+            f"{added} live product(s) would appear and {removed} would disappear. "
+            "Repeat it with confirm: true to apply it"
+        )
+        self.meta = {
+            "kind_from": kind_from,
+            "kind_to": kind_to,
+            "products_added": added,
+            "products_removed": removed,
+        }
+
+
+class MemberOrderMismatchError(Exception):
+    def __init__(self) -> None:
+        super().__init__("product_ids must list every pinned member of the collection exactly once")
+
+
+class CollectionHasNoRuleError(Exception):
     def __init__(self, collection_id: UUID) -> None:
         super().__init__(
-            f"collection {collection_id} is rule-driven: its products are computed, "
-            "not added by hand"
+            f"collection {collection_id} has no rule, so there is nothing to exclude a "
+            "product from: unpin it instead"
         )
         self.collection_id = collection_id
+
+
+class ProductIsPinnedError(Exception):
+    def __init__(self, collection_id: UUID, product_id: UUID) -> None:
+        super().__init__(
+            f"product {product_id} is pinned to collection {collection_id}: unpin it before "
+            "excluding it"
+        )
+
+
+class ProductIsExcludedError(Exception):
+    def __init__(self, collection_id: UUID, product_id: UUID) -> None:
+        super().__init__(
+            f"product {product_id} is excluded from collection {collection_id}: remove the "
+            "exclusion before pinning it"
+        )
+
+
+class ExclusionNotFoundError(Exception):
+    def __init__(self, collection_id: UUID, product_id: UUID) -> None:
+        super().__init__(f"product {product_id} is not excluded from collection {collection_id}")
 
 
 class MemberNotFoundError(Exception):
