@@ -29,6 +29,8 @@ from domains.catalog.recommendation_schemas import (
     OverrideResponse,
     OverrideSet,
     PinOrder,
+    ProductQuality,
+    QualityList,
     RecommendationItem,
     RecommendationReason,
     RecommendationsResponse,
@@ -364,5 +366,52 @@ async def recommendation_status(
         trending_built_at=built,
         trending_stale=bool(state and state.trending_dirty),
         trending_listed=len(state.trending) if state and state.trending else 0,
+        refund_rate_average=round(state.refund_prior, 4) if state else 0.0,
+        refunds_counted_through=state.refund_cursor_at if state else None,
         **counts,
     )
+
+
+@router.get("/recommendations/quality", response_model=QualityList)
+@limit("default")
+async def refund_quality(
+    request: Request,
+    params: PaginationParams = Depends(pagination),
+    held_back: bool | None = None,
+    payload: TokenPayload = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """Products with refunds, worst first by refund rate (admin). A product is held back from
+    recommendations when it has sold enough, its rate is high and several times the catalog
+    average; `held_back=true` lists only those. The rate is smoothed toward the average so a
+    handful of sales cannot condemn a product; `raw_rate` is the plain share. Held-back
+    products stay on sale: this is a list to look at, not a verdict."""
+    _ = request
+    _ = payload
+    items, total, average = await recommend.quality_list(
+        db, held_back, params.page, params.page_size
+    )
+    page = PaginatedResponse.build(items, total, params)
+    return QualityList(
+        **page.model_dump(), average_rate=round(average, 4), thresholds=recommend.thresholds()
+    )
+
+
+@router.get("/products/{product_id}/quality", response_model=ProductQuality)
+@limit("default")
+async def product_refund_quality(
+    request: Request,
+    product_id: UUID,
+    days: int = Query(recommend.QUALITY_DAYS, ge=7, le=365),
+    payload: TokenPayload = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """One product's refund rate and where the refunds come from over the last `days` days:
+    by reason, and by variant with units sold beside them (admin). Defects usually trace to
+    one size, colour or print, which this shows before it shows on the whole product."""
+    _ = request
+    _ = payload
+    try:
+        return await recommend.product_quality(db, product_id, days)
+    except ProductNotFoundError as exc:
+        raise _error(status.HTTP_404_NOT_FOUND, "product_not_found", str(exc)) from exc

@@ -401,7 +401,9 @@ is there. A background refresh (ops.md) does the heavy work, so reads are a few 
 | POST | `/catalog/recommendations/refresh` | admin | Refresh now for a group of products (see Forcing a refresh). 200 done, 202 queued |
 | POST | `/catalog/products/{id}/recommendation-overrides` | admin | `{related_id, action: "pin" \| "exclude"}`. 201 added, 200 changed or unchanged. 404 `product_not_found`, 422 `recommendation_self` |
 | DELETE | `/catalog/products/{id}/recommendation-overrides/{related_id}` | admin | 204, 404 `override_not_found` |
-| GET | `/catalog/recommendations/status` | admin | How current things are |
+| GET | `/catalog/recommendations/status` | admin | How current things are, and how many products the refund guard is holding back |
+| GET | `/catalog/recommendations/quality?held_back=&page=&page_size=` | admin | Products with refunds, worst first (see Refund guard) |
+| GET | `/catalog/products/{id}/quality?days=` | admin | One product's refund rate by reason and by variant. `days` 7 to 365, default 180. 404 `product_not_found` |
 
 Every list is `{"items": [{"reason": {"source", "times"?}, "product": ...}], "personalized": bool}`, the product in
 the same storefront view (and `currency`) as the product list. `source` says why:
@@ -428,7 +430,8 @@ both ranks above something that goes with one. Pinned products lead, and trendin
 - Excluded products never appear; the product itself and (for cart and account) what is already in the cart or
   owned never appear. Overrides apply to a product's own page only.
 - A sale counts 24 hours after payment and only if still a sale, once per order however many of a product it holds
-  (an order is capped at 10 distinct products). Refunds after that are not subtracted.
+  (an order is capped at 10 distinct products). Refunds after that feed the refund guard below, not the scores.
+- **Products with a high refund rate are left out** (see Refund guard). They stay on sale.
 
 What an admin can do. Any signed-in admin can: pin a product so it always leads another product's recommendations,
 exclude a product so it never appears there, switch a pin to an exclusion or back, remove an override, reorder the
@@ -442,6 +445,43 @@ are code), or recommend a product on the home page or in carts.
 Pins are ordered by `position`: a new pin goes to the end, and `PUT .../recommendation-overrides/order` sets the whole
 order (every pinned product exactly once, else 422 `pin_order_mismatch` and nothing changes). Changes to one product's
 pins are applied one after the other, so pins added at the same moment never share a place.
+
+### Refund guard
+
+A product that customers keep getting refunds for stops being recommended: it is dropped from product pages, carts,
+account picks and trending. It is **never hidden from sale, search or its own page**, and an admin pin still shows
+it. This is advice for shoppers, not a verdict on the product; the list below is for people to look at.
+
+How the rate is worked out:
+
+- Refunds are recorded per payment (an amount and a reason), not per line, so each approved refund is turned into a
+  **share of its order** (amount over order total, at most 1) and spread over that order's products: a full refund
+  counts against every product in it, a 40% refund counts 0.4 of each unit. That is exact for a one-product order and
+  an approximation for a mixed one.
+- The reason scales it: `defect` and `lost` count in full, `preference` counts half, and `cancel_pre_production`
+  not at all (nothing was made, so it says nothing about the product). A reason this list does not know counts in full.
+- A refund counts once, when it is decided after the sale had settled (24 hours after payment; a refund inside that
+  window is covered by the normal sale rule) and after the sale itself has been counted. Both sales and refunds
+  fade with a 90 day half-life, and a refund fades from the day of the sale it refunds, so it cancels exactly what that
+  sale added.
+- The rate is `refunded / sold`, **smoothed toward the catalog average** (as if each product had ten more sales at
+  the average), so one refund on two sales does not condemn a product. The catalog average is recomputed once a day.
+
+A product is held back only when **all three** hold: it has sold at least `REFUND_GUARD_MIN_UNITS` (default 10,
+faded), its smoothed rate is at least `REFUND_GUARD_MIN_PERCENT` (default 15) percent, and the rate is at least
+`REFUND_GUARD_MULTIPLE` (default 3) times the catalog average. The last test means a shop where everything is
+refunded often holds nothing back: it is about products that are unusual for this catalog. Flags are judged when a
+product's sales or refunds change and again every day, so a flag lifts by itself when sales outweigh the refunds or
+when the evidence fades. The rate is only as good as the data: until real orders show how the settings behave,
+treat the defaults as a starting point and tune them.
+
+`GET /catalog/recommendations/quality` (admin) lists products with refunds, worst smoothed rate first, with
+`units` (sold, faded), `refunded` (reason-weighted refunded units), `raw_rate`, `rate` (smoothed, the one judged),
+`held_back`, plus the catalog `average_rate` and the active `thresholds`. `held_back=true` or `false` filters it.
+`GET /catalog/products/{id}/quality` shows one product's picture over the last `days` days, with refunds by reason
+(count and refunded units) and by variant with units sold beside them, because a defect usually traces to one size,
+colour or print before it shows on the whole product. `GET /catalog/recommendations/status` reports
+`held_back_products`, `refund_rate_average` and `refunds_counted_through`.
 
 ### Forcing a refresh
 

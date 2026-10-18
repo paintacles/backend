@@ -4,7 +4,8 @@ Everything here is derived from orders and from product content, so it can be re
 nothing in it names a customer. See recommendation_math for how the numbers age.
 
 - ProductStats: one row per product that has sold or been viewed. Three counters that halve
-  over different periods (orders, trend, views), all as of one day.
+  over different periods (orders, trend, views), all as of one day, plus the units sold and
+  refunded behind the product's refund rate and whether that rate holds it back.
 - ProductPair: how often two products were bought in the same order. Stored once per pair
   (product_a < product_b), so reads look in both columns.
 - ProductView: today's anonymous view counts, folded into ProductStats and deleted by the
@@ -33,6 +34,7 @@ from sqlalchemy import (
     String,
     UniqueConstraint,
 )
+from sqlalchemy import false as sa_false
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -51,6 +53,16 @@ class ProductStats(Base):
     trend_w: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     views_w: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     orders_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # Refund tracking, faded like orders_w and as of the same day: units sold, and refunded
+    # unit-equivalents (a refund of 40% of an order counts 0.4 of each unit in it, scaled by
+    # the reason). Their ratio is the product's refund rate.
+    units_w: Mapped[float] = mapped_column(Float, nullable=False, default=0.0, server_default="0")
+    refund_w: Mapped[float] = mapped_column(Float, nullable=False, default=0.0, server_default="0")
+    # Set by the refresh: this product's refund rate is high enough to keep it out of
+    # recommendations (it stays on sale, and an admin pin still shows it).
+    held_back: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=sa_false()
+    )
     as_of: Mapped[date] = mapped_column(Date, nullable=False)
 
 
@@ -112,6 +124,16 @@ class RecommendationState(Base):
     )
     trending_dirty: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     pruned_on: Mapped[date | None] = mapped_column(Date, nullable=True)
+    # Every approved refund up to this (time, id) has been counted, exactly once.
+    refund_cursor_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    refund_cursor_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
+    # The catalog's average refund rate, the yardstick for "unusually high".
+    refund_prior: Mapped[float] = mapped_column(
+        Float, nullable=False, default=0.0, server_default="0"
+    )
+    refund_swept_on: Mapped[date | None] = mapped_column(Date, nullable=True)
 
 
 class OverrideAction(str, enum.Enum):
