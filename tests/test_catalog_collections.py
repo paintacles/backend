@@ -183,7 +183,7 @@ async def test_collection_reports_whether_it_is_smart(client, admin_headers):
     assert smart["kind"] == "smart" and smart["member_count"] == 0
     got = await client.get(f"{P}/collections/{smart['id']}")
     assert got.status_code == 200 and got.json()["smart"] is True
-    by_slug = await client.get(f"{P}/collections/slug/{manual['slug']}")
+    by_slug = await client.get(f"{P}/collections/handle/{manual['handle']}")
     assert by_slug.status_code == 200 and by_slug.json()["id"] == manual["id"]
 
 
@@ -197,7 +197,7 @@ async def test_bad_rule_is_rejected_when_the_collection_is_created(client, admin
 
 
 async def test_unknown_collections_are_404(client):
-    for url in (f"{P}/collections/{uuid.uuid4()}", f"{P}/collections/slug/nope"):
+    for url in (f"{P}/collections/{uuid.uuid4()}", f"{P}/collections/handle/nope"):
         r = await client.get(url)
         assert r.status_code == 404 and r.json()["error"]["code"] == "collection_not_found"
     r = await client.get(f"{P}/collections/{uuid.uuid4()}/products")

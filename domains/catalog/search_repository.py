@@ -294,12 +294,12 @@ async def suggest_products(db: AsyncSession, query: str, limit: int) -> list[tup
         clause = text.like(f"%{escaped}%", escape="\\")
         tier = sa.case((text.like(f"{escaped}%", escape="\\"), 0), else_=2)
     rows = await db.execute(
-        select(Product.title, Product.slug)
+        select(Product.title, Product.slug, Product.uid)
         .where(Product.status == ProductStatus.ACTIVE, clause)
         .order_by(tier, func.length(Product.title), Product.title)
         .limit(limit)
     )
-    return [(title, slug) for title, slug in rows]
+    return [(title, slug, uid) for title, slug, uid in rows]
 
 
 async def popular_terms(db: AsyncSession, prefix: str, since: date, limit: int) -> list[str]:

@@ -261,6 +261,8 @@ class ProductCreate(BaseModel):
 
 
 class ProductUpdate(BaseModel):
+    # Words in the URL only; the uid in the handle keeps every old link working.
+    slug: str | None = Field(None, min_length=1, max_length=255, pattern=SLUG_PATTERN)
     title: str | None = Field(None, min_length=1, max_length=255)
     description: str | None = Field(None, max_length=MAX_DESCRIPTION_CHARS)
     metafields: dict | None = None
@@ -274,6 +276,8 @@ class ProductUpdate(BaseModel):
 class ProductResponse(BaseModel):
     id: UUID
     slug: str
+    uid: str
+    handle: str  # `<slug>-<uid>`, the canonical public path segment
     title: str
     description: str | None
     status: str
@@ -304,6 +308,7 @@ class SearchResponse(PaginatedResponse[ProductResponse | dict]):
 class SuggestedProduct(BaseModel):
     title: str
     slug: str
+    handle: str
 
 
 class SuggestResponse(BaseModel):
@@ -435,6 +440,8 @@ class CollectionUpdate(BaseModel):
 class CollectionResponse(BaseModel):
     id: UUID
     slug: str
+    uid: str
+    handle: str  # `<slug>-<uid>`, the canonical public path segment
     title: str
     # manual: no rule. smart: a rule and no pinned members. hybrid: a rule plus pinned members,
     # which are always shown first and then the products the rule matches (less any excluded).

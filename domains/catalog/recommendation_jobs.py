@@ -14,7 +14,14 @@ Run on a schedule (and by the serverless pull route). Each run does only the wor
            it reads the search index). A recomputed product is also pushed into the lists of
            the products most like it, so a new product shows up beside its neighbours now,
            not at their next recheck.
-5. prune   Once a day, drop counters nothing has touched for two years.
+5. refunds Fold approved refunds into each product's refund rate, once each. A refund is a
+           share of its order (amount over order total), spread over that order's products
+           and scaled by its reason (see recommendation_math), and counts against the day
+           the sale was made, so it cancels exactly the weight that sale added.
+6. guard   Once a day, re-judge every product with sales or refunds against the catalog's
+           average refund rate. A product with an unusually high rate is held back from
+           recommendations (it stays on sale).
+7. prune   Once a day, drop counters nothing has touched for two years.
 
 A step that fails is recorded as a dead letter and reported; the others still run.
 """
@@ -27,6 +34,7 @@ import sqlalchemy as sa
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core import config
 from domains.catalog import recommendation_math as rmath
 from domains.catalog import recommendation_repository as repo
 from domains.catalog.recommendation_models import ProductPair, ProductStats
@@ -37,6 +45,7 @@ log = logging.getLogger("paintacles.recommendations")
 # A paid order is counted a day later, when a quick cancel or refund has had its chance.
 SETTLE = timedelta(hours=24)
 ORDER_BATCH = 500
+REFUND_BATCH = 500
 # A run keeps counting while batches come back full, up to this many, so a store with a long
 # history catches up in hours rather than weeks; a normal run is one small batch.
 MAX_BATCHES_PER_RUN = 10
@@ -69,12 +78,22 @@ TASK = "catalog.recommendations_refresh"
 
 def _stats_row(product_id: UUID, day: date) -> ProductStats:
     return ProductStats(
-        product_id=product_id, orders_w=0.0, trend_w=0.0, views_w=0.0, orders_count=0, as_of=day
+        product_id=product_id,
+        orders_w=0.0,
+        trend_w=0.0,
+        views_w=0.0,
+        units_w=0.0,
+        refund_w=0.0,
+        held_back=False,
+        orders_count=0,
+        as_of=day,
     )
 
 
 def _counters(row: ProductStats) -> rmath.Counters:
-    return rmath.Counters(row.orders_w, row.trend_w, row.views_w, row.as_of)
+    return rmath.Counters(
+        row.orders_w, row.trend_w, row.views_w, row.as_of, row.units_w, row.refund_w
+    )
 
 
 def _store(row: ProductStats, counters: rmath.Counters) -> None:
@@ -84,6 +103,24 @@ def _store(row: ProductStats, counters: rmath.Counters) -> None:
         counters.views,
         counters.as_of,
     )
+    row.units_w, row.refund_w = counters.units, counters.refunds
+
+
+def _judge(rows: list[ProductStats], prior: float, today: date) -> int:
+    """Set `held_back` on each row from its refund rate as of `today`; returns how many are
+    held back."""
+    min_units = float(config.refund_guard_min_units())
+    min_rate = config.refund_guard_min_percent() / 100
+    multiple = float(config.refund_guard_multiple())
+    held = 0
+    for row in rows:
+        units = rmath.decay(row.units_w, row.as_of, today, rmath.HALF_LIFE_ORDERS_DAYS)
+        refunds = rmath.decay(row.refund_w, row.as_of, today, rmath.HALF_LIFE_ORDERS_DAYS)
+        row.held_back = rmath.is_held_back(
+            units, refunds, prior, min_units=min_units, min_rate=min_rate, multiple=multiple
+        )
+        held += row.held_back
+    return held
 
 
 async def count_batch(db: AsyncSession, state, now: datetime) -> dict:
@@ -94,10 +131,12 @@ async def count_batch(db: AsyncSession, state, now: datetime) -> dict:
     if not events:
         return {"orders": 0}
 
-    by_order = await repo.order_products(db, list({order_id for order_id, _, _ in events}))
+    order_ids = list({order_id for order_id, _, _ in events})
+    by_order = await repo.order_products(db, order_ids)
+    units_by_order = await repo.order_units(db, order_ids)
     products: set[UUID] = set()
     pair_keys: set[tuple[UUID, UUID]] = set()
-    plan: list[tuple[date, list[UUID]]] = []
+    plan: list[tuple[date, list[UUID], dict[UUID, int]]] = []
     counted: set[UUID] = set()
     for order_id, paid_at, _ in events:
         if order_id in counted:
@@ -106,7 +145,7 @@ async def count_batch(db: AsyncSession, state, now: datetime) -> dict:
         items = by_order.get(order_id, [])[:MAX_PRODUCTS_PER_ORDER]
         if not items:
             continue
-        plan.append((repo.utc_day(paid_at), items))
+        plan.append((repo.utc_day(paid_at), items, units_by_order.get(order_id, {})))
         products.update(items)
         for index, first in enumerate(items):
             for second in items[index + 1 :]:
@@ -114,13 +153,22 @@ async def count_batch(db: AsyncSession, state, now: datetime) -> dict:
 
     stats = await repo.load_stats(db, products)
     pairs = await repo.load_pairs(db, pair_keys)
-    for day, items in plan:
+    for day, items, units in plan:
         for product_id in items:
             row = stats.get(product_id)
             if row is None:
                 row = stats[product_id] = _stats_row(product_id, day)
                 db.add(row)
-            _store(row, rmath.add_events(_counters(row), day, orders=1.0, trend=1.0))
+            _store(
+                row,
+                rmath.add_events(
+                    _counters(row),
+                    day,
+                    orders=1.0,
+                    trend=1.0,
+                    units=float(max(1, units.get(product_id, 1))),
+                ),
+            )
             row.orders_count += 1
         for index, first in enumerate(items):
             for second in items[index + 1 :]:
@@ -136,6 +184,12 @@ async def count_batch(db: AsyncSession, state, now: datetime) -> dict:
                 )
                 pair.together += 1
 
+    # More sales lower a product's refund rate: re-judge those that have any refunds.
+    _judge(
+        [row for row in stats.values() if row.refund_w > 0 or row.held_back],
+        state.refund_prior,
+        repo.utc_day(now),
+    )
     _, last_at, last_id = events[-1]
     state.cursor_at, state.cursor_id = last_at, last_id
     state.trending_dirty = True
@@ -152,6 +206,89 @@ async def count_orders(db: AsyncSession, state, now: datetime) -> dict:
         if batch["orders"] < ORDER_BATCH:
             break
     return total
+
+
+async def fold_refunds(db: AsyncSession, state, now: datetime) -> dict:
+    """Count each approved refund once, against the products of the order it refunds.
+
+    A refund counts only if it was decided after the sale settled (inside the settle window
+    the sale either never counted, because the order was cancelled or fully refunded, or
+    counts in full, so there is nothing to take back) and only once the count step has
+    reached that sale: a refund that overtakes it waits, and everything behind it with it, so
+    the bookmark never skips one. In steady state the count step runs just before this one and
+    there is no wait. (While a long history is being caught up for the first time, a refund of
+    an old order that was no longer a sale when the count reached it can count without its
+    sale; the effect fades with the same half-life and needs MIN_UNITS of sales to matter.)
+    """
+    order_cursor = None
+    if state.cursor_at is not None and state.cursor_id is not None:
+        order_cursor = (state.cursor_at, state.cursor_id)
+    total = {"refunds": 0, "waiting": 0}
+    for _ in range(MAX_BATCHES_PER_RUN):
+        after = None
+        if state.refund_cursor_at is not None and state.refund_cursor_id is not None:
+            after = (state.refund_cursor_at, state.refund_cursor_id)
+        rows = await repo.approved_refunds(db, after, REFUND_BATCH)
+        if not rows:
+            break
+        order_ids = list({row[4] for row in rows})
+        paid = await repo.first_paid(db, order_ids)
+        units = await repo.order_units(db, order_ids)
+        stats = await repo.load_stats(
+            db, {product_id for per_order in units.values() for product_id in per_order}
+        )
+        last = None
+        touched: dict[UUID, ProductStats] = {}
+        waiting = False
+        for request_id, decided_at, amount, reason, order_id, order_total in rows:
+            key = paid.get(order_id)
+            if key is not None and decided_at > key[0] + SETTLE:
+                if order_cursor is None or key > order_cursor:
+                    waiting = True  # the sale is not counted yet; this and later ones wait
+                    break
+                share = min(1.0, amount / order_total) if order_total > 0 else 0.0
+                weight = share * rmath.refund_weight(reason)
+                if weight > 0:
+                    day = repo.utc_day(key[0])
+                    for product_id, quantity in units.get(order_id, {}).items():
+                        row = stats.get(product_id)
+                        if row is None:
+                            continue  # beyond the order's counted products: never a sale here
+                        _store(
+                            row,
+                            rmath.add_events(_counters(row), day, refunds=quantity * weight),
+                        )
+                        touched[product_id] = row
+                    total["refunds"] += 1
+            last = (decided_at, request_id)
+        if touched:
+            _judge(list(touched.values()), state.refund_prior, repo.utc_day(now))
+        if last is not None:
+            state.refund_cursor_at, state.refund_cursor_id = last
+        await db.flush()
+        if waiting:
+            total["waiting"] = 1
+            break
+        if len(rows) < REFUND_BATCH:
+            break
+    return total
+
+
+async def guard_sweep(db: AsyncSession, state, now: datetime) -> dict:
+    """Once a day: the catalog's average refund rate, then every product re-judged against
+    it. Products fade and the average moves, so a flag set last month can lapse by itself."""
+    today = repo.utc_day(now)
+    if state.refund_swept_on == today:
+        return {"swept": False}
+    rows = await repo.refund_rows(db)
+    units = refunds = 0.0
+    for row in rows:
+        units += rmath.decay(row.units_w, row.as_of, today, rmath.HALF_LIFE_ORDERS_DAYS)
+        refunds += rmath.decay(row.refund_w, row.as_of, today, rmath.HALF_LIFE_ORDERS_DAYS)
+    state.refund_prior = min(1.0, refunds / units) if units > 0 else 0.0
+    held = _judge(rows, state.refund_prior, today)
+    state.refund_swept_on = today
+    return {"swept": True, "products": len(rows), "held_back": held}
 
 
 async def fold_views(db: AsyncSession, state) -> dict:
@@ -284,9 +421,11 @@ async def run_refresh(db: AsyncSession, now: datetime | None = None) -> dict:
     failures: dict[str, str] = {}
     steps = (
         ("count", lambda: count_orders(db, state, moment)),
+        ("refunds", lambda: fold_refunds(db, state, moment)),
         ("views", lambda: fold_views(db, state)),
         ("trending", lambda: rebuild_trending(db, state, moment)),
         ("similar", lambda: refresh_similar(db, moment)),
+        ("guard", lambda: guard_sweep(db, state, moment)),
         ("prune", lambda: prune(db, state, moment)),
     )
     for name, step in steps:

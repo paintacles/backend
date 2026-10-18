@@ -108,19 +108,25 @@ in order, each step bounded and safe to repeat:
 1. **count**: newly paid orders, oldest first, up to 500. An order counts 24 hours after payment, and only if it
    is still paid, routed or fulfilled, so a quick cancel or refund never counts. A bookmark (`cursor_at`,
    `cursor_id`) moves in the same transaction as the counters, so no order is counted twice or lost.
-2. **views**: the day's anonymous view counts are folded into the counters and deleted.
-3. **trending**: the trending list is rebuilt when sales or views changed it, at most once an hour.
-4. **similar**: up to 100 lists are recomputed: products with none, then those whose title or tags changed, then
+2. **refunds**: approved refunds, oldest decision first, up to 500 a batch, are folded into each product's refund
+   rate, once each (a second bookmark, `refund_cursor_at`/`refund_cursor_id`). A refund decided after the sale
+   settled and before the count step has reached that sale waits, and the refunds behind it with it, so none is
+   skipped. Products whose rate changed are re-judged at once.
+3. **views**: the day's anonymous view counts are folded into the counters and deleted.
+4. **trending**: the trending list is rebuilt when sales or views changed it, at most once an hour.
+5. **similar**: up to 100 lists are recomputed: products with none, then those whose title or tags changed, then
    the longest unrefreshed (every list is rechecked about monthly, as a safety net). A recomputed product is also
    pushed into the lists of the products most like it, so a new product appears beside its neighbours at once. A
    list that takes more than 3 seconds to compute is stored empty (`slow` in the report). It reads
    the search index.
-5. **prune**: once a day, counters untouched for two years are deleted.
+6. **guard**: once a day, the catalog's average refund rate is recomputed and every product with sales or refunds is
+   re-judged against it, which also lets flags lift as evidence fades (catalog.md, Refund guard).
+7. **prune**: once a day, counters untouched for two years are deleted.
 
 Only one run works at a time: a run that finds another holding the bookmark returns
 `{"skipped": "another refresh is running"}` at once, so the worker schedule and the serverless route can both
 be on. An admin can force this work for a group of products (`POST /catalog/recommendations/refresh`, catalog.md): small
-groups are rebuilt at once and large ones are put at the front of step 4's queue.
+groups are rebuilt at once and large ones are put at the front of step 5's queue.
 
 A step that fails is recorded as a dead letter (`catalog.recommendations_refresh`, key = the step name)
 and shown under `failed` in the report; the other steps still run, and the next run tries again.

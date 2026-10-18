@@ -129,3 +129,51 @@ def test_blend_is_deterministic_on_ties():
 def test_blend_of_nothing_is_nothing():
     assert m.blend([], {}, {}, set()) == []
     assert m.blend([A], {}, {}, set()) == []
+
+
+# --- refund rate -----------------------------------------------------------------------
+
+
+def test_refund_reasons_count_by_how_much_they_say_about_the_product():
+    assert m.refund_weight("defect") == 1.0 and m.refund_weight("lost") == 1.0
+    assert m.refund_weight("preference") == 0.5  # a change of mind says less
+    assert m.refund_weight("cancel_pre_production") == 0.0  # nothing was made
+    assert m.refund_weight("something_new") == 1.0  # unknown: count it rather than hide it
+
+
+def test_a_refund_cancels_exactly_the_sale_it_refunds_however_long_after():
+    sale_day = D0
+    start = m.Counters(0.0, 0.0, 0.0, sale_day)
+    sold = m.add_events(start, sale_day, orders=1.0, trend=1.0, units=3.0)
+    for weeks in (0, 2, 9, 40):
+        later = sale_day + timedelta(days=7 * weeks)
+        # The refund is folded in long after, but dated by the sale.
+        aged = m.add_events(sold, later, orders=0.0)  # bring the counters to `later`
+        refunded = m.add_events(aged, sale_day, refunds=3.0)
+        assert refunded.units == pytest.approx(refunded.refunds)
+
+
+def test_refund_folds_are_order_independent():
+    a = m.add_events(m.Counters(0, 0, 0, D0), D0, units=2.0)
+    b = m.add_events(a, D0 + timedelta(days=30), units=1.0)
+    one = m.add_events(b, D0, refunds=1.0)
+    other = m.add_events(m.add_events(a, D0, refunds=1.0), D0 + timedelta(days=30), units=1.0)
+    assert one.units == pytest.approx(other.units) and one.refunds == pytest.approx(other.refunds)
+
+
+def test_the_rate_is_smoothed_toward_the_catalog_average():
+    assert m.refund_rate(0, 0, 0.05) == pytest.approx(0.05)  # nothing known: the average
+    one_in_two = m.refund_rate(2, 1, 0.05)
+    assert one_in_two < 0.2  # a single refund on two sales is nowhere near condemnation
+    assert m.refund_rate(1000, 500, 0.05) == pytest.approx(0.5, abs=0.01)  # evidence wins
+    assert m.refund_rate(5, 99, 0.05) == 1.0  # never above 100%
+    assert m.refund_rate(-3, -1, 0.1) == pytest.approx(0.1)  # bad input cannot go negative
+
+
+def test_the_guard_needs_sales_a_high_rate_and_an_unusual_one():
+    kwargs = {"min_units": 10, "min_rate": 0.15, "multiple": 3.0}
+    assert m.is_held_back(30, 12, 0.03, **kwargs)  # sold, high, and 10x the average
+    assert not m.is_held_back(5, 5, 0.03, **kwargs)  # every unit refunded, but only 5 sales
+    assert not m.is_held_back(100, 10, 0.03, **kwargs)  # 10% is under the floor
+    assert not m.is_held_back(100, 20, 0.15, **kwargs)  # 20%, but the whole shop is that bad
+    assert m.is_held_back(30, 12, 0.0, **kwargs)  # no average yet: the floor decides

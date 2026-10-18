@@ -10,12 +10,13 @@ of the live catalog at the moment of the read.
 import logging
 import random
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core import config
 from domains.catalog import collection_rules
 from domains.catalog import recommendation_jobs as jobs
 from domains.catalog import recommendation_math as rmath
@@ -136,12 +137,20 @@ async def _assemble(
 
     wanted = list(dict.fromkeys([*pinned, *(c.product_id for c in evidence), *trending]))
     live = await repo.live_ids(db, wanted)
+    # A product with an unusually high refund rate is not recommended (it stays on sale), but
+    # an admin who pinned it has decided.
+    held = await repo.held_back_ids(db, [i for i in wanted if i not in set(pinned)])
 
     chosen: list[tuple[UUID, str, int | None]] = []
     taken: set[UUID] = set()
 
     def take(product_id: UUID, source: str, times: int | None = None) -> None:
-        if len(chosen) < limit and product_id in live and product_id not in taken:
+        if (
+            len(chosen) < limit
+            and product_id in live
+            and product_id not in taken
+            and product_id not in held
+        ):
             taken.add(product_id)
             chosen.append((product_id, source, times))
 
@@ -343,3 +352,124 @@ async def refresh(db: AsyncSession, request, now: datetime | None = None) -> Ref
                 state.trending_dirty, state.trending_built_at = True, None
                 out.trending = await jobs.rebuild_trending(db, state, moment)
     return out
+
+
+# --- refund quality (admin) -------------------------------------------------------------
+
+
+QUALITY_DAYS = 180
+QUALITY_REFUND_LIMIT = 500
+
+
+def thresholds() -> dict:
+    return {
+        "min_units": config.refund_guard_min_units(),
+        "min_rate": config.refund_guard_min_percent() / 100,
+        "multiple_of_average": config.refund_guard_multiple(),
+    }
+
+
+def _quality_numbers(stats, prior: float, today: date) -> dict:
+    units = rmath.decay(stats.units_w, stats.as_of, today, rmath.HALF_LIFE_ORDERS_DAYS)
+    refunded = rmath.decay(stats.refund_w, stats.as_of, today, rmath.HALF_LIFE_ORDERS_DAYS)
+    return {
+        "units": round(units, 2),
+        "refunded": round(refunded, 2),
+        "raw_rate": round(min(1.0, refunded / units), 4) if units > 0 else 0.0,
+        "rate": round(rmath.refund_rate(units, refunded, prior), 4),
+        "held_back": stats.held_back,
+    }
+
+
+async def quality_list(
+    db: AsyncSession,
+    held_back: bool | None,
+    page: int,
+    page_size: int,
+    today: date | None = None,
+) -> tuple[list[dict], int, float]:
+    """Products with refunds, worst first by the smoothed rate, a page at a time; the total
+    and the catalog average. The rows with refunds are few next to the catalog, so the page
+    is cut here rather than in SQL, where the fading has no cheap form."""
+    today = today or _today()
+    state = await repo.get_state(db)
+    prior = state.refund_prior if state else 0.0
+    items = []
+    for stats, title, slug, uid, product_status in await repo.quality_rows(db):
+        if held_back is not None and stats.held_back != held_back:
+            continue
+        items.append(
+            {
+                "product_id": stats.product_id,
+                "handle": f"{slug}-{uid}",
+                "title": title,
+                "status": product_status,
+                **_quality_numbers(stats, prior, today),
+            }
+        )
+    items.sort(key=lambda i: (-i["rate"], -i["units"], str(i["product_id"])))
+    start = (page - 1) * page_size
+    return items[start : start + page_size], len(items), prior
+
+
+async def product_quality(
+    db: AsyncSession, product_id: UUID, days: int = QUALITY_DAYS, today: date | None = None
+) -> dict:
+    """One product's refund picture, and where it comes from: by reason and by variant (a
+    bad size or colour shows up here before it shows up on the whole product)."""
+    today = today or _today()
+    product = await catalog_service.get_by_id(db, product_id)
+    state = await repo.get_state(db)
+    prior = state.refund_prior if state else 0.0
+    stats = (await repo.load_stats(db, {product_id})).get(product_id)
+    numbers = (
+        _quality_numbers(stats, prior, today)
+        if stats
+        else {
+            "units": 0.0,
+            "refunded": 0.0,
+            "raw_rate": 0.0,
+            "rate": round(prior, 4),
+            "held_back": False,
+        }
+    )
+    since = datetime.now(UTC) - timedelta(days=days)
+    reasons: dict[str, list[float]] = {}
+    refunded_by_variant: dict[UUID | None, float] = {}
+    titles: dict[UUID | None, str] = {}
+    for reason, share, lines in await repo.product_refunds(
+        db, product_id, since, QUALITY_REFUND_LIMIT
+    ):
+        entry = reasons.setdefault(reason, [0, 0.0])
+        entry[0] += 1
+        for variant_id, (title, quantity) in lines.items():
+            entry[1] += share * quantity
+            refunded_by_variant[variant_id] = refunded_by_variant.get(variant_id, 0.0) + (
+                share * quantity
+            )
+            titles[variant_id] = title
+    sold = await repo.variant_sales(db, product_id, since)
+    variants = [
+        {
+            "variant_id": variant_id,
+            "title": sold[variant_id][0] if variant_id in sold else titles.get(variant_id, ""),
+            "sold": sold[variant_id][1] if variant_id in sold else 0,
+            "refunded": round(refunded_by_variant.get(variant_id, 0.0), 2),
+        }
+        for variant_id in set(sold) | set(refunded_by_variant)
+    ]
+    variants.sort(key=lambda v: (-v["refunded"], v["title"]))
+    return {
+        "product_id": product.id,
+        "handle": product.handle,
+        "title": product.title,
+        **numbers,
+        "average_rate": round(prior, 4),
+        "thresholds": thresholds(),
+        "days": days,
+        "by_reason": [
+            {"key": key, "refunds": int(count), "units": round(units, 2)}
+            for key, (count, units) in sorted(reasons.items())
+        ],
+        "by_variant": variants,
+    }

@@ -2,7 +2,7 @@
 
 Shopify refs mirrored: product, variant, image, metafield (as JSONB),
 customcollection/smartcollection (manual members + nullable rule).
-Principles: UUID PKs, slug/SKU uniqueness at the DB level, enum statuses,
+Principles: UUID PKs, uid/SKU uniqueness at the DB level, enum statuses,
 money in minor-unit integers, JSONB for variant attributes.
 """
 
@@ -21,13 +21,16 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    event,
     func,
 )
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm.base import NEVER_SET, NO_VALUE
 
 from core.base import Base, IdMixin, TimestampMixin
+from shared.handles import UID_LENGTH, make_handle, new_uid
 
 
 class ProductStatus(str, enum.Enum):
@@ -39,7 +42,12 @@ class ProductStatus(str, enum.Enum):
 class Product(IdMixin, TimestampMixin, Base):
     __tablename__ = "products"
 
-    slug: Mapped[str] = mapped_column(String(255), unique=True, nullable=False, index=True)
+    # Words for people and search engines; free to change and not unique. The uid is the
+    # identity (see shared/handles.py): minted once, never edited.
+    slug: Mapped[str] = mapped_column(String(255), nullable=False)
+    uid: Mapped[str] = mapped_column(
+        String(UID_LENGTH), unique=True, nullable=False, default=new_uid
+    )
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[ProductStatus] = mapped_column(
@@ -48,6 +56,11 @@ class Product(IdMixin, TimestampMixin, Base):
         default=ProductStatus.DRAFT,
     )
     metafields: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default="{}")
+
+    @property
+    def handle(self) -> str:
+        """The public path segment: `<slug>-<uid>`."""
+        return make_handle(self.slug, self.uid)
 
     variants: Mapped[list[Variant]] = relationship(
         back_populates="product", cascade="all, delete-orphan", order_by="Variant.position"
@@ -168,9 +181,19 @@ class VariantPriceChange(IdMixin, Base):
 class Collection(IdMixin, TimestampMixin, Base):
     __tablename__ = "collections"
 
-    slug: Mapped[str] = mapped_column(String(255), unique=True, nullable=False, index=True)
+    # Words for people and search engines; free to change and not unique. The uid is the
+    # identity (see shared/handles.py): minted once, never edited.
+    slug: Mapped[str] = mapped_column(String(255), nullable=False)
+    uid: Mapped[str] = mapped_column(
+        String(UID_LENGTH), unique=True, nullable=False, default=new_uid
+    )
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     rule: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+
+    @property
+    def handle(self) -> str:
+        """The public path segment: `<slug>-<uid>`."""
+        return make_handle(self.slug, self.uid)
 
     members: Mapped[list[CollectionMember]] = relationship(
         back_populates="collection",
@@ -289,3 +312,13 @@ class CurrencyRateChange(IdMixin, Base):
 # The Product.artwork_revisions relationship names ArtworkAsset: import it so the mapper
 # can always resolve it, whichever module a caller imported first.
 from domains.catalog.artwork_models import ArtworkAsset
+
+
+def _freeze_uid(target, value, oldvalue, initiator) -> None:
+    """A uid is minted once. Any later change would break every link already shared."""
+    if oldvalue not in (None, NO_VALUE, NEVER_SET) and value != oldvalue:
+        raise ValueError("uid cannot be changed")
+
+
+for _model in (Product, Collection):
+    event.listen(_model.uid, "set", _freeze_uid)

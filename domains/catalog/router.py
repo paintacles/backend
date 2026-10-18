@@ -9,6 +9,7 @@ from typing import Literal, NamedTuple
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Query, Request, Response, UploadFile, status
+from fastapi.encoders import jsonable_encoder
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.config import SUPPORTED_CURRENCIES
@@ -50,7 +51,6 @@ from domains.catalog.errors import (
     ProductNotSellableError,
     ProviderOwnedFieldError,
     SkuConflictError,
-    SlugConflictError,
     UploadMissingError,
     VariantNotDeletableError,
     VariantNotFoundError,
@@ -82,6 +82,7 @@ from domains.catalog.schemas import (
     VariantUpdate,
 )
 from domains.catalog.search_repository import InvalidFilterError, SearchFilters
+from shared import handles
 from shared.fx import FxRate
 from shared.storage import r2
 
@@ -161,8 +162,6 @@ async def create_product(
     _ = request
     try:
         product = await service.create(db, body)
-    except SlugConflictError as exc:
-        raise _error(status.HTTP_409_CONFLICT, "slug_conflict", str(exc)) from exc
     except (SkuConflictError, PositionConflictError) as exc:
         raise _error(status.HTTP_409_CONFLICT, "variant_conflict", str(exc)) from exc
     await audit.record(db, admin, "product_created", "product", product.id, slug=product.slug)
@@ -337,30 +336,66 @@ async def search_insights(
     return await search_service.insights(db, days, limit_, min_count)
 
 
-# NOTE: slug route precedes the UUID route — Starlette skips non-matching
+RELATED_ON_MISS = 8
+
+
+async def _unresolved(db: AsyncSession, fx: _Fx, code: str, handle: str) -> AppError:
+    """404 for a handle that points at nothing, with what the visitor probably wanted.
+
+    `meta.search_query` is the handle's words without its uid (the text to put in the search
+    box) and `meta.related` is the first page of that search: live products only, priced for
+    the display currency, as in a normal search. The storefront shows "that page does not
+    exist, but here are related products". The lookup is not counted as a search.
+    """
+    query = handles.search_query(handle)
+    related: list = []
+    if query:
+        result = await search_service.search(
+            db,
+            query,
+            _search_filters([], [], None, None, None, None, ProductStatus.ACTIVE),
+            "relevance",
+            1,
+            RELATED_ON_MISS,
+            count_it=False,
+            with_facets=False,
+            currency=fx.currency,
+            rate=fx.rate,
+        )
+        related = [_view(p, False, fx) for p in result.products]
+    return AppError(
+        status_code=status.HTTP_404_NOT_FOUND,
+        code=code,
+        message=f"not found: {handle}",
+        meta={"search_query": query, "related": jsonable_encoder(related)},
+    )
+
+
+# NOTE: handle route precedes the UUID route — Starlette skips non-matching
 # converters, but explicit order removes all doubt.
-@router.get("/products/slug/{slug}", response_model=ProductResponse | dict)
+@router.get("/products/handle/{handle}", response_model=ProductResponse | dict)
 @limit("default")
-async def get_product_by_slug(
+async def get_product_by_handle(
     request: Request,
-    slug: str,
+    handle: str,
     db: AsyncSession = Depends(get_db),
     fx: _Fx = Depends(storefront_currency),
 ):
     is_admin = await _optional_admin(request, db) is not None
     try:
-        product = await service.get_by_slug(db, slug)
+        product = await service.get_by_handle(db, handle)
     except ProductNotFoundError as exc:
-        raise _error(status.HTTP_404_NOT_FOUND, "product_not_found", str(exc)) from exc
-    _require_visible(product, is_admin, slug)
+        raise await _unresolved(db, fx, "product_not_found", handle) from exc
+    if not is_admin and product.status != ProductStatus.ACTIVE:
+        raise await _unresolved(db, fx, "product_not_found", handle)
     return _view(product, is_admin, fx)
 
 
-@router.get("/products/slug/{slug}/storefront", response_model=dict)
+@router.get("/products/handle/{handle}/storefront", response_model=dict)
 @limit("default")
 async def get_product_storefront(
     request: Request,
-    slug: str,
+    handle: str,
     db: AsyncSession = Depends(get_db),
     fx: _Fx = Depends(storefront_currency),
 ) -> dict:
@@ -373,11 +408,11 @@ async def get_product_storefront(
     from domains.catalog import printify_sync
 
     try:
-        product = await service.get_by_slug(db, slug)
+        product = await service.get_by_handle(db, handle)
     except ProductNotFoundError as exc:
-        raise _error(status.HTTP_404_NOT_FOUND, "product_not_found", str(exc)) from exc
+        raise await _unresolved(db, fx, "product_not_found", handle) from exc
     if product.status != ProductStatus.ACTIVE:
-        raise _error(status.HTTP_404_NOT_FOUND, "product_not_found", slug)
+        raise await _unresolved(db, fx, "product_not_found", handle)
     return printify_sync.present_public(product, fx.rate, fx.currency)
 
 
@@ -728,10 +763,7 @@ async def create_collection(
     db: AsyncSession = Depends(get_db),
 ) -> CollectionResponse:
     _ = request
-    try:
-        collection = await service.create_collection(db, body)
-    except SlugConflictError as exc:
-        raise _error(status.HTTP_409_CONFLICT, "slug_conflict", str(exc)) from exc
+    collection = await service.create_collection(db, body)
     await audit.record(
         db, admin, "collection_created", "collection", collection.id, slug=collection.slug
     )
@@ -750,16 +782,19 @@ async def list_collections(
     return PaginatedResponse.build(items, total, params)
 
 
-@router.get("/collections/slug/{slug}", response_model=CollectionResponse)
+@router.get("/collections/handle/{handle}", response_model=CollectionResponse)
 @limit("default")
-async def get_collection_by_slug(
-    request: Request, slug: str, db: AsyncSession = Depends(get_db)
+async def get_collection_by_handle(
+    request: Request,
+    handle: str,
+    db: AsyncSession = Depends(get_db),
+    fx: _Fx = Depends(storefront_currency),
 ) -> CollectionResponse:
     _ = request
     try:
-        return await service.get_collection_by_slug(db, slug)
+        return await service.get_collection_by_handle(db, handle)
     except CollectionNotFoundError as exc:
-        raise _error(status.HTTP_404_NOT_FOUND, "collection_not_found", str(exc)) from exc
+        raise await _unresolved(db, fx, "collection_not_found", handle) from exc
 
 
 @router.get("/collections/{collection_id}", response_model=CollectionResponse)
@@ -1008,14 +1043,12 @@ async def update_collection(
 ) -> CollectionResponse:
     """Rename, re-slug, or change the rule (null removes it). A rule change that would add or
     drop live products answers 409 `collection_change_unconfirmed` with the counts in `meta`;
-    repeat it with `confirm: true` to apply. Old slugs stop resolving."""
+    repeat it with `confirm: true` to apply. Links keep working: the uid in the handle is what identifies it."""
     _ = request
     try:
         collection = await service.update_collection(db, collection_id, body)
     except CollectionNotFoundError as exc:
         raise _error(status.HTTP_404_NOT_FOUND, "collection_not_found", str(exc)) from exc
-    except SlugConflictError as exc:
-        raise _error(status.HTTP_409_CONFLICT, "slug_conflict", str(exc)) from exc
     except CollectionChangeUnconfirmedError as exc:
         raise AppError(
             status.HTTP_409_CONFLICT, "collection_change_unconfirmed", str(exc), meta=exc.meta

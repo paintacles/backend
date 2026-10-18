@@ -6,6 +6,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, model_validator
 
+from core.pagination import PaginatedResponse
 from domains.catalog.schemas import CollectionRule, ProductResponse
 
 
@@ -57,6 +58,65 @@ class RecommendationStatus(BaseModel):
     oldest_similar: datetime | None
     products_with_sales_or_views: int
     pairs: int
+    held_back_products: int  # kept out of recommendations for a high refund rate
+    refund_rate_average: float  # the catalog average that "unusually high" is measured against
+    refunds_counted_through: datetime | None
+
+
+class RefundThresholds(BaseModel):
+    """When a product is held back: all three at once."""
+
+    min_units: int  # sold (faded over time), so a handful of sales never flags a product
+    min_rate: float  # refunded share of sales
+    multiple_of_average: int  # and at least this many times the catalog average
+
+
+class QualityItem(BaseModel):
+    product_id: UUID
+    handle: str
+    title: str
+    status: str
+    units: float  # sold, faded with a 90 day half-life
+    refunded: float  # refunded unit-equivalents (reason weighted), same fading
+    raw_rate: float  # refunded / units
+    rate: float  # smoothed toward the catalog average; this is what is judged
+    held_back: bool
+
+
+class QualityList(PaginatedResponse[QualityItem]):
+    average_rate: float
+    thresholds: RefundThresholds
+
+
+class QualityBucket(BaseModel):
+    key: str
+    refunds: int  # approved refund requests
+    units: float  # refunded unit-equivalents (not reason weighted)
+
+
+class VariantQuality(BaseModel):
+    variant_id: UUID | None
+    title: str
+    sold: int
+    refunded: float
+
+
+class ProductQuality(BaseModel):
+    """One product's refund picture, with where it comes from, over the last `days` days."""
+
+    product_id: UUID
+    handle: str
+    title: str
+    units: float
+    refunded: float
+    raw_rate: float
+    rate: float
+    held_back: bool
+    average_rate: float
+    thresholds: RefundThresholds
+    days: int
+    by_reason: list[QualityBucket]
+    by_variant: list[VariantQuality]
 
 
 class PinOrder(BaseModel):
