@@ -379,9 +379,7 @@ the extra fields shown.
 | `collection_product_excluded` | collection | `product_id` |
 | `collection_exclusion_removed` | collection | `product_id` |
 
-A test (`tests/test_catalog_audit.py`) fails if a new catalog write route does not take the acting admin, so
-this list stays complete. Search records nothing in the audit log: it is a read, and the anonymous term counts
-are described under Search.
+Search records nothing in the audit log: it is a read, and the anonymous term counts are described under Search.
 
 ## Search
 
