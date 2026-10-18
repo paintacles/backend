@@ -75,12 +75,12 @@ def test_search_query_is_capped():
 # --- products ------------------------------------------------------------------------------
 
 
-async def _product(client, admin, slug="blue-mug", publish=True):
+async def _product(client, admin, slug="blue-mug", publish=True, title="Blue Mug"):
     r = await client.post(
         f"{P}/products",
         json={
             "slug": slug,
-            "title": "Blue Mug",
+            "title": title,
             "variants": [{"sku": f"S-{slug}-{id(object())}", "title": "M", "price_minor": 1500}],
         },
         headers=admin,
@@ -158,10 +158,12 @@ async def test_an_unknown_or_malformed_handle_is_a_404_with_a_search_to_run(clie
         assert err["meta"]["search_query"] == query, handle
     store = await client.get(f"{P}/products/handle/blue-mug/storefront")
     assert store.status_code == 404 and store.json()["error"]["meta"]["search_query"] == "blue mug"
-    # The query the 404 hands back finds the product.
-    found = await client.get(f"{P}/search", params={"q": "blue mug"})
-    assert found.status_code == 200
-    assert product["id"] in [i["id"] for i in found.json()["items"]]
+    # The 404 already carries the related products, so the page can say "this does not
+    # exist, but here are some like it" without a second request.
+    missing = (await client.get(f"{P}/products/handle/blue-mug-k3x9q2m7")).json()["error"]["meta"]
+    assert [p["id"] for p in missing["related"]] == [product["id"]]
+    assert missing["related"][0]["handle"] == product["handle"]
+    assert "cost" not in str(missing["related"][0]).lower()  # the public view, nothing internal
 
 
 async def test_a_hidden_product_looks_exactly_like_a_missing_one(client, admin_headers):
@@ -170,11 +172,9 @@ async def test_a_hidden_product_looks_exactly_like_a_missing_one(client, admin_h
     missing = await client.get(f"{P}/products/handle/secret-mug-k3x9q2m7")
     assert r.status_code == missing.status_code == 404
     assert r.json()["error"]["code"] == missing.json()["error"]["code"]
-    assert (
-        r.json()["error"]["meta"]
-        == missing.json()["error"]["meta"]
-        == {"search_query": "secret mug"}
-    )
+    # Not even the related list gives a draft away: the same answer as for a made-up handle.
+    assert r.json()["error"]["meta"] == missing.json()["error"]["meta"]
+    assert r.json()["error"]["meta"] == {"search_query": "secret mug", "related": []}
     seen = await client.get(f"{P}/products/handle/{draft['handle']}", headers=admin_headers)
     assert seen.status_code == 200  # an admin can still open a draft
 
@@ -200,8 +200,26 @@ async def test_collections_have_handles_too(client, admin_headers, db):
     miss = await client.get(f"{P}/collections/handle/summer-picks")
     assert miss.status_code == 404
     assert miss.json()["error"]["code"] == "collection_not_found"
-    assert miss.json()["error"]["meta"] == {"search_query": "summer picks"}
+    assert miss.json()["error"]["meta"]["search_query"] == "summer picks"
 
     row = await db.get(Collection, uuid.UUID(coll["id"]))
     with pytest.raises(ValueError, match="uid cannot be changed"):
         row.uid = "aaaaaaa2"
+
+
+async def test_related_products_are_live_only_and_do_not_pollute_the_search_log(
+    client, admin_headers
+):
+    live = await _product(client, admin_headers, "red-mug", title="Red Mug")
+    await _product(client, admin_headers, "red-mug-draft", publish=False, title="Red Mug Draft")
+    meta = (await client.get(f"{P}/products/handle/red-mug")).json()["error"]["meta"]
+    assert [p["id"] for p in meta["related"]] == [live["id"]]
+    insights = await client.get(f"{P}/search/insights", headers=admin_headers)
+    assert insights.status_code == 200
+    assert "red mug" not in str(insights.json())  # a dead link is not a shopper's search
+
+
+async def test_no_words_means_no_search_and_no_related(client):
+    r = await client.get(f"{P}/products/handle/k3x9q2m7")
+    assert r.status_code == 404
+    assert r.json()["error"]["meta"] == {"search_query": None, "related": []}
