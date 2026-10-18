@@ -10,6 +10,7 @@ import uuid
 from datetime import datetime
 
 from sqlalchemy import (
+    Boolean,
     DateTime,
     Enum,
     ForeignKey,
@@ -89,6 +90,16 @@ class CartItem(IdMixin, TimestampMixin, Base):
         ForeignKey("variants.id", ondelete="CASCADE"), nullable=False, index=True
     )
     quantity: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    # What the customer last saw for this line: the unit price (in `seen_currency`) and
+    # whether it could be bought. The cart view compares them with the live values to report
+    # what changed; only adding the line or acknowledging the cart moves them, so a change
+    # stays visible until the customer has seen it. Checkout never uses them: it always
+    # charges the live price.
+    seen_unit_minor: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    seen_currency: Mapped[str | None] = mapped_column(String(3), nullable=True)
+    seen_available: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="true"
+    )
 
     cart: Mapped[Cart] = relationship(back_populates="items")
 

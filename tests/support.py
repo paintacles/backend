@@ -52,6 +52,27 @@ async def map_variant(client, admin: dict, variant_id: str, provider: str = "tes
     assert r.status_code == 200, r.text[:200]
 
 
+async def expected_total(client, headers: dict, body: dict) -> int:
+    """The total a customer would confirm for this checkout body: the quote for its cart and
+    destination. 0 when it cannot be quoted, so a test that expects a refusal still gets it."""
+    quote: dict = {"cart_id": body["cart_id"]}
+    if body.get("address_id"):
+        quote["address_id"] = body["address_id"]
+    elif body.get("shipping_address"):
+        inline = body["shipping_address"]
+        quote["destination"] = {
+            "country": inline.get("country", "GH"),
+            "province": inline.get("province"),
+            "postal_code": inline.get("postal_code", ""),
+        }
+    else:
+        return 0
+    if body.get("currency"):
+        quote["currency"] = body["currency"]
+    r = await client.post("/api/v1/orders/quote", json=quote, headers=headers)
+    return r.json()["total_minor"] if r.status_code == 200 else 0
+
+
 async def make_order(
     client, headers: dict, admin: dict, qty: int = 1, price_minor: int = 2500
 ) -> dict:
@@ -93,9 +114,11 @@ async def make_order(
         json={"variant_id": vid, "quantity": qty},
         headers=headers,
     )
+    body = {"cart_id": cart, "address_id": ra.json()["id"]}
+    body["expected_total_minor"] = await expected_total(client, headers, body)
     r = await client.post(
         "/api/v1/orders/checkout",
-        json={"cart_id": cart, "address_id": ra.json()["id"]},
+        json=body,
         headers={**headers, "Idempotency-Key": key},
     )
     assert r.status_code == 201, r.text[:300]

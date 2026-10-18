@@ -12,6 +12,7 @@ crons 1:1 — same run functions, inline execution.
 | `sync.release_held_orders` every 15 min (backstop) | `POST /internal/sync/release-held-orders` | `*/15 * * * *` |
 | `sync.printify_shipping` daily | `POST /internal/sync/printify-shipping` | `0 3 * * *` |
 | `sync.purge_outbox` daily | `POST /internal/sync/purge-outbox` | `0 4 * * *` |
+| `sync.abandon_carts` daily | `POST /internal/sync/abandon-carts` | `30 4 * * *` |
 | `sync.notify_health` hourly | `POST /internal/sync/notify-health` | `5 * * * *` |
 | `catalog.image_renditions` every 10 min (backstop) | `POST /internal/sync/image-renditions` | `*/10 * * * *` |
 | `catalog.recommendations_refresh` twice an hour | `POST /internal/sync/recommendations` | `7,37 * * * *` |
@@ -27,6 +28,14 @@ Responses are the sweep reports (`{swept, flags_changed, levels_written,
 failed, warnings}` / `{swept, advanced, failed}`). `warnings` lists the products the availability sweep took off the
 store highlights because they could no longer be bought (each is also saved to the sync warnings log, admin.md). Per-item failures dead-letter to
 `dead_letters`; rows never 500-loop the cron.
+
+## Abandoned carts
+
+`POST /internal/sync/abandon-carts` (worker mode: `sync.abandon_carts`, cron `30 4 * * *`; both run
+`workers.tasks.sync.run_abandon_carts`) marks active carts with items that were last touched more
+than `CART_ABANDON_DAYS` (default 30, 1 to 365) ago as `abandoned`. Report: `{abandoned}`. Nothing
+is deleted and `updated_at` keeps the customer's last touch. The customer's next `POST /orders/carts`
+reactivates the latest abandoned cart with its items.
 
 ## Payment reconcile sweep
 

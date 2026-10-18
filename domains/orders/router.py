@@ -91,6 +91,35 @@ def _shipping_errors(exc: Exception, field: str) -> AppError | None:
     return None
 
 
+def _quote_response(result: service.Quote, code: str) -> QuoteResponse:
+    """The customer view of a quote: nothing internal. Also what a `price_changed` refusal
+    carries, so the client can show the new total without a second request."""
+    b = result.breakdown
+    return QuoteResponse(
+        currency=code,
+        lines=[
+            QuoteLineResponse(
+                variant_id=vid,
+                sku=sku,
+                title=title,
+                quantity=qty,
+                unit_minor=unit,
+                line_total_minor=unit * qty,
+            )
+            for vid, sku, title, qty, unit, _cost in result.lines
+        ],
+        subtotal_minor=b.subtotal_minor,
+        shipping_minor=b.shipping_minor,
+        shipping_label=b.shipping_rule,
+        tax_minor=b.tax_minor,
+        total_minor=b.total_minor,
+        production_days=result.production_days,
+        hold_minutes=order_hold_minutes(),
+        fx=({"per_usd": b.fx["per_usd"]} if b.fx else None),
+        unavailable=[UnavailableLine(variant_id=v, reason=r) for v, r in result.unavailable],
+    )
+
+
 async def _cart_response(
     db: AsyncSession, customer_id: UUID, cart, requested_currency: str | None
 ) -> CartResponse:
@@ -271,6 +300,32 @@ async def remove_item(
     return await _cart_response(db, customer_id, cart, currency)
 
 
+@router.post("/carts/{cart_id}/acknowledge", response_model=CartResponse)
+@limit("default")
+async def acknowledge_cart(
+    request: Request,
+    cart_id: UUID,
+    currency: str | None = None,
+    payload: TokenPayload = Depends(require_customer),
+    db: AsyncSession = Depends(get_db),
+) -> CartResponse:
+    """The customer has seen the cart as it is now (its `changes`): remember these prices and
+    availability so the same change is not reported again. Checkout still charges the live
+    price and still needs `expected_total_minor`."""
+    _ = request
+    customer_id = UUID(payload.sub)
+    try:
+        code = await service.resolve_currency(db, customer_id, currency)
+        cart = await service.acknowledge_cart(db, customer_id, cart_id, code)
+    except UnsupportedCurrencyError as exc:
+        raise _unsupported(exc) from exc
+    except CartNotFoundError as exc:
+        raise AppError(status.HTTP_404_NOT_FOUND, "cart_not_found", str(exc)) from exc
+    except CartConvertedError as exc:
+        raise AppError(status.HTTP_409_CONFLICT, "cart_converted", str(exc)) from exc
+    return await service.cart_view(db, cart, code)
+
+
 @router.post("/quote", response_model=QuoteResponse)
 @limit("default")
 async def quote(
@@ -296,30 +351,7 @@ async def quote(
         mapped = _shipping_errors(exc, "destination.country")
         assert mapped is not None
         raise mapped from exc
-    b = result.breakdown
-    return QuoteResponse(
-        currency=code,
-        lines=[
-            QuoteLineResponse(
-                variant_id=vid,
-                sku=sku,
-                title=title,
-                quantity=qty,
-                unit_minor=unit,
-                line_total_minor=unit * qty,
-            )
-            for vid, sku, title, qty, unit, _cost in result.lines
-        ],
-        subtotal_minor=b.subtotal_minor,
-        shipping_minor=b.shipping_minor,
-        shipping_label=b.shipping_rule,
-        tax_minor=b.tax_minor,
-        total_minor=b.total_minor,
-        production_days=result.production_days,
-        hold_minutes=order_hold_minutes(),
-        fx=({"per_usd": b.fx["per_usd"]} if b.fx else None),
-        unavailable=[UnavailableLine(variant_id=v, reason=r) for v, r in result.unavailable],
-    )
+    return _quote_response(result, code)
 
 
 @router.post("/checkout", response_model=OrderResponse, status_code=201)
@@ -362,7 +394,13 @@ async def checkout(
             status.HTTP_409_CONFLICT,
             "price_changed",
             "The price changed since it was shown. Review the new total.",
-            meta={"total_minor": exc.total_minor, "currency": exc.currency},
+            meta={
+                "total_minor": exc.total_minor,
+                "currency": exc.currency,
+                "quote": _quote_response(exc.quote, exc.currency).model_dump(mode="json")
+                if exc.quote is not None
+                else None,
+            },
         ) from exc
     except (ShippingUnavailableError, DestinationNotServedError) as exc:
         mapped = _shipping_errors(exc, "shipping_address.country")

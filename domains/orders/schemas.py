@@ -3,7 +3,7 @@ Idempotency-Key header is required on checkout and validated at the route.
 """
 
 from datetime import datetime
-from typing import Self
+from typing import Literal, Self
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -53,6 +53,17 @@ class CartItemResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class CartChange(BaseModel):
+    """Something about a line that differs from what the customer last saw. `was_minor` and
+    `now_minor` are unit prices in the cart's currency (None when there is no price to show)."""
+
+    item_id: UUID
+    variant_id: UUID
+    kind: Literal["price_up", "price_down", "unavailable", "back_available"]
+    was_minor: int | None = None
+    now_minor: int | None = None
+
+
 class CartResponse(BaseModel):
     id: UUID
     customer_id: UUID
@@ -61,6 +72,8 @@ class CartResponse(BaseModel):
     items: list[CartItemResponse] = Field(default_factory=list)
     has_unavailable: bool = False
     subtotal_minor: int = 0
+    # What moved since the customer last saw the cart; empty once they acknowledge it.
+    changes: list[CartChange] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
 
@@ -98,14 +111,15 @@ class CartPreviewResponse(BaseModel):
 class CheckoutRequest(BaseModel):
     """Where the order ships: a saved address, or one given inline (optionally saved).
     Currency defaults to the customer's preference. `expected_total_minor` is the total the
-    customer was shown: a guard, never an input; a different computed total is refused."""
+    customer confirmed: a guard, never an input; a different computed total is refused, so an
+    order is never created at a price the customer did not agree to."""
 
     cart_id: UUID
     address_id: UUID | None = None
     shipping_address: AddressCreate | None = None
     save_address: bool = False
     currency: str | None = Field(None, min_length=3, max_length=3, pattern=r"^[A-Za-z]{3}$")
-    expected_total_minor: int | None = Field(None, ge=0)
+    expected_total_minor: int = Field(..., ge=0)
 
     @model_validator(mode="after")
     def _one_destination(self) -> Self:

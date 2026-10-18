@@ -37,10 +37,12 @@ class CartItemNotFoundError(Exception):
 class PriceChangedError(Exception):
     """The total shown to the customer is not the total the server computes now."""
 
-    def __init__(self, total_minor: int, currency: str) -> None:
+    def __init__(self, total_minor: int, currency: str, quote: object | None = None) -> None:
         super().__init__("the price changed since it was shown")
         self.total_minor = total_minor
         self.currency = currency
+        # The quote the server computed now (a service Quote), so the client can show it.
+        self.quote = quote
 
 
 class OrderInProductionError(Exception):
