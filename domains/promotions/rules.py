@@ -5,6 +5,8 @@ What this guarantees, whatever the promotion says:
 - Shipping and tax are never discounted; only item lines are.
 - No line is ever sold for less than it costs us to make. A line we cannot cost (no recorded
   cost) is not discounted at all, because we cannot prove the discount is safe.
+- The items never come to less than the minimum charge after a discount, whatever a line costs
+  (a cost of zero cannot make a free sale).
 - Cents add up exactly: the per-line discounts sum to the discount, with leftover cents given
   out in a fixed order, so a later per-line refund or return is exact.
 
@@ -95,9 +97,12 @@ def _share(target: int, lines: list[DiscountLine]) -> dict[str, int]:
     return alloc
 
 
-def compute(terms: Terms, lines: list[DiscountLine], fx: FxRate | None) -> DiscountResult:
+def compute(
+    terms: Terms, lines: list[DiscountLine], fx: FxRate | None, min_charge_minor: int = 0
+) -> DiscountResult:
     """The discount for these lines. `fx` converts the promotion's USD amounts to the order's
-    currency (None means the order is in USD)."""
+    currency (None means the order is in USD). `min_charge_minor` is the least the items may come
+    to once discounted, in the same currency."""
     subtotal = sum(line.total for line in lines)
     if terms.min_subtotal_usd_minor is not None:
         needed = convert_usd_minor(terms.min_subtotal_usd_minor, fx)
@@ -118,7 +123,7 @@ def compute(terms: Terms, lines: list[DiscountLine], fx: FxRate | None) -> Disco
         wanted = min(convert_usd_minor(terms.amount_usd_minor, fx), eligible_total)
 
     room = sum(line.room for line in eligible)
-    granted = min(wanted, room)
+    granted = min(wanted, room, max(0, subtotal - min_charge_minor))
     by_key = _share(granted, eligible) if granted > 0 else {}
     return DiscountResult(
         total_minor=granted,

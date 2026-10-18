@@ -7,7 +7,4 @@ Use the code {{ code }} at checkout. It ends on {{ ends_on }}.
 
 {{ link|safe_url }}
 {% endif %}
-{% if unsubscribe_url|safe_url %}
-
-Stop these emails: {{ unsubscribe_url|safe_url }}
-{% endif %}
+{% include "partials/marketing_footer.txt.j2" %}

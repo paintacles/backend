@@ -333,6 +333,26 @@ def promotion_max_days() -> int:
     return _env_int("PROMOTION_MAX_DAYS", 89, 1, 89)
 
 
+def company_postal_address() -> str:
+    """The sender's postal address, one line, for the footer of promotional email (the law
+    requires one). Empty when unset; production with Brevo refuses to boot without it."""
+    return " ".join(os.environ.get("COMPANY_POSTAL_ADDRESS", "").split())[:300]
+
+
+def min_charge_usd_minor() -> int:
+    """The least an order's items may come to after a discount (USD minor units): a promotion
+    never takes an order below it, so no sale reaches zero and none falls under what the card
+    processor will charge. Set it to the processor's minimum."""
+    return _env_int("MIN_CHARGE_USD_MINOR", 50, 1, 10_000)
+
+
+def promotion_hold_hours() -> int:
+    """How long an unpaid order keeps the place its promotion took (against the caps and a
+    coupon) before it is given back. The order stays payable; paying it takes the place again
+    if one is still free."""
+    return _env_int("PROMOTION_HOLD_HOURS", 24, 1, 168)
+
+
 def reward_settle_days() -> int:
     """How long after delivery an order has to stand (not refunded) before it counts toward a
     loyalty reward: the defect window. Rewards are for customers who kept what they bought."""

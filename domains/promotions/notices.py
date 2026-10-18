@@ -2,6 +2,10 @@
 moment it is issued, and two reminders (halfway through, and 48 hours before the end) to the
 customers it is for who have not used it.
 
+An announcement goes out when the promotion is activated, before it starts if it starts later
+(the email says when), so customers hear about it as soon as it is committed, never while it is
+still a draft that can change.
+
 Every message is promotional mail: it goes only to customers who agreed to promotional email
 (the shared gate in `workers.dispatch`), carries its own unsubscribe link, and is sent at most
 once per customer, promotion and stage (`PromotionNotice`). A customer who has not agreed is
@@ -110,6 +114,9 @@ async def notify(
         "value": value_text(promotion),
         "code": promotion.code or "",
         "ends_on": ends_on(expires_at or promotion.ends_at),
+        "starts_on": (
+            ends_on(promotion.starts_at) if _utc(promotion.starts_at) > datetime.now(UTC) else ""
+        ),
         "link": frontend_base_url(),
     }
     if template == "promotion_reminder":
@@ -143,7 +150,6 @@ async def announce(db: AsyncSession, now: datetime, limit: int = BATCH) -> dict:
                     Promotion.status == PromotionStatus.ACTIVE.value,
                     Promotion.announce.is_(True),
                     Promotion.announced_at.is_(None),
-                    Promotion.starts_at <= now,
                     Promotion.ends_at > now,
                 )
                 .order_by(Promotion.created_at, Promotion.id)
@@ -237,15 +243,14 @@ async def remind_coupon_holders(db: AsyncSession, now: datetime, limit: int = BA
 
 
 async def remind_audience(db: AsyncSession, now: datetime, limit: int = BATCH) -> int:
-    """For a promotion that was announced: the customers it applies to who have not used it,
-    halfway through its window and 48 hours before the end."""
+    """For a live promotion that has not turned announcements off: the customers it applies to
+    who have not used it, halfway through its window and 48 hours before the end."""
     promotions = (
         (
             await db.execute(
                 select(Promotion).where(
                     Promotion.status == PromotionStatus.ACTIVE.value,
                     Promotion.announce.is_(True),
-                    Promotion.announced_at.is_not(None),
                     Promotion.starts_at <= now,
                     Promotion.ends_at > now,
                     Promotion.audience.in_(

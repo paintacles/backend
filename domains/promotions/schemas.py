@@ -100,8 +100,11 @@ class PromotionCreate(TermsIn):
     qualification: Qualification | None = None
     # Eggs only: how many customers may discover it (1 to 1000).
     max_discoveries: int | None = Field(None, ge=1, le=1000)
-    # Email the customers it applies to when it goes live (public and qualified only).
-    announce: bool = False
+    # Tell the customers it applies to when it is activated, and remind those who have not used
+    # it halfway through and 48 hours before the end (public and qualified only). Unset: on for a
+    # qualified promotion (those customers are expecting it), off for a public one (an open code
+    # may be meant for one audience only).
+    announce: bool | None = None
 
     @field_validator("name", "title")
     @classmethod
@@ -131,6 +134,8 @@ class PromotionCreate(TermsIn):
             raise ValueError("this audience is applied by a code: give one")
         if self.starts_at is not None and self.ends_at <= self.starts_at:
             raise ValueError("ends_at must be after starts_at")
+        if self.announce is None:
+            self.announce = self.audience == "qualified"
         check_audience(self.audience, self.qualification, self.max_discoveries, self.announce)
         return self
 

@@ -36,6 +36,7 @@ PRODUCTION = {
     "NOTIFY_PROVIDER": "brevo",
     "BREVO_API_KEY": "bk",
     "BREVO_SENDER_EMAIL": "hi@example.com",
+    "COMPANY_POSTAL_ADDRESS": "1 Harbour Road, Accra, Ghana",
     "PAYMENT_PROVIDER": "flutterwave",
     "FLUTTERWAVE_ENV": "production",
     "FLUTTERWAVE_PRODUCTION_CLIENT_ID": "cid",
@@ -60,6 +61,7 @@ def test_a_complete_production_environment_boots():
     [
         "SECRET_KEY",
         "DATABASE_URL",
+        "COMPANY_POSTAL_ADDRESS",
         "PRINTIFY_WEBHOOK_SECRET",
         "PRINTIFY_API_TOKEN",
         "PRINTIFY_SHOP_ID",

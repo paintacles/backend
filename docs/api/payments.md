@@ -99,7 +99,7 @@ Replays are safe: paying a `confirmed` or `requires_action` order again returns 
 | `401 Unauthorized` | Missing, expired or invalid token |
 | `403 Forbidden` | Not a customer token |
 | `404 Not Found` | `saved_card_id` is unknown, deleted, expired or not yours |
-| `409 Conflict` | Order not payable, attempt already in flight, attempt limit reached, or payment under review |
+| `409 Conflict` | Order not payable, attempt already in flight, attempt limit reached, payment under review, or the order's offer lapsed (`promotion_hold_lapsed`) |
 | `422 Unprocessable Entity` | Invalid body (`validation_error`) or an order currency we do not support (`unsupported_currency`) |
 | `429 Too Many Requests` | 10 requests per minute per customer on card routes. `Retry-After` is set |
 | `503 Service Unavailable` | The payment provider did not answer; outcome unknown |
@@ -109,6 +109,7 @@ Replays are safe: paying a `confirmed` or `requires_action` order again returns 
 | Code | HTTP | `field` | `meta` | When |
 |------|------|---------|--------|------|
 | `order_not_payable` | 409 | null | | Order missing, not yours, or not awaiting payment |
+| `promotion_hold_lapsed` | 409 | null | | The order's offer sat unpaid past `PROMOTION_HOLD_HOURS`, its place was given back and is not available any more (promotions.md). Nothing was charged. Tell the customer the offer is gone and let them cancel the order and check out again |
 | `payment_in_progress` | 409 | null | | An attempt is already running. Wait, then read `GET /orders/{order_id}` |
 | `too_many_attempts` | 409 | null | | 5 failed attempts. Contact support or create a new order |
 | `payment_under_review` | 409 | null | | The provider's charge disagreed with the order (amount, currency or reference). Money may have moved, so retries are blocked until support resolves it. Show a contact-support message |
@@ -345,6 +346,10 @@ confirmed -> partially_refunded -> refunded
 ```
 
 ## Changelog
+
+### 2026-10-21
+
+- New: `409 promotion_hold_lapsed` on pay, for an unpaid order whose offer place was given back and is gone. Nothing is charged.
 
 ### 2026-10-14 (review desk) NON-BREAKING
 

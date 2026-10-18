@@ -130,6 +130,8 @@ customer has ordered since they last touched the cart.
   they leave.
 - A sweep that was down still sends it for up to 72 hours after the 48 are up, not later.
 - The button links to `{FRONTEND_BASE_URL}/cart`: the storefront must serve that path.
+- Like every promotional email it ends with the footer described in notify.md (postal address, why the
+  customer receives it, a "Stop these emails" link).
 - The reminder never changes `updated_at` (it says when the customer last touched the cart).
 
 ## Quote (price preview)

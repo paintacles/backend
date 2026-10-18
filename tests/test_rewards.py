@@ -17,7 +17,7 @@ from domains.promotions.models import (
     PromotionNotice,
     PromotionRedemption,
 )
-from tests.rewards_support import A, C, body, create, customer, live, mails, settled_order
+from tests.rewards_support import A, C, body, create, customer, iso, live, mails, settled_order
 from tests.test_cart_quote_checkout import _checkout, _product, _set_rate
 from tests.test_payments_async import _pay
 from tests.test_promotions import _apply, _shop
@@ -376,12 +376,63 @@ async def test_a_public_announcement_reaches_everyone_who_agreed_to_mail(client,
     assert await mails(db, no) == []
 
 
-async def test_an_announcement_is_not_sent_unless_asked_for(client, admin_headers, db):
+async def test_a_qualified_promotion_announces_itself_unless_told_not_to(client, admin_headers, db):
     _, cid, email = await customer(client)
     await settled_order(db, cid)
-    await live(client, admin_headers, audience="qualified", qualification=ONE)
-    assert (await sweep(db))["announced"] == 0
+    on = await live(client, admin_headers, audience="qualified", qualification=ONE)
+    assert on["announce"] is True
+    off = await live(client, admin_headers, audience="qualified", qualification=ONE, announce=False)
+    assert off["announce"] is False
+    assert (await sweep(db))["announced"] == 1
+    assert templates(await mails(db, email)) == ["promotion_announcement"]
+
+
+async def test_an_open_code_is_not_announced_unless_asked(client, admin_headers, db):
+    _, _, email = await customer(client)
+    quiet = await live(client, admin_headers, audience="public", qualification=None)
+    assert quiet["announce"] is False
+    assert (await sweep(db))["announced"] == 0 and await mails(db, email) == []
+
+
+async def test_a_promotion_that_starts_later_is_announced_now_and_says_when(
+    client, admin_headers, db
+):
+    _, cid, email = await customer(client)
+    await settled_order(db, cid)
+    await live(
+        client,
+        admin_headers,
+        audience="qualified",
+        qualification=ONE,
+        starts_at=iso(3),
+        ends_at=iso(20),
+    )
+    assert (await sweep(db))["announced"] == 1
+    text = (await mails(db, email))[0]["text"]
+    assert "It starts on" in text and "and ends on" in text
+
+
+async def test_silencing_a_promotion_silences_its_reminders_too(client, admin_headers, db):
+    _, cid, email = await customer(client)
+    await settled_order(db, cid)
+    await live(
+        client,
+        admin_headers,
+        audience="qualified",
+        qualification=ONE,
+        announce=False,
+        ends_at=iso(10),
+    )
+    assert await notices.remind_audience(db, now() + timedelta(days=6)) == 0
     assert await mails(db, email) == []
+
+
+async def test_reminders_do_not_wait_for_the_announcement_to_finish(client, admin_headers, db):
+    _, cid, email = await customer(client)
+    await settled_order(db, cid)
+    await live(client, admin_headers, audience="qualified", qualification=ONE, ends_at=iso(10))
+    assert await notices.remind_audience(db, now() + timedelta(days=6)) == 1
+    assert templates(await mails(db, email)) == ["promotion_reminder"]
 
 
 async def test_a_large_audience_is_announced_in_batches(client, admin_headers, db):
@@ -677,7 +728,13 @@ async def test_the_serverless_mirror_and_schedule_for_the_rewards_sweep(client, 
         "/internal/sync/promotion-rewards", headers={"X-Task-Secret": "pull-secret-for-tests"}
     )
     assert ok.status_code == 200
-    assert set(ok.json()) == {"announced", "loyalty_issued", "eggs_found", "reminders"}
+    assert set(ok.json()) == {
+        "announced",
+        "loyalty_issued",
+        "eggs_found",
+        "reminders",
+        "holds_released",
+    }
 
 
 async def test_an_order_keeps_its_worth_in_dollars_whatever_currency_it_was_paid_in(

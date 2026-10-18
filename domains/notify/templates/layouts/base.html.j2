@@ -85,6 +85,15 @@
   <tr>
     <td style="padding:0 20px 40px 20px; text-align:center; font-family:{{ brand.sans }}; font-size:13px; line-height:19px; color:{{ brand.muted }};" class="mobile-padding dark-muted">
       Paintacles &middot; Questions about this message? Just reply to this email.
+{% if marketing %}
+{% if postal_address %}
+      <br>{{ postal_address }}
+{% endif %}
+      <br>You are getting this because you agreed to receive offers and rewards from Paintacles.
+{% if unsubscribe_url|safe_url %}
+      <br><a href="{{ unsubscribe_url|safe_url }}" target="_blank" style="color:{{ brand.navy }}; text-decoration:underline;" class="dark-link">Stop these emails</a>
+{% endif %}
+{% endif %}
     </td>
   </tr>
 </table>
