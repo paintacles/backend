@@ -135,6 +135,22 @@ async def pull_purge_outbox(
     return await run_purge_outbox(db)
 
 
+@router.post("/sync/recommendations", response_model=dict)
+@limit("default")
+async def pull_recommendations(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    x_task_secret: str | None = Header(None, alias="X-Task-Secret"),
+) -> dict:
+    """Serverless mirror of the twice-hourly recommendations refresh (hit it on a 30-minute
+    external cron)."""
+    _ = request
+    _require_pull_secret(x_task_secret)
+    from workers.tasks.sync import run_recommendations_refresh
+
+    return await run_recommendations_refresh(db)
+
+
 @router.post("/sync/notify-health", response_model=dict)
 @limit("default")
 async def pull_notify_health(

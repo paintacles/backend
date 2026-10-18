@@ -14,6 +14,7 @@ crons 1:1 — same run functions, inline execution.
 | `sync.purge_outbox` daily | `POST /internal/sync/purge-outbox` | `0 4 * * *` |
 | `sync.notify_health` hourly | `POST /internal/sync/notify-health` | `5 * * * *` |
 | `catalog.image_renditions` every 10 min (backstop) | `POST /internal/sync/image-renditions` | `*/10 * * * *` |
+| `catalog.recommendations_refresh` twice an hour | `POST /internal/sync/recommendations` | `7,37 * * * *` |
 
 Example (cron-job.org / GitHub Actions / systemd — any external cron):
 
@@ -98,6 +99,29 @@ Outbox rows: They hold the rendered
 emails, some with live links (confirm email, reset password) until those expire. Failed rows and dead
 letters are left for an operator. When a customer deletes their account their finished email rows are
 removed at once.
+
+## Recommendations refresh
+
+`catalog.recommendations_refresh` keeps product recommendations current (catalog.md, Recommendations). One run,
+in order, each step bounded and safe to repeat:
+
+1. **count**: newly paid orders, oldest first, up to 500. An order counts 24 hours after payment, and only if it
+   is still paid, routed or fulfilled, so a quick cancel or refund never counts. A bookmark (`cursor_at`,
+   `cursor_id`) moves in the same transaction as the counters, so no order is counted twice or lost.
+2. **views**: the day's anonymous view counts are folded into the counters and deleted.
+3. **trending**: the trending list is rebuilt when sales or views changed it, at most once an hour.
+4. **similar**: up to 100 lists are recomputed: products with none, then those whose title or tags changed, then
+   the longest unrefreshed (every list is rechecked about monthly, as a safety net). A recomputed product is also
+   pushed into the lists of the products most like it, so a new product appears beside its neighbours at once. A
+   list that takes more than 3 seconds to compute is stored empty (`slow` in the report). PostgreSQL only, it reads
+   the search index.
+5. **prune**: once a day, counters untouched for two years are deleted.
+
+Only one run works at a time: a run that finds another holding the bookmark returns
+`{"skipped": "another refresh is running"}` at once, so the worker schedule and the serverless route can both
+be on. A step that fails is recorded as a dead letter (`catalog.recommendations_refresh`, key = the step name)
+and shown under `failed` in the report; the other steps still run, and the next run tries again.
+`GET /catalog/recommendations/status` (admin) shows how far orders are counted and what is waiting.
 
 ## Resized product images
 
