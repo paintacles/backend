@@ -277,3 +277,50 @@ async def test_the_serverless_mirror_and_schedule(client, monkeypatch):
     )
     assert ok.status_code == 200 and ok.json() == {"cart_reminders": 0}
     _ = uuid
+
+
+async def test_the_link_goes_to_the_cart(client, admin_headers, db):
+    _, _, email, _, cart = await shopper(client, admin_headers)
+    await idle(db, cart, 49)
+    await sweep(db)
+    assert "/cart" in (await reminder_mails(db, email))[0]["text"]
+
+
+async def test_a_suppressed_address_is_not_counted_and_does_not_come_back_every_sweep(
+    client, admin_headers, db
+):
+    from domains.notify import service
+    from domains.notify.models import SuppressionReason
+
+    _, _, email, _, cart = await shopper(client, admin_headers)
+    await service.suppress(db, email, SuppressionReason.HARD_BOUNCE, None)
+    await idle(db, cart, 49)
+    assert await sweep(db) == 0
+    assert await reminder_mails(db, email) == []
+    row = await db.get(Cart, UUID(cart))
+    assert row.reminded_at is not None  # decided for this idle period; not picked again
+
+
+async def test_a_cart_touched_while_the_sweep_was_pricing_it_is_not_reminded(
+    client, admin_headers, db
+):
+    from domains.orders import repository
+
+    _, _, _, _, cart = await shopper(client, admin_headers)
+    await idle(db, cart, 49)
+    seen = (await db.get(Cart, UUID(cart))).updated_at
+    await db.execute(update(Cart).where(Cart.id == UUID(cart)).values(updated_at=now()))
+    await db.flush()
+    assert not await repository.claim_cart_reminder(db, UUID(cart), seen, now())
+    db.expire_all()
+    assert (await db.get(Cart, UUID(cart))).reminded_at is None
+
+
+async def test_two_sweeps_cannot_both_take_the_same_cart(client, admin_headers, db):
+    from domains.orders import repository
+
+    _, _, _, _, cart = await shopper(client, admin_headers)
+    await idle(db, cart, 49)
+    seen = (await db.get(Cart, UUID(cart))).updated_at
+    assert await repository.claim_cart_reminder(db, UUID(cart), seen, now())
+    assert not await repository.claim_cart_reminder(db, UUID(cart), seen, now())

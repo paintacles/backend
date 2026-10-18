@@ -53,8 +53,11 @@ only: nothing is deleted, and customers already see these as archived without wa
 run `workers.tasks.sync.run_cart_reminders`) queues the one reminder email for each active cart that
 has been untouched for `CART_REMINDER_HOURS` (default 48, 1 to 720, and always less than
 `CART_ABANDON_DAYS` in hours) and not longer than that plus 72 hours. Report: `{cart_reminders}`.
-Bounded to 100 carts a run and safe to run twice: the cart records `reminded_at`, and the row is
-locked while it is handled. The email goes through the outbox, so the worker or `/internal/tasks/pull`
+Bounded to 100 carts a run and safe to run twice: the cart records `reminded_at`, taken with one
+conditional update just before the email is queued (nothing is locked while carts are priced, and a
+cart the customer touched in the meantime is skipped). Only emails actually queued are counted in
+the report; a customer who cannot be mailed (suppressed address) is still marked, so the cart does
+not come back every run. The email goes through the outbox, so the worker or `/internal/tasks/pull`
 must be running.
 
 ## Promotion rewards

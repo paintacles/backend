@@ -81,7 +81,7 @@ async def carts_due_reminder(
 ) -> list[tuple[Cart, Customer]]:
     """Active carts with items that went idle between `not_before` and `idle_before`, whose
     owner agreed to promotional email, has not been reminded for this idle period and has not
-    ordered since. Oldest first; the rows are locked so two sweeps do not both send."""
+    ordered since. Oldest first. Not locked: `claim_cart_reminder` decides who sends."""
     ordered_since = (
         select(Order.id)
         .where(Order.customer_id == Cart.customer_id, Order.created_at >= Cart.updated_at)
@@ -103,19 +103,29 @@ async def carts_due_reminder(
         .options(selectinload(Cart.items))
         .order_by(Cart.updated_at, Cart.id)
         .limit(limit)
-        .with_for_update(of=Cart, skip_locked=True)
     )
     return [(cart, customer) for cart, customer in rows.all()]
 
 
-async def mark_cart_reminded(db: AsyncSession, cart_id: UUID, at: datetime) -> None:
-    """Record the reminder without touching `updated_at` (it says when the customer last did)."""
-    await db.execute(
+async def claim_cart_reminder(
+    db: AsyncSession, cart_id: UUID, seen_updated_at: datetime, at: datetime
+) -> bool:
+    """Take the reminder for a cart as it was when it was read. False when the customer touched
+    the cart since, or another sweep took it first: then there is nothing to send. Nothing is
+    locked while the cart is priced; this one statement is what decides who sends. It leaves
+    `updated_at` alone (it says when the customer last touched the cart)."""
+    result = await db.execute(
         update(Cart)
-        .where(Cart.id == cart_id)
+        .where(
+            Cart.id == cart_id,
+            Cart.status == CartStatus.ACTIVE,
+            Cart.updated_at == seen_updated_at,
+            or_(Cart.reminded_at.is_(None), Cart.reminded_at < Cart.updated_at),
+        )
         .values(reminded_at=at, updated_at=Cart.updated_at)
         .execution_options(synchronize_session=False)
     )
+    return bool(result.rowcount)
 
 
 async def get_cart_item_by_id(db: AsyncSession, cart_id: UUID, item_id: UUID) -> CartItem | None:
