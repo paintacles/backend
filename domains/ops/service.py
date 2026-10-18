@@ -8,11 +8,11 @@ operators re-drive explicitly).
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domains.ops.models import DeadLetter, OutboxStatus, TaskOutbox
+from domains.ops.models import DeadLetter, OutboxStatus, SyncWarning, TaskOutbox
 from shared.notify import mask_email
 
 
@@ -191,5 +191,94 @@ async def purge_finished(db: AsyncSession, older_than: timedelta) -> int:
             TaskOutbox.status.in_((OutboxStatus.DONE, OutboxStatus.FAILED)),
             TaskOutbox.updated_at < cutoff,
         )
+    )
+    return result.rowcount or 0
+
+
+# --- sync warnings: a read/unread log ---------------------------------------------------
+
+
+async def record_warning(
+    db: AsyncSession,
+    kind: str,
+    source: str,
+    message: str,
+    *,
+    product_id: UUID | None = None,
+    product_title: str | None = None,
+    details: dict | None = None,
+) -> SyncWarning:
+    """Log something a sync did that an admin should see. Flushes only: it commits with the
+    sync's own changes, so a warning never describes a change that was rolled back."""
+    row = SyncWarning(
+        kind=kind,
+        source=source,
+        message=message,
+        product_id=product_id,
+        product_title=product_title,
+        details=details or {},
+    )
+    db.add(row)
+    await db.flush()
+    await db.refresh(row)
+    return row
+
+
+async def list_warnings(
+    db: AsyncSession, *, unread: bool | None, kind: str | None, limit: int, offset: int
+) -> tuple[list[SyncWarning], int]:
+    """Newest first. `unread` true: only unread; false: only read; None: both."""
+    where = []
+    if unread is True:
+        where.append(SyncWarning.read_at.is_(None))
+    elif unread is False:
+        where.append(SyncWarning.read_at.is_not(None))
+    if kind is not None:
+        where.append(SyncWarning.kind == kind)
+    rows = (
+        await db.execute(
+            select(SyncWarning)
+            .where(*where)
+            .order_by(SyncWarning.created_at.desc(), SyncWarning.id.desc())
+            .limit(limit)
+            .offset(offset)
+        )
+    ).scalars()
+    total = await db.scalar(select(func.count()).select_from(SyncWarning).where(*where))
+    return list(rows), total or 0
+
+
+async def unread_warning_count(db: AsyncSession) -> int:
+    return (
+        await db.scalar(
+            select(func.count()).select_from(SyncWarning).where(SyncWarning.read_at.is_(None))
+        )
+    ) or 0
+
+
+async def get_warning(db: AsyncSession, warning_id: UUID) -> SyncWarning | None:
+    return await db.get(SyncWarning, warning_id)
+
+
+async def mark_warnings_read(
+    db: AsyncSession, reader: str, *, ids: list[UUID] | None, now: datetime | None = None
+) -> int:
+    """Mark unread warnings read (those named, or all when `ids` is None). Already-read ones
+    keep their original time and reader. Returns how many changed."""
+    query = (
+        update(SyncWarning)
+        .where(SyncWarning.read_at.is_(None))
+        .values(read_at=now or datetime.now(UTC), read_by=reader[:255])
+    )
+    if ids is not None:
+        query = query.where(SyncWarning.id.in_(ids))
+    result = await db.execute(query)
+    return result.rowcount or 0
+
+
+async def purge_read_warnings(db: AsyncSession, before: datetime) -> int:
+    """Delete warnings read before `before`. Unread ones are never deleted."""
+    result = await db.execute(
+        delete(SyncWarning).where(SyncWarning.read_at.is_not(None), SyncWarning.read_at < before)
     )
     return result.rowcount or 0

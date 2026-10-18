@@ -202,3 +202,22 @@ class PinOrderMismatchError(Exception):
         self.missing = missing
         self.unexpected = unexpected
         self.repeated = repeated
+
+
+class ProductInHighlightsError(Exception):
+    """The product is one of the store's highlights, so it cannot be archived until it is taken
+    off them (or the archive asks for that)."""
+
+    def __init__(self, product_id: UUID | str, position: int) -> None:
+        super().__init__(f"product is in the store highlights at position {position}")
+        self.product_id = product_id
+        self.position = position
+
+
+class HighlightProductsError(Exception):
+    """A highlight list names products that do not exist or are not live (active)."""
+
+    def __init__(self, code: str, product_ids: list[UUID]) -> None:
+        super().__init__(f"{code}: {', '.join(str(i) for i in product_ids)}")
+        self.code = code  # highlight_unknown_product | highlight_not_active
+        self.product_ids = product_ids
