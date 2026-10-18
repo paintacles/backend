@@ -7,6 +7,8 @@ from uuid import UUID
 from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domains.orders.models import Order, OrderStatus
+from domains.payments.models import Payment, PaymentStatus
 from domains.promotions.models import (
     GrantStatus,
     Promotion,
@@ -192,6 +194,35 @@ async def wallet(
         .offset(offset)
     )
     return [(g, p) for g, p in rows.all()], await db.scalar(count) or 0
+
+
+async def stale_holds(
+    db: AsyncSession, held_before: datetime, limit: int
+) -> list[PromotionRedemption]:
+    """Held places of orders that are still unpaid and have no payment in flight, taken before
+    `held_before`. Oldest first, locked so two sweeps do not release the same place."""
+    in_flight = (
+        select(Payment.id)
+        .where(
+            Payment.order_id == PromotionRedemption.order_id,
+            Payment.status.in_((PaymentStatus.PENDING, PaymentStatus.REQUIRES_ACTION)),
+        )
+        .exists()
+    )
+    rows = await db.execute(
+        select(PromotionRedemption)
+        .join(Order, Order.id == PromotionRedemption.order_id)
+        .where(
+            PromotionRedemption.status == RedemptionStatus.HELD.value,
+            PromotionRedemption.created_at < held_before,
+            Order.status == OrderStatus.PENDING_PAYMENT,
+            ~in_flight,
+        )
+        .order_by(PromotionRedemption.created_at, PromotionRedemption.id)
+        .limit(limit)
+        .with_for_update(of=PromotionRedemption, skip_locked=True)
+    )
+    return list(rows.scalars())
 
 
 async def expire_due(db: AsyncSession, now: datetime) -> tuple[int, int]:

@@ -66,7 +66,8 @@ must be running.
 `3,18,33,48 * * * *`; both run `workers.tasks.sync.run_promotion_rewards`) does, in one bounded pass:
 sends announcements of promotions that asked for one (a batch at a time), issues loyalty coupons to
 customers who now qualify, hands out hidden finds to customers who met their rule, and sends
-halfway and 48-hour reminders. Report: `{announced, loyalty_issued, eggs_found, reminders}`. Safe to
+halfway and 48-hour reminders, and gives back the promotion places of orders left unpaid for
+`PROMOTION_HOLD_HOURS` (promotions.md). Report: `{holds_released, announced, loyalty_issued, eggs_found, reminders}`. Safe to
 run twice: a coupon and each email are recorded once per customer and stage. A large audience is
 reached over several runs. `REWARD_SETTLE_DAYS` (default 30, 0 to 365) is how long after delivery an
 order counts toward a reward. The emails go through the outbox, so the worker or `/internal/tasks/pull`

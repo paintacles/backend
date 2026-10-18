@@ -80,6 +80,27 @@ was withdrawn) the cart keeps it but shows `promotion.applied: false` with an `i
 becomes 0, and checkout answers `409 price_changed` until the customer confirms the new total.
 `promotion.discount_limited: true` comes with a fixed `notice` to show as is.
 
+### The customer's coupons in the cart
+
+Both places the cart is shown, **the cart page and the slide-in cart panel**, also fetch the
+customer's coupons: `GET /customers/me/coupons?state=available` (customers.md, promotions.md). Show
+them as a short "Your coupons" list under the items, each with its `title`, `value` and `expires_at`,
+and a button that applies it with `PUT /carts/{id}/promotion {code}` using the coupon's `code`. A
+coupon the customer has already applied is shown as applied (compare with `cart.promotion.code`) and
+can be removed with `DELETE /carts/{id}/promotion`.
+
+- Fetch again whenever the cart changes (an item added, removed or changed) and after applying or
+  removing a code, because a coupon that does not fit the new cart answers `409
+  promotion_not_applicable` (`meta.reason`: `no_eligible_items` or `min_subtotal`). Say so next to the
+  coupon in plain words ("This coupon does not apply to the items in your cart", "Add more to use
+  this coupon") and keep it in the list: it may fit later.
+- A coupon is only ever listed for the signed-in customer, never for anyone else. If there are none,
+  show nothing, not an empty box. The customer can still type a code by hand.
+- Do not show why a customer holds a coupon or how to get more. The API does not say, and the cart
+  should not guess.
+- A code a customer received but does not hold as a coupon (a shared code from an email) is typed in
+  by hand; once applied it appears in the list from then on.
+
 ### What changed since the customer looked
 
 The cart remembers, per line, the price and availability the customer last saw. `changes` lists
@@ -130,6 +151,8 @@ customer has ordered since they last touched the cart.
   they leave.
 - A sweep that was down still sends it for up to 72 hours after the 48 are up, not later.
 - The button links to `{FRONTEND_BASE_URL}/cart`: the storefront must serve that path.
+- Like every promotional email it ends with the footer described in notify.md (postal address, why the
+  customer receives it, a "Stop these emails" link).
 - The reminder never changes `updated_at` (it says when the customer last touched the cart).
 
 ## Quote (price preview)
@@ -257,6 +280,10 @@ release, payment reviews) is omitted from the customer view. The allowlist fails
 Nothing is emailed when an order is merely created at checkout.
 
 ## Changelog
+
+### 2026-10-21 (coupons in the cart)
+
+- Documented: the cart page and the slide-in cart panel also fetch the customer's coupons and offer to apply them. No API shape changed.
 
 ### 2026-10-20 (cart reminder)
 
