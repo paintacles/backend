@@ -437,8 +437,14 @@ always safe to render.
   are `private, no-store`.
 - **Admin list.** `GET /highlights/curated` shows the stored picks, each with `live` (buyable now). A pick with
   `live: false` is hidden from the public until it can be bought again.
-- **Archiving.** A highlighted product cannot be archived until it is removed from the list: see "Status machine
-  and the publish gate" for the 409 and the `remove_from_highlights` option. A highlight replacement and an archive
+- **Switching it off from our side.** An admin cannot turn a highlighted product off without it being deliberate.
+  Two actions are refused with 409 `product_in_highlights` (`error.meta.position` is its spot, 0 first) until the
+  product is off the list: archiving it ("Status machine and the publish gate"), and unlisting its **last sellable
+  variant** with `PATCH /variants/{id}` `{"attributes": {"listed": false}}` (unlisting one of several variants is
+  fine, and so is unlisting a variant that was not for sale anyway). Both take the optional `remove_from_highlights:
+  true`, which takes the product off the list and does the action in one step; a refusal changes nothing. The
+  provider sync is different: it is authoritative, so it is never blocked. It removes the product and logs a warning
+  (below). A highlight replacement and an archive
   at the same moment cannot leave an archived product highlighted.
 - **Provider sync.** Printify sync never archives a product; it can leave it with no sellable variant (all variants
   retired, out of stock, or the product deleted at the provider). When a sync (availability or content, one product
@@ -620,7 +626,7 @@ the extra fields shown.
 | `product_image_added` | product | `image_id`, `url` |
 | `image_renditions_rebuilt` | product | `queued` |
 | `variant_added` | variant | `product_id`, `sku` |
-| `variant_updated` | variant | `fields`, `reason` |
+| `variant_updated` | variant | `fields`, `reason`, `removed_from_highlights` and `highlight_position` (only when the change took the product off the highlights) |
 | `variants_reordered` | product | |
 | `variant_deleted` | variant | |
 | `product_artwork_uploaded` | product | `placement`, `content_type`, `bytes` |
@@ -782,8 +788,8 @@ web-sized copies:
 
 - New: collection `banner` and `card` pictures (`PUT`/`DELETE /collections/{id}/images/{slot}`); store highlights
   (`GET /highlights`, `GET /highlights/curated`, `PUT /highlights`); archiving a highlighted product answers
-  409 `product_in_highlights`, and `POST /products/{id}/archive` takes an optional `{remove_from_highlights}`. Sync
-  reports gain `warnings`.
+  409 `product_in_highlights`, and so does unlisting its last sellable variant; `POST /products/{id}/archive` and
+  `PATCH /variants/{id}` take an optional `remove_from_highlights`. Sync reports gain `warnings`.
 
 ### Changelog 2026-10-19
 

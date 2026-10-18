@@ -244,6 +244,109 @@ async def test_a_plain_archive_works_once_the_product_is_off_the_list_and_for_ot
     assert row.meta == {}  # nothing was removed, so nothing is claimed
 
 
+# --- our own on/off toggle: unlisting variants -----------------------------------------------------
+
+
+async def _variant_ids(db, product_id: str) -> list[str]:
+    found = await db.execute(
+        select(Variant.id)
+        .where(Variant.product_id == uuid.UUID(product_id))
+        .order_by(Variant.position)
+    )
+    return [str(v) for v in found.scalars()]
+
+
+async def _unlist(client, admin, variant_id, **extra):
+    return await client.patch(
+        f"{P}/variants/{variant_id}",
+        json={"attributes": {"listed": False}, **extra},
+        headers=admin,
+    )
+
+
+async def test_unlisting_the_last_sellable_variant_of_a_highlight_is_refused(
+    client, admin_headers, db
+):
+    ids = await _live(client, admin_headers, 2)
+    await _put(client, admin_headers, ids)
+    (variant,) = await _variant_ids(db, ids[1])
+    r = await _unlist(client, admin_headers, variant)
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "product_in_highlights"
+    assert r.json()["error"]["meta"] == {"position": 1}
+    got = await db.get(Variant, uuid.UUID(variant))
+    await db.refresh(got)
+    assert (got.attributes or {}).get("listed", True) is True  # still on sale
+    assert await _stored(db) == list(enumerate(ids))
+    assert await rows(db, "variant_updated") == []
+
+
+async def test_the_unlist_can_take_the_product_off_the_highlights_in_one_step(
+    client, admin_headers, db
+):
+    ids = await _live(client, admin_headers, 2)
+    await _put(client, admin_headers, ids)
+    (variant,) = await _variant_ids(db, ids[0])
+    r = await _unlist(client, admin_headers, variant, remove_from_highlights=True)
+    assert r.status_code == 200, r.text[:300]
+    assert await _stored(db) == [(1, ids[1])]
+    row = await one(db, "variant_updated", "variant", variant)
+    assert row.meta["fields"] == ["attributes"]
+    assert row.meta["removed_from_highlights"] is True and row.meta["highlight_position"] == 0
+
+
+async def test_unlisting_one_of_several_variants_is_fine_but_not_the_last(
+    client, admin_headers, db
+):
+    (pid,) = await _live(client, admin_headers, 1)
+    first = (await _variant_ids(db, pid))[0]
+    extra = Variant(
+        product_id=uuid.UUID(pid),
+        sku=f"X-{uuid.uuid4().hex[:6]}",
+        title="L",
+        price_minor=2500,
+        position=5,
+        attributes={},
+    )
+    db.add(extra)
+    await db.flush()
+    await _put(client, admin_headers, [pid])
+    assert (await _unlist(client, admin_headers, first)).status_code == 200  # another is left
+    assert await _stored(db) == [(0, pid)]
+    last = await _unlist(client, admin_headers, str(extra.id))
+    assert last.status_code == 409 and last.json()["error"]["code"] == "product_in_highlights"
+
+
+async def test_a_product_that_is_not_highlighted_can_be_unlisted_freely(client, admin_headers, db):
+    ids = await _live(client, admin_headers, 2)
+    await _put(client, admin_headers, [ids[0]])
+    (variant,) = await _variant_ids(db, ids[1])
+    assert (await _unlist(client, admin_headers, variant)).status_code == 200
+
+
+async def test_the_flag_changes_nothing_when_the_product_is_not_highlighted(
+    client, admin_headers, db
+):
+    (pid,) = await _live(client, admin_headers, 1)
+    (variant,) = await _variant_ids(db, pid)
+    r = await _unlist(client, admin_headers, variant, remove_from_highlights=True)
+    assert r.status_code == 200
+    row = await one(db, "variant_updated", "variant", variant)
+    assert "removed_from_highlights" not in row.meta
+
+
+async def test_a_variant_that_was_not_for_sale_anyway_is_not_a_switch_off(
+    client, admin_headers, db
+):
+    ids = await _live(client, admin_headers, 1)
+    await _put(client, admin_headers, ids)
+    (variant,) = await _variant_ids(db, ids[0])
+    row = await db.get(Variant, uuid.UUID(variant))
+    row.attributes = {**row.attributes, "provider_available": False}  # sold out at the provider
+    await db.flush()
+    assert (await _unlist(client, admin_headers, variant)).status_code == 200  # nothing to protect
+
+
 # --- the provider sync ---------------------------------------------------------------------------
 
 

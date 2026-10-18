@@ -704,12 +704,29 @@ async def add_variant(db: AsyncSession, product_id: UUID, data: VariantAdd) -> V
 async def update_variant(
     db: AsyncSession, variant_id: UUID, data: VariantUpdate, actor: str
 ) -> Variant:
+    variant, _ = await update_variant_with_highlights(db, variant_id, data, actor)
+    return variant
+
+
+async def update_variant_with_highlights(
+    db: AsyncSession, variant_id: UUID, data: VariantUpdate, actor: str
+) -> tuple[Variant, int | None]:
+    """Edit a variant. Returns (variant, the highlight position the product was taken off, if
+    any). Unlisting a product's last sellable variant is switching the product off from our
+    side; for a store highlight that is refused (ProductInHighlightsError) unless
+    `remove_from_highlights` asks to take it off the highlights in the same step."""
     product, variant = await _product_and_variant(db, variant_id)
     if product.status == ProductStatus.ARCHIVED:
         raise ProductArchivedError(product.id)
-    sent = data.model_fields_set - {"reason", "confirmed", "allow_below_cost"}
+    sent = data.model_fields_set - {
+        "reason",
+        "confirmed",
+        "allow_below_cost",
+        "remove_from_highlights",
+    }
     if not sent:
-        return variant
+        return variant, None
+    removed_from: int | None = None
     linked = _is_provider_linked(variant)
 
     if "title" in sent:
@@ -767,7 +784,21 @@ async def update_variant(
         if _json_size(merged) > MAX_ATTRIBUTES_BYTES:
             raise InvalidVariantError(f"attributes would exceed {MAX_ATTRIBUTES_BYTES} bytes")
         was_listed = rules.is_listed(variant)
+        was_sellable = rules.is_sellable(variant)
+        before = variant.attributes
         variant.attributes = merged
+        if was_sellable and not rules.is_sellable(variant):
+            others = [v for v in product.variants if v.id != variant.id and rules.is_sellable(v)]
+            # no_autoflush: a refusal must not have written the unlisted state first.
+            with db.no_autoflush:
+                position = (
+                    None if others else await highlight_repository.position_of(db, product.id)
+                )
+            if position is not None:
+                if not data.remove_from_highlights:
+                    variant.attributes = before
+                    raise ProductInHighlightsError(product.id, position)
+                removed_from = await highlight_repository.remove(db, product.id)
         if product.status == ProductStatus.ACTIVE and not was_listed and rules.is_listed(variant):
             # Putting a variant on sale: same readiness bar as publishing the product.
             reasons = await _readiness_reasons(db, [variant])
@@ -781,7 +812,7 @@ async def update_variant(
         variant.position = data.position
 
     await repository.save(db, variant)
-    return variant
+    return variant, removed_from
 
 
 async def delete_variant(db: AsyncSession, variant_id: UUID) -> None:

@@ -143,6 +143,9 @@ class VariantUpdate(BaseModel):
     reason: str | None = Field(None, min_length=10, max_length=1000)
     confirmed: bool = False
     allow_below_cost: bool = False
+    # Unlisting the last sellable variant of a store highlight is refused (409
+    # `product_in_highlights`); true takes the product off the highlights and does it.
+    remove_from_highlights: bool = False
 
     model_config = ConfigDict(str_strip_whitespace=True)
 
