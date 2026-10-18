@@ -9,7 +9,7 @@ check-then-insert race.
 from datetime import UTC, datetime
 from uuid import UUID
 
-from sqlalchemy import and_, not_
+from sqlalchemy import and_, not_, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -284,6 +284,15 @@ def _rule_clause(collection_id: UUID, rule: dict | None, dialect: str, now: date
     if clause is None:
         return None
     return and_(clause, repository.not_excluded(collection_id))
+
+
+def membership_clause(collection: Collection, dialect: str, now: datetime | None = None):
+    """SQL for "this product is shown in this collection": pinned, or matched by the rule and
+    not excluded. The same definition a shopper's read uses, for callers that need the
+    collection's products as a group (e.g. recommendations refresh)."""
+    pinned = repository._pinned(collection.id)
+    matched = _rule_clause(collection.id, collection.rule, dialect, now)
+    return pinned if matched is None else or_(pinned, matched)
 
 
 async def create_collection(db: AsyncSession, data: CollectionCreate) -> Collection:

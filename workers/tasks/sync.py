@@ -414,3 +414,35 @@ async def run_image_renditions_wrapper() -> dict:
 
 
 image_renditions = broker.task(task_name="catalog.image_renditions")(run_image_renditions_wrapper)
+
+
+async def run_recommendations_refresh(db: AsyncSession) -> dict:
+    """Count newly paid orders, fold in views, rebuild trending, refresh stale similar lists.
+    Bounded per run; each step fails alone (see domains/catalog/recommendation_jobs)."""
+    from domains.catalog import recommendation_jobs
+
+    return await recommendation_jobs.run_refresh(db)
+
+
+async def run_recommendations_wrapper() -> dict:
+    async with async_session_factory() as session:
+        try:
+            report = await run_recommendations_refresh(session)
+            await session.commit()
+            return report
+        except Exception as exc:
+            await session.rollback()
+            await ops_service.record_failure(
+                session,
+                "catalog.recommendations_refresh",
+                "sweep",
+                f"{type(exc).__name__}: {exc}",
+                {},
+            )
+            await session.commit()
+            raise
+
+
+recommendations_refresh = broker.task(task_name="catalog.recommendations_refresh")(
+    run_recommendations_wrapper
+)
