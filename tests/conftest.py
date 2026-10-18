@@ -55,6 +55,7 @@ async def _schema():
     import domains.billing.models
     import domains.catalog.artwork_models
     import domains.catalog.models
+    import domains.catalog.search_index  # the Postgres search columns ride on create_all
     import domains.customers.models
     import domains.fulfillment.models
     import domains.inventory.models
