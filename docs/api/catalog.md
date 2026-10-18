@@ -439,9 +439,6 @@ Facets: `tags` (top 20), `options` (per option name, top 12 values; values that 
 Errors: 422 `invalid_search_filter` (too many filters, `option` not `Name:Value`, blank tag, `min_price` above
 `max_price`), 403 `admin_required` for `status` from a non-admin.
 
-On SQLite (the default test database) search is a plain every-word match: same results for ordinary queries, no
-stemming, accents, phrases, ranking or typo tolerance.
-
 ### What is remembered
 
 Each first-page public search adds one to a count for **(day, term)**, and to a second count if it found nothing.
