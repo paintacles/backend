@@ -54,9 +54,9 @@ def description_clean(raw_html: str) -> str:
     return html_to_text(strip_size_guide_table(raw_html))
 
 
-def slug_for(printify_product_id: str, title: str) -> str:
+def slug_for(title: str) -> str:
     base = re.sub(r"[^a-z0-9]+", "-", (title or "product").lower()).strip("-")[:180]
-    return f"{base or 'product'}-{printify_product_id[:6]}"
+    return base or "product"
 
 
 def _canonical(value: object) -> str:
@@ -390,6 +390,8 @@ def present_public(product: Product, rate: FxRate | None = None, currency: str =
     return {
         "id": str(product.id),
         "slug": product.slug,
+        "uid": product.uid,
+        "handle": product.handle,
         "title": product.title,
         "description": product.description,
         "status": product.status.value,
@@ -523,16 +525,12 @@ async def import_printify_product(
     mirror_images: bool = False,
     fetch_artwork: bool = False,
 ) -> tuple[Product, dict]:
-    """Create a product from Printify JSON. Raises SlugConflictError/SkuConflictError."""
-    from domains.catalog.errors import SkuConflictError, SlugConflictError
+    """Create a product from Printify JSON. Raises SkuConflictError."""
+    from domains.catalog.errors import SkuConflictError
 
     norm = normalize_product(raw, size_guide)
     _assert_importable(norm)
-    slug = slug_for(norm["printify_product_id"], norm["title"])
-    if await catalog_repo.slug_exists(db, slug):
-        slug = f"{slug}-{norm['printify_product_id'][6:12]}"
-    if await catalog_repo.slug_exists(db, slug):
-        raise SlugConflictError(slug)
+    slug = slug_for(norm["title"])
     enabled = [v for v in norm["variants"] if v["is_enabled"]]
     taken = await catalog_repo.skus_exist(db, [v["sku"] for v in enabled if v["sku"]])
     if taken:
@@ -556,6 +554,7 @@ async def import_printify_product(
     )
     product = Product(
         slug=slug,
+        uid=await catalog_repo.free_uid(db, Product),
         title=norm["title"],
         description=norm["description_clean"],
         metafields=meta,

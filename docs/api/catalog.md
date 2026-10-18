@@ -5,21 +5,48 @@ Products, variants, images, artwork snapshots, collections, search, recommendati
 **Visibility.** Reads are role-aware. Admins see every product in full,
 including `metafields`. Everyone else sees **only active products**, in the
 storefront view (no provider ids, cost, safety raw, or sync internals).
-Drafts and archived products do not exist for the public: by id or slug they
+Drafts and archived products do not exist for the public: by id or handle they
 return the same 404 `product_not_found` as an unknown product, and the list's
 `total` does not count them. All writes need the admin role (401 without a
 token, 403 for non-admins).
+
+## Handles: `<slug>-<uid>`
+
+Products and collections are addressed in public URLs by a **handle**, for example
+`/products/blue-mug-k3x9q2m7`. Every product and collection has two fields for it:
+
+- `uid`: 8 random characters (`2-9` and `a-z` without `i l o`), always at least one digit and
+  one letter. It is minted once, can never be sent or changed through the API, and is the only
+  part that identifies the item.
+- `slug`: plain words for people and search engines. Admins can change it (`PATCH /products/{id}`
+  or `/collections/{id}`), and it does **not** have to be unique: two products may share one.
+- `handle`: `slug` + `-` + `uid`, the canonical public path segment. It is in every product and
+  collection response, in the storefront view, and in search suggestions.
+
+How a handle is read: the uid is the text after the last hyphen. The slug in front of it is
+ignored, so `old-name-k3x9q2m7`, `anything-k3x9q2m7` and `k3x9q2m7` all return the same item. The
+response's `handle` is the canonical one: **when it differs from the path you asked for, the
+storefront should redirect the visitor** (a 301 for search engines) to the canonical URL. The
+API itself never redirects, so the storefront decides how.
+
+When there is no match, the answer is `404` (`product_not_found` or `collection_not_found`) and
+`error.meta.search_query` holds the handle's words without the uid, for example `blue mug` for
+`blue-mug`, `blue-mug-k3x9q2m7` or a mistyped `blue-mug-k3x9q2`. The storefront should send the
+visitor to a search for that text. It is `null` when nothing is left. Drafts and archived items
+answer exactly like a missing one, so nothing unpublished is revealed.
+
+Imported (Printify) products get their slug from the title, with no suffix.
 
 ## Products
 
 | Method | Path | Auth | Body | Success | Errors |
 |---|---|---|---|---|---|
-| POST | `/products` | admin | `ProductCreate` (slug, title, variants[]) | 201 product | 401/403, 409 `slug_conflict`, `variant_conflict`, 422 |
+| POST | `/products` | admin | `ProductCreate` (slug, title, variants[]) | 201 product | 401/403, 409 `variant_conflict`, 422 |
 | GET | `/products?page=&page_size=&artwork=` | role-aware | none | 200 paginated (public: active only). `artwork=missing\|present` (admin only) keeps products without / with any print file | 403 `admin_required` (public with `artwork`), 422 `validation_error` |
-| GET | `/products/slug/{slug}` | role-aware | none | 200 product | 404 `product_not_found` (also for non-active, public) |
-| GET | `/products/slug/{slug}/storefront` | none | none | 200 public view (active only) | 404 `product_not_found` |
+| GET | `/products/handle/{handle}` | role-aware | none | 200 product | 404 `product_not_found` with `meta.search_query` (also for non-active, public) |
+| GET | `/products/handle/{handle}/storefront` | none | none | 200 public view (active only) | 404 `product_not_found` with `meta.search_query` |
 | GET | `/products/{id}` | role-aware | none | 200 product | 404 `product_not_found` (also for non-active, public) |
-| PATCH | `/products/{id}` | admin | `ProductUpdate` (slug immutable) | 200 product | 401/403, 404, 422 |
+| PATCH | `/products/{id}` | admin | `ProductUpdate` (slug, title, description, metafields; never the uid) | 200 product | 401/403, 404, 422 |
 | POST | `/products/{id}/publish` | admin | none | 200 active | 401/403, 404, 409 `illegal_transition`, 409 `product_not_sellable` |
 | POST | `/products/{id}/archive` | admin | none | 200 archived | 401/403, 404, 409 `illegal_transition` |
 | DELETE | `/products/{id}` | admin | none | 204 (drafts only) | 401/403, 404, 409 `illegal_transition` |
@@ -224,11 +251,11 @@ errors. `artwork_rejected` (422) always means the upload itself is unacceptable.
 
 | Method | Path | Auth | Body | Success | Errors |
 |---|---|---|---|---|---|
-| POST | `/collections` | admin | `CollectionCreate` | 201 | 401/403, 409 `slug_conflict`, 422 |
+| POST | `/collections` | admin | `CollectionCreate` | 201 | 401/403, 422 |
 | GET | `/collections?page=&page_size=` | none | none | 200 paginated | 422 `validation_error` |
 | GET | `/collections/{id}` | none | none | 200 collection | 404 `collection_not_found` |
-| GET | `/collections/slug/{slug}` | none | none | 200 collection | 404 `collection_not_found` |
-| PATCH | `/collections/{id}` | admin | `CollectionUpdate` | 200 collection | 401/403, 404, 409 `slug_conflict` / `collection_change_unconfirmed`, 422 |
+| GET | `/collections/handle/{handle}` | none | none | 200 collection | 404 `collection_not_found` with `meta.search_query` |
+| PATCH | `/collections/{id}` | admin | `CollectionUpdate` | 200 collection | 401/403, 404, 409 `collection_change_unconfirmed`, 422 |
 | DELETE | `/collections/{id}` | admin | none | 204 | 401/403, 404 `collection_not_found` |
 | GET | `/collections/{id}/products?page=&page_size=` | role-aware | none | 200 paginated products | 404, 422 |
 | POST | `/collections/{id}/products` | admin | `{product_id, position?}` | 201 member (200 if already in) | 401/403, 404, 422 |
@@ -267,8 +294,8 @@ counts what the caller cannot see.
 
 `PATCH /collections/{id}` takes any of `slug`, `title`, `rule`, plus `confirm` and
 `pin_current_matches`; at least one of slug, title or rule is required. Slugs are mutable
-(`409 slug_conflict` if taken). **The old slug stops resolving**: there are no redirects, so
-a storefront that changes a slug must update its own links.
+(not unique, see Handles below). Changing it never breaks a link: the uid in the handle is
+what identifies the collection.
 
 `rule` has three states: absent leaves the rule alone, an object sets or replaces it, and an
 explicit `null` removes it (so the collection becomes manual, keeping only its pinned
@@ -319,7 +346,7 @@ again (if it still matches).
 
 ### Deleting
 
-`DELETE /collections/{id}` removes the collection, its pins and its exclusions. The products are untouched.
+Its handle stops resolving (404, with the search hint described above); the slug itself is free to use again.
 Its slug can be reused.
 
 ### Rules
@@ -585,8 +612,8 @@ migration and the Postgres test schema.
 
 ## Currency on storefront reads
 
-Every public product read (`GET /products`, `/products/{id}`, `/products/slug/{slug}`,
-`/products/slug/{slug}/storefront`, collection products) takes `?currency=USD|EUR|GBP|NGN`
+Every public product read (`GET /products`, `/products/{id}`, `/products/handle/{handle}`,
+`/products/handle/{handle}/storefront`, collection products) takes `?currency=USD|EUR|GBP|NGN`
 (default `USD`; anything else is `422 unsupported_currency`, `field: currency`). Admin reads are
 always the USD base.
 
