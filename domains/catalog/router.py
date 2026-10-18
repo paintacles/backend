@@ -21,7 +21,7 @@ from core.security import Role, TokenPayload, verify_token
 from domains.admin import audit
 from domains.admin.deps import current_admin
 from domains.admin.models import Admin
-from domains.catalog import artwork_service, repository, service
+from domains.catalog import artwork_service, repository, search_service, service
 from domains.catalog.artwork_schemas import (
     ProductArtworkResponse,
     UploadGrantRequest,
@@ -58,6 +58,7 @@ from domains.catalog.errors import (
 )
 from domains.catalog.models import ProductStatus
 from domains.catalog.schemas import (
+    INT4_MAX,
     CollectionCreate,
     CollectionExclusionAdd,
     CollectionExclusionResponse,
@@ -72,11 +73,15 @@ from domains.catalog.schemas import (
     ProductCreate,
     ProductResponse,
     ProductUpdate,
+    SearchInsightsResponse,
+    SearchResponse,
+    SuggestResponse,
     VariantAdd,
     VariantOrder,
     VariantResponse,
     VariantUpdate,
 )
+from domains.catalog.search_repository import InvalidFilterError, SearchFilters
 from shared.fx import FxRate
 from shared.storage import r2
 
@@ -188,6 +193,148 @@ async def list_products(
         None if artwork is None else artwork == "present",
     )
     return PaginatedResponse.build([_view(p, is_admin, fx) for p in items], total, params)
+
+
+MAX_SEARCH_TAGS = 4
+MAX_SEARCH_OPTIONS = 3
+
+
+def _search_filters(
+    tag: list[str],
+    option: list[str],
+    min_price: int | None,
+    max_price: int | None,
+    on_sale: bool | None,
+    available: bool | None,
+    status_filter: ProductStatus | None,
+) -> SearchFilters:
+    def bad(message: str) -> AppError:
+        return _error(status.HTTP_422_UNPROCESSABLE_CONTENT, "invalid_search_filter", message)
+
+    if len(tag) > MAX_SEARCH_TAGS:
+        raise bad(f"at most {MAX_SEARCH_TAGS} tag filters")
+    if len(option) > MAX_SEARCH_OPTIONS:
+        raise bad(f"at most {MAX_SEARCH_OPTIONS} option filters")
+    pairs = []
+    for raw in option:
+        name, sep, value = raw.partition(":")
+        if not sep or not name.strip() or not value.strip():
+            raise bad("option filters look like Size:Large")
+        pairs.append((name.strip(), value.strip()))
+    if min_price is not None and max_price is not None and min_price > max_price:
+        raise bad("min_price is above max_price")
+    return SearchFilters(
+        tags=tuple(t.strip() for t in tag),
+        options=tuple(pairs),
+        min_price=min_price,
+        max_price=max_price,
+        on_sale=on_sale,
+        available=available,
+        status=status_filter,
+    )
+
+
+@router.get("/search", response_model=SearchResponse)
+@limit("default")
+async def search_products(
+    request: Request,
+    params: PaginationParams = Depends(pagination),
+    q: str | None = Query(None, max_length=200),
+    tag: list[str] = Query([]),
+    option: list[str] = Query([]),
+    min_price: int | None = Query(None, ge=0, le=INT4_MAX),
+    max_price: int | None = Query(None, ge=0, le=INT4_MAX),
+    on_sale: bool | None = None,
+    available: bool | None = None,
+    sort: Literal["relevance", "newest", "price_asc", "price_desc"] = "relevance",
+    facets: bool = False,
+    product_status: ProductStatus | None = Query(None, alias="status"),
+    db: AsyncSession = Depends(get_db),
+    fx: _Fx = Depends(storefront_currency),
+):
+    """Search products by words, with filters, sorting and optional facet counts.
+
+    Words are stemmed and accent insensitive, `"quotes"` match a phrase, `-word` excludes,
+    `or` widens, the last word also matches as a prefix, and common synonyms (tee, t-shirt)
+    are searched together. If nothing matches exactly the close matches are returned with
+    `fuzzy: true` and, when clear, a corrected `suggestion`. Price filters are in the
+    `currency` asked for, in minor units, on the cheapest buyable variant. The public sees live products only; `status` is admin only.
+    """
+    is_admin = await _optional_admin(request, db) is not None
+    if product_status is not None and not is_admin:
+        raise _error(status.HTTP_403_FORBIDDEN, "admin_required", "status filter is admin only")
+    try:
+        filters = _search_filters(
+            tag,
+            option,
+            min_price,
+            max_price,
+            on_sale,
+            available,
+            product_status if is_admin else ProductStatus.ACTIVE,
+        )
+        result = await search_service.search(
+            db,
+            q,
+            filters,
+            sort,
+            params.page,
+            params.page_size,
+            count_it=not is_admin,
+            with_facets=facets,
+            currency=fx.currency,
+            rate=fx.rate,
+        )
+    except search_service.CurrencyUnavailableError as exc:
+        raise _error(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "currency_unavailable", str(exc)
+        ) from exc
+    except InvalidFilterError as exc:
+        raise _error(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "invalid_search_filter", str(exc)
+        ) from exc
+    page = PaginatedResponse.build(
+        [_view(p, is_admin, fx) for p in result.products], result.total, params
+    )
+    return SearchResponse(
+        **page.model_dump(),
+        query=result.query,
+        sort=sort,
+        fuzzy=result.fuzzy,
+        suggestion=result.suggestion,
+        facets=result.facets,
+    )
+
+
+@router.get("/suggest", response_model=SuggestResponse)
+@limit("default")
+async def suggest_products(
+    request: Request,
+    q: str = Query("", max_length=200),
+    db: AsyncSession = Depends(get_db),
+):
+    """As-you-type suggestions: live products whose title or tags contain the text, and
+    popular searches that start with it. Nothing is counted or remembered."""
+    _ = request
+    return await search_service.suggest(db, q)
+
+
+@router.get("/search/insights", response_model=SearchInsightsResponse)
+@limit("default")
+async def search_insights(
+    request: Request,
+    days: int = Query(30, ge=1, le=730),
+    limit_: int = Query(50, alias="limit", ge=1, le=200),
+    min_count: int = Query(2, ge=1, le=1000),
+    payload: TokenPayload = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """What shoppers search for and what finds nothing, over the last `days` (admin). The data
+    is per-day term counts with no identity; terms searched fewer than `min_count` times are
+    not shown."""
+    _ = request
+    _ = payload
+    return await search_service.insights(db, days, limit_, min_count)
 
 
 # NOTE: slug route precedes the UUID route — Starlette skips non-matching

@@ -368,6 +368,11 @@ def notify_alert_threshold() -> int:
     return _env_int("NOTIFY_ALERT_THRESHOLD", 5, 1, 10_000)
 
 
+def search_log_retention_days() -> int:
+    """How long the anonymous per-day search term counts are kept before the daily purge."""
+    return _env_int("SEARCH_LOG_RETENTION_DAYS", 90, 1, 730)
+
+
 def email_verify_hours() -> int:
     return _env_int("EMAIL_VERIFY_HOURS", 24, 1, 168)
 

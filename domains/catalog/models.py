@@ -8,10 +8,11 @@ money in minor-unit integers, JSONB for variant attributes.
 
 import enum
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 
 from sqlalchemy import (
+    Date,
     DateTime,
     Enum,
     ForeignKey,
@@ -232,6 +233,24 @@ class CollectionExclusion(IdMixin, Base):
     product_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("products.id", ondelete="CASCADE"), nullable=False, index=True
     )
+
+
+class SearchTerm(IdMixin, Base):
+    """How many times a term was searched on a day, and how many of those found nothing.
+
+    Anonymous by construction: a count per (day, term) with no timestamp finer than the day,
+    and nothing about who searched (no account, address, device or session), so a row cannot
+    be traced to a person or stitched into one person's history. Terms that look like personal
+    data are never stored (see search_query.loggable_term). The daily purge drops old days.
+    """
+
+    __tablename__ = "search_terms"
+    __table_args__ = (UniqueConstraint("day", "term", name="uq_search_terms_day_term"),)
+
+    day: Mapped[date] = mapped_column(Date, nullable=False, index=True)
+    term: Mapped[str] = mapped_column(String(64), nullable=False)
+    searches: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    zero_results: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
 
 class CurrencyRate(IdMixin, TimestampMixin, Base):

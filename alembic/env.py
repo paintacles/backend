@@ -63,6 +63,17 @@ _register_models()
 target_metadata = Base.metadata
 
 
+def include_object(obj, name, type_, reflected, compare_to) -> bool:
+    """Product search's generated columns and indexes exist only in PostgreSQL and are not on
+    the ORM model (domains/catalog/search_index.py); without this autogenerate would try to
+    drop them."""
+    from domains.catalog import search_index
+
+    generated_column = type_ == "column" and name in search_index.GENERATED_COLUMNS
+    generated_index = type_ == "index" and name in search_index.GENERATED_INDEXES
+    return not (reflected and (generated_column or generated_index))
+
+
 def run_migrations_offline() -> None:
     context.configure(
         url=config.get_main_option("sqlalchemy.url"),
@@ -71,6 +82,7 @@ def run_migrations_offline() -> None:
         dialect_opts={"paramstyle": "named"},
         compare_type=True,
         compare_server_default=True,
+        include_object=include_object,
     )
     with context.begin_transaction():
         context.run_migrations()
@@ -82,6 +94,7 @@ def do_run_migrations(connection: Connection) -> None:
         target_metadata=target_metadata,
         compare_type=True,
         compare_server_default=True,
+        include_object=include_object,
     )
     with context.begin_transaction():
         context.run_migrations()
