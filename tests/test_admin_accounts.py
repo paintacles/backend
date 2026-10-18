@@ -25,7 +25,7 @@ def _next_code(secret: str) -> str:
     a test needs a later code; exactly one step ahead is always inside the accepted window
     (a longer jump, such as 31 seconds, lands two steps ahead in the last second of a step and
     is refused)."""
-    return totp.code_at(secret, datetime.now().timestamp() + totp.STEP_SECONDS)
+    return totp.code_at(secret, datetime.now(UTC).timestamp() + totp.STEP_SECONDS)
 
 
 def _bearer(token: str) -> dict:

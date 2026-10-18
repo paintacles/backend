@@ -196,8 +196,10 @@ async def for_customer(
     return items, bool(owned)
 
 
-async def trending(db: AsyncSession, limit: int = DEFAULT_LIMIT) -> list[Recommended]:
-    return await _assemble(db, [], limit)
+async def trending(
+    db: AsyncSession, limit: int = DEFAULT_LIMIT, *, exclude: set[UUID] | None = None
+) -> list[Recommended]:
+    return await _assemble(db, [], limit, exclude=exclude)
 
 
 # --- the view beacon --------------------------------------------------------------------

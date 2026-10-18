@@ -45,6 +45,7 @@ from domains.catalog.errors import (
     PositionConflictError,
     PriceChangeUnconfirmedError,
     ProductArchivedError,
+    ProductInHighlightsError,
     ProductIsExcludedError,
     ProductIsPinnedError,
     ProductNotFoundError,
@@ -59,9 +60,11 @@ from domains.catalog.errors import (
 from domains.catalog.models import ProductStatus
 from domains.catalog.schemas import (
     INT4_MAX,
+    ArchiveRequest,
     CollectionCreate,
     CollectionExclusionAdd,
     CollectionExclusionResponse,
+    CollectionImageSet,
     CollectionMemberAdd,
     CollectionMemberOrder,
     CollectionMemberResponse,
@@ -484,17 +487,41 @@ async def publish_product(
 async def archive_product(
     request: Request,
     product_id: UUID,
+    body: ArchiveRequest | None = None,
     admin: Admin = Depends(current_admin),
     db: AsyncSession = Depends(get_db),
 ) -> ProductResponse:
+    """Archive a product (terminal). A store highlight is refused with 409
+    `product_in_highlights` (`meta.position` says where) so the UI can ask the admin; repeat
+    with `{"remove_from_highlights": true}` to take it off the highlights and archive it."""
     _ = request
     try:
-        product = await service.transition(db, product_id, ProductStatus.ARCHIVED)
+        product, removed_from = await service.transition_with_highlights(
+            db,
+            product_id,
+            ProductStatus.ARCHIVED,
+            remove_from_highlights=bool(body and body.remove_from_highlights),
+        )
     except ProductNotFoundError as exc:
         raise _error(status.HTTP_404_NOT_FOUND, "product_not_found", str(exc)) from exc
     except IllegalStatusTransitionError as exc:
         raise _error(status.HTTP_409_CONFLICT, "illegal_transition", str(exc)) from exc
-    await audit.record(db, admin, "product_archived", "product", product_id)
+    except ProductInHighlightsError as exc:
+        raise AppError(
+            status.HTTP_409_CONFLICT,
+            "product_in_highlights",
+            str(exc),
+            meta={"position": exc.position},
+        ) from exc
+    await audit.record(
+        db,
+        admin,
+        "product_archived",
+        "product",
+        product_id,
+        removed_from_highlights=True if removed_from is not None else None,
+        highlight_position=removed_from,
+    )
     return product
 
 
@@ -631,7 +658,9 @@ async def update_variant(
 ) -> VariantResponse:
     _ = request
     try:
-        variant = await service.update_variant(db, variant_id, body, actor=f"admin:{admin.id}")
+        variant, removed_from = await service.update_variant_with_highlights(
+            db, variant_id, body, actor=f"admin:{admin.id}"
+        )
     except VariantNotFoundError as exc:
         raise _error(status.HTTP_404_NOT_FOUND, "variant_not_found", str(exc)) from exc
     except ProductArchivedError as exc:
@@ -658,10 +687,28 @@ async def update_variant(
         ) from exc
     except InvalidVariantError as exc:
         raise _error(status.HTTP_422_UNPROCESSABLE_CONTENT, "invalid_variant", str(exc)) from exc
-    changed = sorted(body.model_fields_set - {"reason", "confirmed", "allow_below_cost"})
+    except ProductInHighlightsError as exc:
+        raise AppError(
+            status.HTTP_409_CONFLICT,
+            "product_in_highlights",
+            str(exc),
+            meta={"position": exc.position},
+        ) from exc
+    changed = sorted(
+        body.model_fields_set
+        - {"reason", "confirmed", "allow_below_cost", "remove_from_highlights"}
+    )
     if changed:
         await audit.record(
-            db, admin, "variant_updated", "variant", variant_id, fields=changed, reason=body.reason
+            db,
+            admin,
+            "variant_updated",
+            "variant",
+            variant_id,
+            fields=changed,
+            reason=body.reason,
+            removed_from_highlights=True if removed_from is not None else None,
+            highlight_position=removed_from,
         )
     return variant
 
@@ -1082,6 +1129,53 @@ async def delete_collection(
     except CollectionNotFoundError as exc:
         raise _error(status.HTTP_404_NOT_FOUND, "collection_not_found", str(exc)) from exc
     await audit.record(db, admin, "collection_deleted", "collection", collection_id, slug=slug)
+
+
+@router.put("/collections/{collection_id}/images/{slot}", response_model=CollectionResponse)
+@limit("default")
+async def set_collection_image(
+    request: Request,
+    collection_id: UUID,
+    slot: Literal["banner", "card"],
+    body: CollectionImageSet,
+    admin: Admin = Depends(current_admin),
+    db: AsyncSession = Depends(get_db),
+) -> CollectionResponse:
+    """Set or replace the collection's `banner` (its own page) or `card` (the tile on the home
+    and collections pages). `alt` is required. Resized copies fill in shortly after; until then
+    clients use `url`. Answers with the whole collection."""
+    _ = request
+    try:
+        await service.set_collection_image(db, collection_id, slot, body)
+        collection = await service.get_collection(db, collection_id)
+    except CollectionNotFoundError as exc:
+        raise _error(status.HTTP_404_NOT_FOUND, "collection_not_found", str(exc)) from exc
+    await audit.record(
+        db, admin, "collection_image_set", "collection", collection_id, slot=slot, alt=body.alt
+    )
+    return collection
+
+
+@router.delete("/collections/{collection_id}/images/{slot}", status_code=204)
+@limit("default")
+async def remove_collection_image(
+    request: Request,
+    collection_id: UUID,
+    slot: Literal["banner", "card"],
+    admin: Admin = Depends(current_admin),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    """Clear a slot, so its fallback applies again (card: the first product's picture; banner:
+    the card). Clearing an empty slot is fine."""
+    _ = request
+    try:
+        removed = await service.remove_collection_image(db, collection_id, slot)
+    except CollectionNotFoundError as exc:
+        raise _error(status.HTTP_404_NOT_FOUND, "collection_not_found", str(exc)) from exc
+    if removed:
+        await audit.record(
+            db, admin, "collection_image_removed", "collection", collection_id, slot=slot
+        )
 
 
 @router.post("/media/upload-grant", response_model=UploadGrantResponse)

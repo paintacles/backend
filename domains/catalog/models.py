@@ -10,8 +10,10 @@ import enum
 import uuid
 from datetime import date, datetime
 from decimal import Decimal
+from typing import ClassVar
 
 from sqlalchemy import (
+    CheckConstraint,
     Date,
     DateTime,
     Enum,
@@ -206,6 +208,9 @@ class Collection(IdMixin, TimestampMixin, Base):
     # service sets them).
     member_count: int = 0
     exclusion_count: int = 0
+    # The banner and card pictures to show, with fallbacks applied (see service._with_images).
+    banner: ClassVar[dict | None] = None
+    card: ClassVar[dict | None] = None
 
     @property
     def smart(self) -> bool:
@@ -255,6 +260,56 @@ class CollectionExclusion(IdMixin, Base):
     )
     product_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("products.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+
+
+COLLECTION_IMAGE_SLOTS = ("banner", "card")
+HIGHLIGHT_LIMIT = 8
+
+
+class CollectionImage(IdMixin, TimestampMixin, Base):
+    """A collection's own picture for one slot: `banner` (top of its page) or `card` (the tile
+    on the home and collections pages). One row per slot. Resized by the same sweep as product
+    images (see image_service), so the rendition columns mean the same thing here."""
+
+    __tablename__ = "collection_images"
+    __table_args__ = (
+        UniqueConstraint("collection_id", "slot", name="uq_collection_images_slot"),
+        CheckConstraint("slot IN ('banner', 'card')", name="slot"),
+    )
+
+    collection_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("collections.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    slot: Mapped[str] = mapped_column(String(16), nullable=False)
+    url: Mapped[str] = mapped_column(Text, nullable=False)
+    alt: Mapped[str] = mapped_column(String(255), nullable=False)
+    width_px: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    height_px: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    renditions: Mapped[list] = mapped_column(JSONB, nullable=False, server_default="[]")
+    rendition_status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="pending", server_default="pending", index=True
+    )
+    rendition_error: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    rendition_attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+
+
+class StoreHighlight(IdMixin, Base):
+    """One of the (at most 8) products an admin picked for the storefront's highlight spots.
+
+    The database itself holds the limit: positions run 0..7 and each is used once, and a
+    product appears once."""
+
+    __tablename__ = "store_highlights"
+    __table_args__ = (
+        CheckConstraint(f"position >= 0 AND position < {HIGHLIGHT_LIMIT}", name="position"),
+    )
+
+    position: Mapped[int] = mapped_column(Integer, nullable=False, unique=True)
+    product_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("products.id", ondelete="CASCADE"), nullable=False, unique=True
     )
 
 

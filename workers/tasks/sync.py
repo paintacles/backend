@@ -108,9 +108,10 @@ async def run_printify_availability_sweep(
                 linked.append((checked, p.id, str(printify_id)))
     linked.sort(key=lambda item: (item[0], str(item[1])))
     if not linked:
-        return {"swept": 0, "flags_changed": 0, "levels_written": 0, "failed": 0}
+        return {"swept": 0, "flags_changed": 0, "levels_written": 0, "failed": 0, "warnings": []}
     adapter = registry.get("printify")  # fail fast → caller dead-letters
     swept = flags_changed = levels_written = failed = 0
+    warnings: list[dict] = []
 
     async def dead_letter(product_id: object, exc: Exception) -> None:
         await ops_service.record_failure(
@@ -144,6 +145,7 @@ async def run_printify_availability_sweep(
             report = await printify_sync.apply_availability_sync(db, product, raw)
             flags_changed += report["flags_changed"]
             levels_written += report["levels_written"]
+            warnings.extend(report["warnings"])
         except Exception as exc:  # noqa: BLE001 — boundary: per-product dead letter
             failed += 1
             await dead_letter(product_id, exc)
@@ -153,6 +155,7 @@ async def run_printify_availability_sweep(
         "flags_changed": flags_changed,
         "levels_written": levels_written,
         "failed": failed,
+        "warnings": warnings,
     }
 
 
@@ -327,13 +330,16 @@ OUTBOX_RETENTION = timedelta(days=14)
 
 async def run_purge_outbox(db: AsyncSession) -> dict:
     """The daily clean-up of data that should not be kept: finished outbox rows past retention
-    (they hold rendered emails) and search term counts past theirs. Flushes only."""
-    from core.config import search_log_retention_days
+    (they hold rendered emails), search term counts past theirs and sync warnings read long ago. Flushes only."""
+    from core.config import search_log_retention_days, sync_warning_retention_days
     from domains.catalog import search_repository
 
     return {
         "purged": await ops_service.purge_finished(db, OUTBOX_RETENTION),
         "search_terms_purged": await search_repository.purge_terms(db, search_log_retention_days()),
+        "sync_warnings_purged": await ops_service.purge_read_warnings(
+            db, datetime.now(UTC) - timedelta(days=sync_warning_retention_days())
+        ),
     }
 
 
