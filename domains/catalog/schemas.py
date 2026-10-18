@@ -398,11 +398,12 @@ class CollectionResponse(BaseModel):
     slug: str
     title: str
     # manual: no rule. smart: a rule and no pinned members. hybrid: a rule plus pinned members,
-    # which are always shown first and then the products the rule matches.
+    # which are always shown first and then the products the rule matches (less any excluded).
     kind: Literal["manual", "smart", "hybrid"]
     smart: bool  # has a rule (smart or hybrid)
     rule: dict | None
     member_count: int  # pinned members only; rule matches are not counted
+    exclusion_count: int  # products the rule is told never to show
     created_at: datetime
     updated_at: datetime
 
@@ -424,3 +425,14 @@ class CollectionMemberOrder(BaseModel):
     """The complete new order of a collection's pinned members, first to last."""
 
     product_ids: list[UUID] = Field(..., min_length=1, max_length=5000)
+
+
+class CollectionExclusionAdd(BaseModel):
+    product_id: UUID
+
+
+class CollectionExclusionResponse(BaseModel):
+    collection_id: UUID
+    product_id: UUID
+    slug: str
+    title: str

@@ -10,12 +10,14 @@ from decimal import Decimal
 from uuid import UUID
 
 from sqlalchemy import ColumnElement, and_, case, exists, func, or_, select
+from sqlalchemy import delete as sql_delete
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from domains.catalog.artwork_models import ArtworkAsset
 from domains.catalog.models import (
     Collection,
+    CollectionExclusion,
     CollectionMember,
     CurrencyRate,
     CurrencyRateChange,
@@ -230,6 +232,75 @@ def _pinned(collection_id: UUID) -> ColumnElement[bool]:
     return exists().where(
         CollectionMember.collection_id == collection_id, CollectionMember.product_id == Product.id
     )
+
+
+def not_excluded(collection_id: UUID) -> ColumnElement[bool]:
+    """The product is not on this collection's exclusion list."""
+    return ~exists().where(
+        CollectionExclusion.collection_id == collection_id,
+        CollectionExclusion.product_id == Product.id,
+    )
+
+
+async def get_exclusion(
+    db: AsyncSession, collection_id: UUID, product_id: UUID
+) -> CollectionExclusion | None:
+    return (
+        await db.execute(
+            select(CollectionExclusion).where(
+                CollectionExclusion.collection_id == collection_id,
+                CollectionExclusion.product_id == product_id,
+            )
+        )
+    ).scalar_one_or_none()
+
+
+async def delete_exclusion(db: AsyncSession, collection_id: UUID, product_id: UUID) -> bool:
+    exclusion = await get_exclusion(db, collection_id, product_id)
+    if exclusion is None:
+        return False
+    await db.delete(exclusion)
+    await db.flush()
+    return True
+
+
+async def list_exclusions(
+    db: AsyncSession, collection_id: UUID, limit: int, offset: int
+) -> tuple[list[tuple[CollectionExclusion, Product]], int]:
+    where = CollectionExclusion.collection_id == collection_id
+    rows = (
+        await db.execute(
+            select(CollectionExclusion, Product)
+            .join(Product, Product.id == CollectionExclusion.product_id)
+            .where(where)
+            .order_by(Product.title, Product.id)
+            .limit(limit)
+            .offset(offset)
+        )
+    ).all()
+    total = await db.scalar(select(func.count()).select_from(CollectionExclusion).where(where))
+    return [(e, p) for e, p in rows], total or 0
+
+
+async def exclusion_counts(db: AsyncSession, collection_ids: list[UUID]) -> dict[UUID, int]:
+    if not collection_ids:
+        return {}
+    rows = await db.execute(
+        select(CollectionExclusion.collection_id, func.count())
+        .where(CollectionExclusion.collection_id.in_(collection_ids))
+        .group_by(CollectionExclusion.collection_id)
+    )
+    return {collection_id: n for collection_id, n in rows.all()}
+
+
+async def delete_collection(db: AsyncSession, collection: Collection) -> None:
+    """Remove the collection with its pins and exclusions (explicitly, so it does not depend
+    on the database enforcing the foreign keys' cascade)."""
+    await db.execute(
+        sql_delete(CollectionExclusion).where(CollectionExclusion.collection_id == collection.id)
+    )
+    await db.delete(collection)
+    await db.flush()
 
 
 async def list_collection_products(

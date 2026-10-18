@@ -164,6 +164,36 @@ class MemberOrderMismatchError(Exception):
         super().__init__("product_ids must list every pinned member of the collection exactly once")
 
 
+class CollectionHasNoRuleError(Exception):
+    def __init__(self, collection_id: UUID) -> None:
+        super().__init__(
+            f"collection {collection_id} has no rule, so there is nothing to exclude a "
+            "product from: unpin it instead"
+        )
+        self.collection_id = collection_id
+
+
+class ProductIsPinnedError(Exception):
+    def __init__(self, collection_id: UUID, product_id: UUID) -> None:
+        super().__init__(
+            f"product {product_id} is pinned to collection {collection_id}: unpin it before "
+            "excluding it"
+        )
+
+
+class ProductIsExcludedError(Exception):
+    def __init__(self, collection_id: UUID, product_id: UUID) -> None:
+        super().__init__(
+            f"product {product_id} is excluded from collection {collection_id}: remove the "
+            "exclusion before pinning it"
+        )
+
+
+class ExclusionNotFoundError(Exception):
+    def __init__(self, collection_id: UUID, product_id: UUID) -> None:
+        super().__init__(f"product {product_id} is not excluded from collection {collection_id}")
+
+
 class MemberNotFoundError(Exception):
     def __init__(self, collection_id: UUID, product_id: UUID) -> None:
         super().__init__(f"product {product_id} is not in collection {collection_id}")

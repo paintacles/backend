@@ -177,9 +177,11 @@ class Collection(IdMixin, TimestampMixin, Base):
         order_by="CollectionMember.position",
     )
 
-    # Pinned-member count, filled in by the service whenever a collection is returned
-    # (not a column, and not kept fresh: read it right after the service sets it).
+    # Pinned-member and excluded-product counts, filled in by the service whenever a
+    # collection is returned (not columns, and not kept fresh: read them right after the
+    # service sets them).
     member_count: int = 0
+    exclusion_count: int = 0
 
     @property
     def smart(self) -> bool:
@@ -209,6 +211,27 @@ class CollectionMember(IdMixin, Base):
     position: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
     collection: Mapped[Collection] = relationship(back_populates="members")
+
+
+class CollectionExclusion(IdMixin, Base):
+    """A product a rule-driven collection never shows, whatever its rule matches.
+
+    The mirror image of a pinned member, and the two exclude each other: a product is
+    pinned, excluded, or neither. Rows are kept when the rule is removed (they do nothing
+    without one) so putting a rule back restores the same collection.
+    """
+
+    __tablename__ = "collection_exclusions"
+    __table_args__ = (
+        UniqueConstraint("collection_id", "product_id", name="uq_collection_exclusions_pair"),
+    )
+
+    collection_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("collections.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    product_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("products.id", ondelete="CASCADE"), nullable=False, index=True
+    )
 
 
 class CurrencyRate(IdMixin, TimestampMixin, Base):
