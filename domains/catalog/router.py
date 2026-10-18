@@ -62,6 +62,7 @@ from domains.catalog.schemas import (
     CollectionCreate,
     CollectionExclusionAdd,
     CollectionExclusionResponse,
+    CollectionImageSet,
     CollectionMemberAdd,
     CollectionMemberOrder,
     CollectionMemberResponse,
@@ -1082,6 +1083,53 @@ async def delete_collection(
     except CollectionNotFoundError as exc:
         raise _error(status.HTTP_404_NOT_FOUND, "collection_not_found", str(exc)) from exc
     await audit.record(db, admin, "collection_deleted", "collection", collection_id, slug=slug)
+
+
+@router.put("/collections/{collection_id}/images/{slot}", response_model=CollectionResponse)
+@limit("default")
+async def set_collection_image(
+    request: Request,
+    collection_id: UUID,
+    slot: Literal["banner", "card"],
+    body: CollectionImageSet,
+    admin: Admin = Depends(current_admin),
+    db: AsyncSession = Depends(get_db),
+) -> CollectionResponse:
+    """Set or replace the collection's `banner` (its own page) or `card` (the tile on the home
+    and collections pages). `alt` is required. Resized copies fill in shortly after; until then
+    clients use `url`. Answers with the whole collection."""
+    _ = request
+    try:
+        await service.set_collection_image(db, collection_id, slot, body)
+        collection = await service.get_collection(db, collection_id)
+    except CollectionNotFoundError as exc:
+        raise _error(status.HTTP_404_NOT_FOUND, "collection_not_found", str(exc)) from exc
+    await audit.record(
+        db, admin, "collection_image_set", "collection", collection_id, slot=slot, alt=body.alt
+    )
+    return collection
+
+
+@router.delete("/collections/{collection_id}/images/{slot}", status_code=204)
+@limit("default")
+async def remove_collection_image(
+    request: Request,
+    collection_id: UUID,
+    slot: Literal["banner", "card"],
+    admin: Admin = Depends(current_admin),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    """Clear a slot, so its fallback applies again (card: the first product's picture; banner:
+    the card). Clearing an empty slot is fine."""
+    _ = request
+    try:
+        removed = await service.remove_collection_image(db, collection_id, slot)
+    except CollectionNotFoundError as exc:
+        raise _error(status.HTTP_404_NOT_FOUND, "collection_not_found", str(exc)) from exc
+    if removed:
+        await audit.record(
+            db, admin, "collection_image_removed", "collection", collection_id, slot=slot
+        )
 
 
 @router.post("/media/upload-grant", response_model=UploadGrantResponse)

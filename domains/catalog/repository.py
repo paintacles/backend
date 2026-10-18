@@ -18,10 +18,12 @@ from domains.catalog.artwork_models import ArtworkAsset
 from domains.catalog.models import (
     Collection,
     CollectionExclusion,
+    CollectionImage,
     CollectionMember,
     CurrencyRate,
     CurrencyRateChange,
     Product,
+    ProductImage,
     ProductStatus,
     Variant,
     VariantPriceChange,
@@ -292,11 +294,72 @@ async def exclusion_counts(db: AsyncSession, collection_ids: list[UUID]) -> dict
     return {collection_id: n for collection_id, n in rows.all()}
 
 
+async def collection_images(
+    db: AsyncSession, collection_ids: list[UUID]
+) -> dict[tuple[UUID, str], CollectionImage]:
+    """Own pictures of these collections, by (collection, slot): one query."""
+    if not collection_ids:
+        return {}
+    rows = (
+        await db.execute(
+            select(CollectionImage).where(CollectionImage.collection_id.in_(collection_ids))
+        )
+    ).scalars()
+    return {(row.collection_id, row.slot): row for row in rows}
+
+
+async def get_collection_image(
+    db: AsyncSession, collection_id: UUID, slot: str
+) -> CollectionImage | None:
+    return (
+        await db.execute(
+            select(CollectionImage).where(
+                CollectionImage.collection_id == collection_id, CollectionImage.slot == slot
+            )
+        )
+    ).scalar_one_or_none()
+
+
+async def first_member_image(
+    db: AsyncSession, collection_id: UUID, rule: ColumnElement[bool] | None
+) -> ProductImage | None:
+    """The first picture of the collection's first live product that has one, in the order
+    shoppers see the collection (pinned members first, then rule matches newest first). One
+    query; callers ask only for collections that have no picture of their own."""
+    pin = and_(
+        CollectionMember.collection_id == collection_id, CollectionMember.product_id == Product.id
+    )
+    query = select(ProductImage).join(Product, Product.id == ProductImage.product_id)
+    if rule is None:
+        query = query.join(CollectionMember, pin)
+    else:
+        query = query.outerjoin(CollectionMember, pin).where(
+            or_(CollectionMember.id.is_not(None), rule)
+        )
+    return (
+        await db.execute(
+            query.where(Product.status == ProductStatus.ACTIVE)
+            .order_by(
+                case((CollectionMember.id.is_(None), 1), else_=0),
+                CollectionMember.position,
+                Product.created_at.desc(),
+                Product.id.desc(),
+                ProductImage.position,
+                ProductImage.id,
+            )
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+
+
 async def delete_collection(db: AsyncSession, collection: Collection) -> None:
     """Remove the collection with its pins and exclusions (explicitly, so it does not depend
     on the database enforcing the foreign keys' cascade)."""
     await db.execute(
         sql_delete(CollectionExclusion).where(CollectionExclusion.collection_id == collection.id)
+    )
+    await db.execute(
+        sql_delete(CollectionImage).where(CollectionImage.collection_id == collection.id)
     )
     await db.delete(collection)
     await db.flush()

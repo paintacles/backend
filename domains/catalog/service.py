@@ -41,6 +41,7 @@ from domains.catalog.errors import (
 from domains.catalog.models import (
     Collection,
     CollectionExclusion,
+    CollectionImage,
     CollectionMember,
     Product,
     ProductImage,
@@ -51,6 +52,7 @@ from domains.catalog.models import (
 from domains.catalog.schemas import (
     MAX_ATTRIBUTES_BYTES,
     CollectionCreate,
+    CollectionImageSet,
     CollectionUpdate,
     ImageCreate,
     ProductCreate,
@@ -267,15 +269,88 @@ def _dialect(db: AsyncSession) -> str:
     return db.get_bind().dialect.name
 
 
+def _image_view(slot: str, row: CollectionImage | ProductImage, source: str) -> dict:
+    return {
+        "slot": slot,
+        "url": row.url,
+        "alt": row.alt,
+        "width": row.width_px,
+        "height": row.height_px,
+        "renditions": row.renditions or [],
+        "source": source,
+    }
+
+
+async def _with_images(db: AsyncSession, *collections: Collection) -> None:
+    """Give each collection the banner and card to show. Own pictures come in one query. A
+    collection with no card falls back to its first product's picture (one query for it), and
+    a banner falls back to the card, so a page always has something once it has any product
+    with a picture."""
+    own = await repository.collection_images(db, [c.id for c in collections])
+    for collection in collections:
+        banner, card = own.get((collection.id, "banner")), own.get((collection.id, "card"))
+        product = None
+        if card is None:
+            rule = _rule_clause(collection.id, collection.rule, _dialect(db))
+            product = await repository.first_member_image(db, collection.id, rule)
+        if card is not None:
+            card_view = _image_view("card", card, "own")
+        elif product is not None:
+            card_view = _image_view("card", product, "product")
+        else:
+            card_view = None
+        if banner is not None:
+            banner_view = _image_view("banner", banner, "own")
+        elif card is not None:
+            banner_view = _image_view("banner", card, "card")
+        elif product is not None:
+            banner_view = _image_view("banner", product, "product")
+        else:
+            banner_view = None
+        collection.card, collection.banner = card_view, banner_view
+
+
 async def _with_counts(db: AsyncSession, *collections: Collection) -> None:
-    """Stamp each collection with its pinned-member count (which also decides its kind) and
-    its exclusion count."""
+    """Stamp each collection with its pinned-member count (which also decides its kind), its
+    exclusion count and the pictures to show."""
     ids = [c.id for c in collections]
     pinned = await repository.member_counts(db, ids)
     excluded = await repository.exclusion_counts(db, ids)
     for collection in collections:
         collection.member_count = pinned.get(collection.id, 0)
         collection.exclusion_count = excluded.get(collection.id, 0)
+    await _with_images(db, *collections)
+
+
+async def set_collection_image(
+    db: AsyncSession, collection_id: UUID, slot: str, data: CollectionImageSet
+) -> CollectionImage:
+    """Set (or replace) one slot. A replaced picture starts over: its resized copies are
+    cleared and rebuilt from the new source."""
+    collection = await _locked_collection(db, collection_id)
+    row = await repository.get_collection_image(db, collection.id, slot)
+    if row is None:
+        row = CollectionImage(collection_id=collection.id, slot=slot, url=data.url, alt=data.alt)
+    row.url, row.alt = data.url, data.alt
+    row.width_px = row.height_px = None
+    row.renditions = []
+    row.rendition_status = "pending"
+    row.rendition_error = None
+    row.rendition_attempts = 0
+    await repository.save(db, row)
+    await image_service.kick(db)
+    return row
+
+
+async def remove_collection_image(db: AsyncSession, collection_id: UUID, slot: str) -> bool:
+    """Clear one slot (the fallback applies again). False when there was nothing to clear."""
+    collection = await _locked_collection(db, collection_id)
+    row = await repository.get_collection_image(db, collection.id, slot)
+    if row is None:
+        return False
+    await db.delete(row)
+    await db.flush()
+    return True
 
 
 def _rule_clause(collection_id: UUID, rule: dict | None, dialect: str, now: datetime | None = None):
