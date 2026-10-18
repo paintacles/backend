@@ -32,6 +32,7 @@ class TemplateMeta(NamedTuple):
 
 _NAME = {"name": "there"}
 _LINK = {"link": ""}
+_PROMO = {"description": "", "link": "", "unsubscribe_url": ""}
 
 TEMPLATE_META: dict[str, TemplateMeta] = {
     "order_confirmation": TemplateMeta(
@@ -65,6 +66,14 @@ TEMPLATE_META: dict[str, TemplateMeta] = {
     "account_locked": TemplateMeta(CUSTOMER, ACCOUNT_SECURITY, True, _NAME),
     "account_data_exported": TemplateMeta(CUSTOMER, ACCOUNT_SECURITY, True, _NAME),
     "account_deleted": TemplateMeta(CUSTOMER, ACCOUNT_SECURITY, True, _NAME),
+    # Promotional mail: opt-in (the customer's marketing choice), never mandatory, and each message
+    # carries its own way out.
+    "promotion_announcement": TemplateMeta(CUSTOMER, MARKETING, False, {**_NAME, **_PROMO}),
+    "promotion_reminder": TemplateMeta(
+        CUSTOMER, MARKETING, False, {**_NAME, **_PROMO, "ending": False}
+    ),
+    "reward_issued": TemplateMeta(CUSTOMER, MARKETING, False, {**_NAME, **_PROMO}),
+    "egg_discovered": TemplateMeta(CUSTOMER, MARKETING, False, {**_NAME, **_PROMO, "place": ""}),
     "admin_invite": TemplateMeta(STAFF, ADMIN, True, {**_NAME, **_LINK, "invited_by": ""}),
     "admin_mfa_reset": TemplateMeta(STAFF, ADMIN, True, {**_NAME, **_LINK}),
     "admin_password_reset": TemplateMeta(STAFF, ADMIN, True, {**_NAME, **_LINK}),

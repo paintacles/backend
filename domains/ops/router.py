@@ -209,3 +209,19 @@ async def pull_expire_promotions(
     from workers.tasks.sync import run_expire_promotions
 
     return await run_expire_promotions(db)
+
+
+@router.post("/sync/promotion-rewards", response_model=dict)
+@limit("default")
+async def pull_promotion_rewards(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    x_task_secret: str | None = Header(None, alias="X-Task-Secret"),
+) -> dict:
+    """Serverless mirror of the quarter-hourly sweep for loyalty coupons, hidden finds,
+    promotion announcements and reminders."""
+    _ = request
+    _require_pull_secret(x_task_secret)
+    from workers.tasks.sync import run_promotion_rewards
+
+    return await run_promotion_rewards(db)

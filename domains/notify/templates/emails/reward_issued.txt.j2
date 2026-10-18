@@ -1,0 +1,16 @@
+{% set subject = "A reward for you: " ~ value %}
+{% set preheader = "Thank you for shopping with us. Your reward is saved in your account." %}
+Hi {{ name }}, thank you for shopping with us. Here is {{ title }}: {{ value }}.
+{% if description %}
+{{ description }}
+{% endif %}
+
+It is saved in your account, only for you. Use the code {{ code }} at checkout before {{ ends_on }}.
+{% if link|safe_url %}
+
+{{ link|safe_url }}
+{% endif %}
+{% if unsubscribe_url|safe_url %}
+
+Stop these emails: {{ unsubscribe_url|safe_url }}
+{% endif %}

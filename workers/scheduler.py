@@ -45,6 +45,10 @@ async def main() -> None:
     # Ended promotions and unused coupons past their expiry are marked expired (status only).
     # Serverless mirror: POST /internal/sync/expire-promotions.
     await sync.expire_promotions.schedule_by_cron(source, "45 4 * * *")
+    # Loyalty coupons, hidden finds, promotion announcements and reminders. Bounded batches, so
+    # a large audience is reached over several runs. Serverless mirror:
+    # POST /internal/sync/promotion-rewards.
+    await sync.promotion_rewards.schedule_by_cron(source, "3,18,33,48 * * * *")
     # Recommendations: count newly paid orders, fold in views, rebuild trending, refresh stale
     # similar lists. Bounded per run; minutes chosen to miss the :00/:15 sweeps above.
     # Serverless mirror: POST /internal/sync/recommendations.

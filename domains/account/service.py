@@ -142,6 +142,7 @@ async def export_data(db: AsyncSession, customer_id: UUID, password: str) -> dic
             "preferred_currency": customer.preferred_currency,
             "marketing_emails": customer.marketing_emails,
             "marketing_consent_at": _iso(customer.marketing_consent_at),
+            "birthday_month": customer.birthday_month,
             "created_at": _iso(customer.created_at),
         },
         "email_preferences": email_preferences,
@@ -315,6 +316,8 @@ async def delete_account(db: AsyncSession, customer_id: UUID, password: str) -> 
 
     customer.email = f"deleted-{customer.id.hex}@deleted.invalid"
     customer.password_hash = "!"  # matches no password
+    customer.birthday_month = None
+    customer.birthday_set_at = None
     customer.first_name = None
     customer.last_name = None
     customer.phone = "-"

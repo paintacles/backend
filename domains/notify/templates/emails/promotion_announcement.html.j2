@@ -1,0 +1,19 @@
+{% extends "layouts/message.html.j2" %}
+{% import "macros/ui.html.j2" as ui with context %}
+{% set eyebrow = "An offer for you" %}
+{% set heading = title %}
+{% set action_label = "Shop now" %}
+{% set action_url = link|safe_url %}
+{% block body %}
+{% call ui.paragraph() %}Hi {{ name }}, here is {{ title }}: {{ value }}.{% endcall %}
+{% if description %}
+{% call ui.paragraph() %}{{ description }}{% endcall %}
+{% endif %}
+{% call ui.paragraph() %}Use the code <strong>{{ code }}</strong> at checkout. It ends on {{ ends_on }}.{% endcall %}
+{% endblock %}
+{% block after_action %}
+{% if unsubscribe_url|safe_url %}
+{{ ui.spacer(28) }}
+{% call ui.meta() %}Do not want offers like this? {% call ui.link(unsubscribe_url|safe_url) %}Stop these emails{% endcall %}.{% endcall %}
+{% endif %}
+{% endblock %}
