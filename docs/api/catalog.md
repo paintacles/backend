@@ -347,6 +347,42 @@ The database evaluates the rule and pages the result, so reading a smart collect
 the same however large the catalog is, and membership is always current (nothing is stored).
 A stored rule that no longer validates matches nothing.
 
+## Audit trail
+
+Every catalog write by an admin leaves one row in the admin audit log, in the same transaction as the
+write, naming the acting admin (id and email). A refused or no-op call (a 409 awaiting `confirm`, a 404, a
+repeat that changes nothing) leaves none. `target` is the row's `target_type` and `target_id`; `meta` holds
+the extra fields shown.
+
+| Action | Target | Meta |
+|---|---|---|
+| `product_created` | product | `slug` |
+| `product_updated` | product | `fields` (the fields sent) |
+| `product_published` | product | |
+| `product_archived` | product | |
+| `product_deleted` | product | |
+| `product_image_added` | product | `image_id`, `url` |
+| `image_renditions_rebuilt` | product | `queued` |
+| `variant_added` | variant | `product_id`, `sku` |
+| `variant_updated` | variant | `fields`, `reason` |
+| `variants_reordered` | product | |
+| `variant_deleted` | variant | |
+| `product_artwork_uploaded` | product | `placement`, `content_type`, `bytes` |
+| `artwork_upload_granted` | product | `grant_id`, `content_type`, `placement` |
+| `artwork_upload_finalized` | product | `asset_id`, `placement`, `created` |
+| `collection_created` | collection | `slug` |
+| `collection_updated` | collection | `changed` (slug, title, rule), `kind` (after the change), `slug`, `pinned_matches` (when `pin_current_matches` was used) |
+| `collection_deleted` | collection | `slug` |
+| `collection_product_added` | collection | `product_id` |
+| `collection_product_removed` | collection | `product_id` |
+| `collection_products_reordered` | collection | `count` |
+| `collection_product_excluded` | collection | `product_id` |
+| `collection_exclusion_removed` | collection | `product_id` |
+
+A test (`tests/test_catalog_audit.py`) fails if a new catalog write route does not take the acting admin, so
+this list stays complete. Search records nothing in the audit log: it is a read, and the anonymous term counts
+are described under Search.
+
 ## Search
 
 Full-text product search that runs in the database (PostgreSQL full text and trigrams): no search service to
