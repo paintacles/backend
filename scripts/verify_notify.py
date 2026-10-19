@@ -15,11 +15,12 @@ except FileNotFoundError:
     pass
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import domains.ops.models  # noqa: F401  (the send task clears resolved dead letters)
 from core.base import Base
 from core.db import async_session_factory, engine
 from domains.notify import service as notify_service
+from domains.notify.rendering import render
 from shared.notify import TestNotifier, notifier_from_env
-from shared.notify_templates import render
 
 failures = []
 
@@ -36,7 +37,7 @@ async def main() -> None:
     )
     check(
         "template renders + escapes",
-        subject == "Order P-1 confirmed" and "&lt;Ama&gt;" in html,
+        subject == "Payment received for order P-1" and "&lt;Ama&gt;" in html,
         subject,
     )
     try:

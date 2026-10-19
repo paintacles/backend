@@ -67,7 +67,9 @@ class FakeBucket:
     def delete_object(self, key: str) -> None:
         self.objects.pop(key, None)
 
-    def put_bytes(self, key: str, data: bytes, content_type: str) -> None:
+    def put_bytes(
+        self, key: str, data: bytes, content_type: str, cache_control: str | None = None
+    ) -> None:
         self.put(key, data, content_type)
 
     def install(self, monkeypatch) -> FakeBucket:

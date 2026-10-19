@@ -1,0 +1,15 @@
+{% extends "layouts/message.html.j2" %}
+{% import "macros/ui.html.j2" as ui with context %}
+{% set eyebrow = "Order update" %}
+{% set heading = "Your order has shipped" %}
+{% set action_label = "Track your parcel" %}
+{% set action_url = tracking_url|safe_url %}
+{% block body %}
+{% call ui.paragraph() %}Good news, order {{ order_number }} is on its way{% if carrier %} with {{ carrier }}{% endif %}.{% if tracking %} Tracking number: {{ tracking }}.{% endif %}{% endcall %}
+{% endblock %}
+{% block after_action %}
+{% if unsubscribe_url|safe_url %}
+{{ ui.spacer(28) }}
+{% call ui.meta() %}Do not want these updates? {% call ui.link(unsubscribe_url|safe_url) %}Stop these emails{% endcall %}.{% endcall %}
+{% endif %}
+{% endblock %}

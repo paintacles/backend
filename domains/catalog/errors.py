@@ -9,12 +9,6 @@ class ProductNotFoundError(Exception):
         self.product_id = product_id
 
 
-class SlugConflictError(Exception):
-    def __init__(self, slug: str) -> None:
-        super().__init__(f"slug already taken: {slug}")
-        self.slug = slug
-
-
 class SkuConflictError(Exception):
     def __init__(self, sku: str) -> None:
         super().__init__(f"sku already taken: {sku}")
@@ -142,15 +136,88 @@ class CollectionNotFoundError(Exception):
         self.ref = ref
 
 
-class CollectionIsSmartError(Exception):
+class CollectionChangeUnconfirmedError(Exception):
+    """A rule change would add or drop live products and was not confirmed."""
+
+    def __init__(self, kind_from: str, kind_to: str, added: int, removed: int) -> None:
+        super().__init__(
+            f"this change turns a {kind_from} collection into a {kind_to} one: "
+            f"{added} live product(s) would appear and {removed} would disappear. "
+            "Repeat it with confirm: true to apply it"
+        )
+        self.meta = {
+            "kind_from": kind_from,
+            "kind_to": kind_to,
+            "products_added": added,
+            "products_removed": removed,
+        }
+
+
+class MemberOrderMismatchError(Exception):
+    def __init__(self) -> None:
+        super().__init__("product_ids must list every pinned member of the collection exactly once")
+
+
+class CollectionHasNoRuleError(Exception):
     def __init__(self, collection_id: UUID) -> None:
         super().__init__(
-            f"collection {collection_id} is rule-driven: its products are computed, "
-            "not added by hand"
+            f"collection {collection_id} has no rule, so there is nothing to exclude a "
+            "product from: unpin it instead"
         )
         self.collection_id = collection_id
+
+
+class ProductIsPinnedError(Exception):
+    def __init__(self, collection_id: UUID, product_id: UUID) -> None:
+        super().__init__(
+            f"product {product_id} is pinned to collection {collection_id}: unpin it before "
+            "excluding it"
+        )
+
+
+class ProductIsExcludedError(Exception):
+    def __init__(self, collection_id: UUID, product_id: UUID) -> None:
+        super().__init__(
+            f"product {product_id} is excluded from collection {collection_id}: remove the "
+            "exclusion before pinning it"
+        )
+
+
+class ExclusionNotFoundError(Exception):
+    def __init__(self, collection_id: UUID, product_id: UUID) -> None:
+        super().__init__(f"product {product_id} is not excluded from collection {collection_id}")
 
 
 class MemberNotFoundError(Exception):
     def __init__(self, collection_id: UUID, product_id: UUID) -> None:
         super().__init__(f"product {product_id} is not in collection {collection_id}")
+
+
+class PinOrderMismatchError(Exception):
+    def __init__(self, missing: int, unexpected: int, repeated: int) -> None:
+        super().__init__(
+            "the order must list every pinned product exactly once "
+            f"({missing} missing, {unexpected} not pinned, {repeated} repeated)"
+        )
+        self.missing = missing
+        self.unexpected = unexpected
+        self.repeated = repeated
+
+
+class ProductInHighlightsError(Exception):
+    """The product is one of the store's highlights, so it cannot be archived until it is taken
+    off them (or the archive asks for that)."""
+
+    def __init__(self, product_id: UUID | str, position: int) -> None:
+        super().__init__(f"product is in the store highlights at position {position}")
+        self.product_id = product_id
+        self.position = position
+
+
+class HighlightProductsError(Exception):
+    """A highlight list names products that do not exist or are not live (active)."""
+
+    def __init__(self, code: str, product_ids: list[UUID]) -> None:
+        super().__init__(f"{code}: {', '.join(str(i) for i in product_ids)}")
+        self.code = code  # highlight_unknown_product | highlight_not_active
+        self.product_ids = product_ids

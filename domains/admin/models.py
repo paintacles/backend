@@ -50,6 +50,22 @@ class Admin(IdMixin, TimestampMixin, Base):
     invited_by_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("admins.id", ondelete="SET NULL"), nullable=True
     )
+    # Fingerprints (device plus network) of past sign-ins; a new one triggers an alert email.
+    known_devices: Mapped[list] = mapped_column(
+        JSONB, nullable=False, default=list, server_default="[]"
+    )
+
+
+class AdminBackupCode(IdMixin, TimestampMixin, Base):
+    """A single-use recovery code for an admin who lost their authenticator. Stored as a hash."""
+
+    __tablename__ = "admin_backup_codes"
+
+    admin_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("admins.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    code_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class AdminToken(IdMixin, TimestampMixin, Base):

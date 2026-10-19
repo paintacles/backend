@@ -42,12 +42,48 @@ goes dark immediately reads as zero stock.
 
 | Method | Path | Body | Success | Errors |
 |---|---|---|---|---|
-| POST | `/sync/printify/import` | `{printify_product_id, reason, confirmed, mirror_images?}` | 200 report (`variants_imported`, `skipped_disabled`, `images_imported/mirrored`) | 404 `printify_product_not_found`, 409 `sync_conflict`, 422 `provider_payload_invalid`/`unconfirmed`, 503 `provider_unconfigured` |
-| POST | `/sync/printify/products/{id}/refresh` | `{reason, confirmed, mirror_images?}` | 200 report (`variants_updated/added/retired`, `images_reconciled`) | 404, 409 `sync_conflict` (a new variant's SKU is taken), 422 `provider_payload_invalid`/`sync_not_linked`/`unconfirmed`, 503 |
+| POST | `/sync/printify/import` | `{printify_product_id, reason, confirmed, mirror_images?}` | 200 report (`variants_imported`, `skipped_disabled`, `images_imported/mirrored`, `artwork_fetched`, `artwork_failed`) | 404 `printify_product_not_found`, 409 `sync_conflict`, 422 `provider_payload_invalid`/`unconfirmed`, 503 `provider_unconfigured` |
+| POST | `/sync/printify/products/{id}/refresh` | `{reason, confirmed, mirror_images?}` | 200 report (`variants_updated/added/retired`, `images_reconciled`, `artwork_fetched`, `artwork_failed`) | 404, 409 `sync_conflict` (a new variant's SKU is taken), 422 `provider_payload_invalid`/`sync_not_linked`/`unconfirmed`, 503 |
 | POST | `/sync/printify/products/{id}/availability` | `{reason, confirmed}` | 200 report (`flags_changed`, `levels_written`) — no content writes | 404, 422, 503 |
+
+Every sync report also carries `warnings`: what the sync did that an admin should know about (empty most of the
+time). Today there is one kind, `highlight_removed`: a product on the store highlights (catalog.md, "Store
+highlights") could no longer be bought after the sync, so it was taken off them. Each entry is
+`{id, kind, product_id, product_title, position, message}`, and it is also saved to the log below.
 
 `mirror_images: true` copies new mockups to R2 (slow); default keeps the
 Printify source URL with `images_meta` tracking what came from where.
+
+Import and refresh also fetch the design (print) files Printify placed on each print position
+into our storage. `artwork_fetched` is the number of files stored; `artwork_failed` lists the
+placements whose download failed (they stay flagged in `artwork_missing_placements` on the product
+and are retried on the next refresh; the sync itself still succeeds). Both keys are absent when
+the sync did not try (a refresh that found nothing changed and nothing missing, or a
+provider-deleted product). A placement an admin uploaded to is never replaced. See catalog.md.
+
+## Sync warnings
+
+A log of what provider syncs did that needs attention, kept with read/unread so a team can work through it. Written
+by the sync itself in the same transaction as the change it describes. Reading it needs the admin role; marking
+entries read does not need a reason (it only moves the unread badge) but is audited.
+
+| Method | Path | Body | Success | Errors |
+|---|---|---|---|---|
+| GET | `/sync-warnings?unread=&kind=&page=&page_size=` | none | 200 paginated, newest first | 401/403, 422 |
+| GET | `/sync-warnings/unread-count` | none | 200 `{unread}` | 401/403 |
+| POST | `/sync-warnings/{id}/read` | none | 200 the warning | 401/403, 404 `warning_not_found` |
+| POST | `/sync-warnings/read` | `{ids: [...]}` (1 to 200) or `{all: true}`, exactly one | 200 `{marked}` | 401/403, 422 |
+
+A warning is `{id, kind, source, product_id, product_title, message, details, created_at, read_at, read_by, unread}`.
+`source` is the sync that raised it (`availability_sync` or `content_sync`). `product_id` becomes `null` if the product
+is later deleted; `product_title` is a copy kept for that case. For `highlight_removed`, `details` holds the `position`
+the product had and its `status`. `unread=true` lists only unread entries, `unread=false` only read ones, and `kind`
+narrows to one sort of warning.
+
+Marking is safe to repeat: an entry already read keeps its first `read_at` and `read_by`, unknown ids in a bulk call
+are ignored, and `marked` counts only the entries that changed. Each call that changed something is audited as
+`sync_warnings_marked_read` (`count`, and `all: true` for a mark-all). Read entries are deleted after
+`SYNC_WARNING_RETENTION_DAYS` (default 180); **unread entries are never deleted** (ops.md).
 
 ## Currency rates
 
@@ -91,11 +127,14 @@ Read routes need any admin; writes are reasoned + confirmed and audited.
 | GET | `/ops/dead-letters?task=&page=` | none | 200 paginated `{id, task_name, dedupe_key, attempts, last_error, ...}` (payloads are never shown) | n/a |
 | GET | `/ops/outbox` | none | 200 `{by_status, oldest_pending_at}` (a growing `pending` with an old `oldest_pending_at` means the worker or pull cron is not running) | n/a |
 | POST | `/ops/dead-letters/{id}/dismiss` | `{reason, confirmed}` | 204 | 404 |
+| POST | `/ops/dead-letters/{id}/replay` | `{reason, confirmed}` | 204. Queues a failed email again | 404, 409 `replay_unavailable`, 422 |
+| GET | `/notify/suppressions?email=&page=` | none | 200 paginated `{id, email, reason, created_at}` | n/a |
+| POST | `/notify/suppressions/{id}/lift` | `{reason, confirmed}` | 204. Allows mail to the address again | 404 `suppression_not_found`, 422 |
 
 What an admin can do where, in one place: **catalog** (catalog.md: products, variants, artwork, collections,
 Printify import/refresh), **orders** (above, plus override-total, force-fulfilled, cancel-after-route),
 **fulfillment** (route, cancel, variant map), **payments** (refund requests, direct refunds, payment
-reviews: payments.md), **billing** (invoices and credit notes), **inventory** (sync), **webhooks** (claims
+reviews: payments.md; direct refunds and closing a review as handled externally are owner-only), **billing** (invoices and credit notes), **inventory** (sync), **webhooks** (claims
 and processed events), **customers** (lookup with phone, the support actions above), **FX** (currency
 rates), **team** (admin-auth.md), **ops** (dead letters, queue health, review queue).
 

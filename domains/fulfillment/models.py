@@ -85,3 +85,23 @@ class ProviderShippingProfile(IdMixin, Base):
     currency: Mapped[str] = mapped_column(String(3), nullable=False, default="USD")
     handling_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
     synced_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class OrderPrintFile(IdMixin, TimestampMixin, Base):
+    """What fulfillment will send for an order line, frozen at checkout.
+
+    The provider variant id and mapped print-file URLs are copied from the variant
+    mapping when the order is created. The mapping is editable at any time; an
+    order already sold must not print differently because an admin edited it later.
+    One row per order item, written once, never updated.
+    """
+
+    __tablename__ = "order_print_files"
+
+    order_item_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("order_items.id", ondelete="CASCADE"), nullable=False, unique=True, index=True
+    )
+    provider: Mapped[str] = mapped_column(String(32), nullable=False)
+    provider_variant_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    urls: Mapped[list] = mapped_column(JSONB, nullable=False, server_default="[]")
+    provider_refs: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default="{}")

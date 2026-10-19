@@ -7,7 +7,7 @@ from datetime import datetime
 from decimal import Decimal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
 
 
 class ReasonedRequest(BaseModel):
@@ -57,6 +57,47 @@ class SyncReport(BaseModel):
     product_id: str
     slug: str
     report: dict
+
+
+class SyncWarningResponse(BaseModel):
+    id: UUID
+    kind: str  # for example highlight_removed
+    source: str  # which sync raised it: availability_sync or content_sync
+    product_id: UUID | None  # None once the product is gone; the title below is a copy
+    product_title: str | None
+    message: str
+    details: dict
+    created_at: datetime
+    read_at: datetime | None
+    read_by: str | None
+
+    model_config = ConfigDict(from_attributes=True)
+
+    @computed_field
+    @property
+    def unread(self) -> bool:
+        return self.read_at is None
+
+
+class UnreadWarningCount(BaseModel):
+    unread: int
+
+
+class MarkWarningsRead(BaseModel):
+    """Name the warnings to mark read, or set `all` to mark every unread one."""
+
+    ids: list[UUID] | None = Field(None, min_length=1, max_length=200)
+    all: bool = False
+
+    @model_validator(mode="after")
+    def _one_of(self) -> MarkWarningsRead:
+        if self.all == (self.ids is not None):
+            raise ValueError("give either ids or all: true")
+        return self
+
+
+class WarningsMarked(BaseModel):
+    marked: int
 
 
 class CurrencyRateRequest(ReasonedRequest):

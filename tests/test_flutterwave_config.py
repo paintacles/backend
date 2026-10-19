@@ -57,11 +57,21 @@ def test_missing_values_are_named_not_leaked():
     assert "s3cret" not in str(exc.value)
 
 
-def test_sandbox_refused_in_production_and_production_refused_elsewhere():
+def test_sandbox_refused_in_production_and_production_creds_load_elsewhere():
     with pytest.raises(ConfigError):
         load_flutterwave_settings({**SANDBOX, "ENV": "production"})
     with pytest.raises(ConfigError):
-        load_flutterwave_settings({**SANDBOX, "FLUTTERWAVE_ENV": "production"})
+        load_flutterwave_settings({**SANDBOX, "ENV": "prod", "FLUTTERWAVE_ENV": "dev"})
+    # Production credentials off a production app are not refused here: core.boot warns.
+    live = {
+        **SANDBOX,
+        "FLUTTERWAVE_ENV": "production",
+        "FLUTTERWAVE_PRODUCTION_CLIENT_ID": "cid",
+        "FLUTTERWAVE_PRODUCTION_CLIENT_SECRET": "sec",
+        "FLUTTERWAVE_PRODUCTION_ENCRYPTION_KEYS": KEY,
+        "FLUTTERWAVE_PRODUCTION_WEBHOOK_SECRET": "wh",
+    }
+    assert load_flutterwave_settings(live).base_url == "https://api.flutterwave.com"
 
 
 def test_production_loads_only_with_production_env_and_ignores_scenario_key():

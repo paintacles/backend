@@ -1,0 +1,93 @@
+"""What each email is: its category, whether a customer can switch it off, and which context
+keys it tolerates being absent.
+
+The templates themselves are files in `templates/`; this is the registry that says which exist
+and how the rest of the system may treat them. A key a template needs and that has no default
+here is required: rendering without it raises instead of sending a blank where it belonged.
+"""
+
+from collections.abc import Mapping
+from typing import Any, NamedTuple
+
+# Mandatory mail is the money trail and the account's security: it is never gated by a
+# preference. Optional mail is gated per category (see CATEGORY_DEFAULTS). Audience says who
+# receives it.
+ORDER_UPDATES = "order_updates"
+ORDER_MONEY = "order_money"
+ACCOUNT_SECURITY = "account_security"
+ADMIN = "admin"
+MARKETING = "marketing"
+
+CUSTOMER = "customer"
+STAFF = "staff"
+
+
+class TemplateMeta(NamedTuple):
+    audience: str
+    category: str
+    mandatory: bool
+    # Context keys the template may be given without, and what they then are.
+    defaults: Mapping[str, Any] = {}
+
+
+_NAME = {"name": "there"}
+_LINK = {"link": ""}
+_PROMO = {"description": "", "link": "", "unsubscribe_url": "", "starts_on": ""}
+
+TEMPLATE_META: dict[str, TemplateMeta] = {
+    "order_confirmation": TemplateMeta(
+        CUSTOMER, ORDER_MONEY, True, {**_NAME, "hold_minutes": 0, "release_at": ""}
+    ),
+    "order_shipped": TemplateMeta(
+        CUSTOMER,
+        ORDER_UPDATES,
+        False,
+        {"carrier": "", "tracking": "", "tracking_url": "", "unsubscribe_url": ""},
+    ),
+    "order_delivered": TemplateMeta(CUSTOMER, ORDER_UPDATES, False, {"unsubscribe_url": ""}),
+    "order_cancelled": TemplateMeta(CUSTOMER, ORDER_MONEY, True, {"refunded": False}),
+    "order_receipt": TemplateMeta(
+        CUSTOMER, ORDER_MONEY, True, {**_NAME, "discount_raw": 0, "discount": "", "lines": []}
+    ),
+    "credit_note_issued": TemplateMeta(CUSTOMER, ORDER_MONEY, True),
+    "refund_approved": TemplateMeta(CUSTOMER, ORDER_MONEY, True),
+    "refund_declined": TemplateMeta(CUSTOMER, ORDER_MONEY, True),
+    "charge_returned": TemplateMeta(CUSTOMER, ORDER_MONEY, True, {"kind": ""}),
+    "account_verify_email": TemplateMeta(
+        CUSTOMER, ACCOUNT_SECURITY, True, {**_NAME, **_LINK, "welcome": False}
+    ),
+    "account_password_reset": TemplateMeta(CUSTOMER, ACCOUNT_SECURITY, True, {**_NAME, **_LINK}),
+    "account_password_changed": TemplateMeta(CUSTOMER, ACCOUNT_SECURITY, True, _NAME),
+    "account_email_changed": TemplateMeta(CUSTOMER, ACCOUNT_SECURITY, True, _NAME),
+    "account_confirm_email_change": TemplateMeta(
+        CUSTOMER, ACCOUNT_SECURITY, True, {**_NAME, **_LINK}
+    ),
+    "account_email_change_requested": TemplateMeta(CUSTOMER, ACCOUNT_SECURITY, True, _NAME),
+    "account_locked": TemplateMeta(CUSTOMER, ACCOUNT_SECURITY, True, _NAME),
+    "account_data_exported": TemplateMeta(CUSTOMER, ACCOUNT_SECURITY, True, _NAME),
+    "account_deleted": TemplateMeta(CUSTOMER, ACCOUNT_SECURITY, True, _NAME),
+    # Promotional mail: opt-in (the customer's marketing choice), never mandatory, and each message
+    # carries its own way out. `cart_reminder` is a nudge about a cart left alone and offers
+    # nothing; `lines` and `subtotal` have no default on purpose, so it never goes out blank.
+    "cart_reminder": TemplateMeta(
+        CUSTOMER, MARKETING, False, {**_NAME, "more": 0, "link": "", "unsubscribe_url": ""}
+    ),
+    "promotion_announcement": TemplateMeta(CUSTOMER, MARKETING, False, {**_NAME, **_PROMO}),
+    "promotion_reminder": TemplateMeta(
+        CUSTOMER, MARKETING, False, {**_NAME, **_PROMO, "ending": False}
+    ),
+    "reward_issued": TemplateMeta(CUSTOMER, MARKETING, False, {**_NAME, **_PROMO}),
+    "egg_discovered": TemplateMeta(CUSTOMER, MARKETING, False, {**_NAME, **_PROMO, "place": ""}),
+    "admin_invite": TemplateMeta(STAFF, ADMIN, True, {**_NAME, **_LINK, "invited_by": ""}),
+    "admin_mfa_reset": TemplateMeta(STAFF, ADMIN, True, {**_NAME, **_LINK}),
+    "admin_password_reset": TemplateMeta(STAFF, ADMIN, True, {**_NAME, **_LINK}),
+    "admin_password_changed": TemplateMeta(STAFF, ADMIN, True, _NAME),
+    "admin_new_signin": TemplateMeta(STAFF, ADMIN, True, _NAME),
+    "admin_backup_code_used": TemplateMeta(STAFF, ADMIN, True, _NAME),
+}
+TEMPLATES = tuple(TEMPLATE_META)
+
+# The categories a customer can switch, and whether each is on until they say otherwise.
+# Marketing is opt-in and lives on the customer row (marketing_emails), not in the preference
+# table, so there is one source of truth for the consent and its timestamp.
+CATEGORY_DEFAULTS: dict[str, bool] = {ORDER_UPDATES: True, MARKETING: False}

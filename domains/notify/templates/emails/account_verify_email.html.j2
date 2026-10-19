@@ -1,0 +1,11 @@
+{% extends "layouts/message.html.j2" %}
+{% import "macros/ui.html.j2" as ui with context %}
+{% set eyebrow = "Your account" %}
+{% set heading = "Welcome to Paintacles" if welcome else "Confirm your email" %}
+{% set action_label = "Confirm email" %}
+{% set action_url = link|safe_url %}
+{% block body %}
+{% call ui.paragraph() %}{% if welcome %}Welcome, {{ name }}. Your account is ready.{% else %}Hi {{ name }},{% endif %}{% endcall %}
+{% call ui.paragraph() %}Confirm your email address so we can send you your order updates and receipts. The link works for {{ valid_hours }} hours.{% endcall %}
+{% call ui.paragraph() %}If you did not create this account you can ignore this email.{% endcall %}
+{% endblock %}

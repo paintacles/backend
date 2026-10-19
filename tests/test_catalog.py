@@ -30,12 +30,13 @@ async def test_create_get_publish(client, admin_headers):
     assert created["variants"][0]["price_minor"] == 2500
 
     # A draft does not exist for the public: same 404 as an unknown product.
-    r = await client.get("/api/v1/catalog/products/slug/envelope-tee")
+    h = created["handle"]
+    r = await client.get(f"/api/v1/catalog/products/handle/{h}")
     assert r.status_code == 404 and r.json()["error"]["code"] == "product_not_found"
     r = await client.get(f"/api/v1/catalog/products/{created['id']}")
     assert r.status_code == 404
 
-    r = await client.get("/api/v1/catalog/products/slug/envelope-tee", headers=admin_headers)
+    r = await client.get(f"/api/v1/catalog/products/handle/{h}", headers=admin_headers)
     assert r.status_code == 200 and "metafields" in r.json()  # admin sees all
 
     await map_variant(client, admin_headers, created["variants"][0]["id"])
@@ -44,7 +45,7 @@ async def test_create_get_publish(client, admin_headers):
     )
     assert r.status_code == 200 and r.json()["status"] == "active"
 
-    r = await client.get("/api/v1/catalog/products/slug/envelope-tee")
+    r = await client.get(f"/api/v1/catalog/products/handle/{h}")
     assert r.status_code == 200 and r.json()["id"] == created["id"]
     assert "metafields" not in r.json()  # public view leaks nothing internal
 
@@ -63,15 +64,17 @@ async def test_writes_need_admin(client, admin_headers):
     assert r.status_code == 201
 
 
-async def test_slug_conflict_envelope(client, admin_headers):
-    await _product(client, admin_headers, "dup-slug")
+async def test_two_products_can_share_a_slug(client, admin_headers):
+    first = await _product(client, admin_headers, "dup-slug")
     r = await client.post(
         "/api/v1/catalog/products",
         json={"slug": "dup-slug", "title": "Other", "variants": []},
         headers=admin_headers,
     )
-    assert r.status_code == 409
-    assert set(r.json()) == {"error"} and r.json()["error"]["code"] == "slug_conflict"
+    assert r.status_code == 201
+    second = r.json()
+    assert second["slug"] == first["slug"] and second["uid"] != first["uid"]
+    assert second["handle"] == f"dup-slug-{second['uid']}"
 
 
 async def test_list_paginates(client, admin_headers):

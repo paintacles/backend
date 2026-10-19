@@ -10,6 +10,7 @@ import uuid
 from datetime import datetime
 
 from sqlalchemy import (
+    Boolean,
     DateTime,
     Enum,
     ForeignKey,
@@ -72,6 +73,15 @@ class Cart(IdMixin, TimestampMixin, Base):
     status: Mapped[CartStatus] = mapped_column(
         Enum(CartStatus, name="cart_status"), nullable=False, default=CartStatus.ACTIVE
     )
+    # The promotion the customer applied. Kept even if it later stops working (the cart then
+    # shows why); a promotion is never deleted, so the reference cannot dangle.
+    promotion_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("promotions.id", ondelete="SET NULL"), nullable=True
+    )
+
+    # When the customer was last reminded about this cart. A cart is reminded once each time it
+    # goes idle: touching it again starts a new idle period.
+    reminded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     items: Mapped[list[CartItem]] = relationship(
         back_populates="cart", cascade="all, delete-orphan", order_by="CartItem.created_at"
@@ -89,6 +99,16 @@ class CartItem(IdMixin, TimestampMixin, Base):
         ForeignKey("variants.id", ondelete="CASCADE"), nullable=False, index=True
     )
     quantity: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    # What the customer last saw for this line: the unit price (in `seen_currency`) and
+    # whether it could be bought. The cart view compares them with the live values to report
+    # what changed; only adding the line or acknowledging the cart moves them, so a change
+    # stays visible until the customer has seen it. Checkout never uses them: it always
+    # charges the live price.
+    seen_unit_minor: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    seen_currency: Mapped[str | None] = mapped_column(String(3), nullable=True)
+    seen_available: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="true"
+    )
 
     cart: Mapped[Cart] = relationship(back_populates="items")
 
@@ -109,6 +129,11 @@ class Order(IdMixin, TimestampMixin, Base):
     idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False)
     total_minor: Mapped[int] = mapped_column(Integer, nullable=False)
     currency: Mapped[str] = mapped_column(String(3), nullable=False, default="USD")
+    # The total in USD at the rate the order was priced with, rounded down: what loyalty
+    # rewards measure spend in, so an order in another currency counts the same as in USD.
+    total_usd_minor: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
     provider: Mapped[str] = mapped_column(String(32), nullable=False)
     shipping_address: Mapped[dict] = mapped_column(JSONB, nullable=False)
     price_breakdown: Mapped[dict] = mapped_column(JSONB, nullable=False)
@@ -143,6 +168,11 @@ class OrderItem(IdMixin, TimestampMixin, Base):
     # reported later without trusting a catalog that may have changed.
     cost_minor: Mapped[int | None] = mapped_column(Integer, nullable=True)
     cost_currency: Mapped[str | None] = mapped_column(String(3), nullable=True)
+    # What an applied promotion took off this line (order currency), so a refund or return of
+    # one line can be worked out exactly.
+    discount_minor: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
 
     order: Mapped[Order] = relationship(back_populates="items")
 
@@ -151,6 +181,8 @@ class OrderEvent(IdMixin, Base):
     """Append-only ledger. No update or delete path exists by design."""
 
     __tablename__ = "order_events"
+    # Lets the recommendation refresh walk newly paid orders in time order without a scan.
+    __table_args__ = (Index("ix_order_events_kind_created", "kind", "created_at", "id"),)
 
     order_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("orders.id", ondelete="CASCADE"), nullable=False, index=True

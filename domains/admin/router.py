@@ -4,7 +4,7 @@ writes need the admin role.
 
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Request, status
+from fastapi import APIRouter, Depends, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.db import get_db
@@ -13,13 +13,15 @@ from core.errors import AppError
 from core.pagination import PaginatedResponse, PaginationParams, pagination
 from core.rate_limit import limit
 from core.security import TokenPayload
-from domains.admin import service
+from domains.admin import audit, service
+from domains.admin.deps import current_admin
 from domains.admin.errors import (
     OverrideNotAllowedError,
     RateChangeTooLargeError,
     UnconfirmedError,
     UnsupportedRateCurrencyError,
 )
+from domains.admin.models import Admin
 from domains.admin.schemas import (
     AdminCustomerDetail,
     AdminCustomerSummary,
@@ -28,12 +30,16 @@ from domains.admin.schemas import (
     CurrencyRateResponse,
     CurrencyRatesResponse,
     ForceFulfillRequest,
+    MarkWarningsRead,
     OverrideTotalRequest,
     PrintifyImportRequest,
     ReasonedRequest,
     ReviewQueueResponse,
     SyncReport,
     SyncRequest,
+    SyncWarningResponse,
+    UnreadWarningCount,
+    WarningsMarked,
 )
 from domains.fulfillment.errors import (
     CancelNotAllowedError,
@@ -41,6 +47,7 @@ from domains.fulfillment.errors import (
     IllegalFulfillmentTransitionError,
 )
 from domains.fulfillment.schemas import FulfillmentResponse
+from domains.ops import service as ops_service
 from domains.orders.errors import OrderNotFoundError
 from domains.orders.schemas import OrderResponse
 from shared.providers import ProviderError
@@ -142,7 +149,7 @@ def _sync_report(product_id: UUID, slug: str, report: dict) -> SyncReport:
 async def printify_import(
     request: Request,
     body: PrintifyImportRequest,
-    payload: TokenPayload = Depends(require_admin),
+    admin: Admin = Depends(current_admin),
     db: AsyncSession = Depends(get_db),
 ) -> SyncReport:
     """Import a Printify shop product (content + availability, one pass)."""
@@ -151,7 +158,6 @@ async def printify_import(
         ProductNotFoundError,
         ProviderPayloadError,
         SkuConflictError,
-        SlugConflictError,
     )
 
     try:
@@ -160,10 +166,10 @@ async def printify_import(
             body.printify_product_id,
             body.reason,
             body.confirmed,
-            actor=f"admin:{payload.sub}",
+            actor=f"admin:{admin.id}",
             mirror_images=body.mirror_images,
         )
-    except (SlugConflictError, SkuConflictError) as exc:
+    except SkuConflictError as exc:
         raise AppError(status.HTTP_409_CONFLICT, "sync_conflict", str(exc)) from exc
     except ProviderPayloadError as exc:
         raise AppError(
@@ -177,6 +183,16 @@ async def printify_import(
         raise AppError(
             status.HTTP_503_SERVICE_UNAVAILABLE, "provider_unconfigured", str(exc)
         ) from exc
+    await audit.record(
+        db,
+        admin,
+        "printify_imported",
+        "product",
+        product.id,
+        printify_product_id=body.printify_product_id,
+        reason=body.reason,
+        mirror_images=body.mirror_images,
+    )
     return _sync_report(product.id, product.slug, report)
 
 
@@ -186,7 +202,7 @@ async def printify_refresh(
     request: Request,
     product_id: UUID,
     body: SyncRequest,
-    payload: TokenPayload = Depends(require_admin),
+    admin: Admin = Depends(current_admin),
     db: AsyncSession = Depends(get_db),
 ) -> SyncReport:
     """Content sync: changed rows only, merchandising untouched."""
@@ -199,7 +215,7 @@ async def printify_refresh(
             product_id,
             body.reason,
             body.confirmed,
-            actor=f"admin:{payload.sub}",
+            actor=f"admin:{admin.id}",
             mirror_images=body.mirror_images,
         )
     except ProductNotFoundError as exc:
@@ -216,6 +232,15 @@ async def printify_refresh(
         raise AppError(
             status.HTTP_503_SERVICE_UNAVAILABLE, "provider_unconfigured", str(exc)
         ) from exc
+    await audit.record(
+        db,
+        admin,
+        "printify_refreshed",
+        "product",
+        product.id,
+        reason=body.reason,
+        mirror_images=body.mirror_images,
+    )
     return _sync_report(product.id, product.slug, report)
 
 
@@ -225,7 +250,7 @@ async def printify_availability(
     request: Request,
     product_id: UUID,
     body: ReasonedRequest,
-    payload: TokenPayload = Depends(require_admin),
+    admin: Admin = Depends(current_admin),
     db: AsyncSession = Depends(get_db),
 ) -> SyncReport:
     """Availability sync: flags + inventory levels only, no content writes."""
@@ -234,7 +259,7 @@ async def printify_availability(
 
     try:
         product, report = await service.printify_availability(
-            db, product_id, body.reason, body.confirmed, actor=f"admin:{payload.sub}"
+            db, product_id, body.reason, body.confirmed, actor=f"admin:{admin.id}"
         )
     except ProductNotFoundError as exc:
         raise AppError(status.HTTP_404_NOT_FOUND, "product_not_found", str(exc)) from exc
@@ -244,6 +269,9 @@ async def printify_availability(
         raise AppError(
             status.HTTP_503_SERVICE_UNAVAILABLE, "provider_unconfigured", str(exc)
         ) from exc
+    await audit.record(
+        db, admin, "printify_availability_synced", "product", product.id, reason=body.reason
+    )
     return _sync_report(product.id, product.slug, report)
 
 
@@ -253,13 +281,13 @@ async def set_currency_rate(
     request: Request,
     currency: str,
     body: CurrencyRateRequest,
-    payload: TokenPayload = Depends(require_admin),
+    admin: Admin = Depends(current_admin),
     db: AsyncSession = Depends(get_db),
 ) -> CurrencyRateResponse:
     """Set the rate that derives a currency's prices from USD (units per 1 USD)."""
     _ = request
     try:
-        return await service.set_currency_rate(
+        rate = await service.set_currency_rate(
             db,
             currency.upper(),
             body.per_usd,
@@ -267,7 +295,7 @@ async def set_currency_rate(
             body.reason,
             body.confirmed,
             body.allow_large_change,
-            actor=f"admin:{payload.sub}",
+            actor=f"admin:{admin.id}",
         )
     except UnsupportedRateCurrencyError as exc:
         raise AppError(
@@ -280,6 +308,16 @@ async def set_currency_rate(
         raise AppError(status.HTTP_409_CONFLICT, "rate_change_too_large", str(exc)) from exc
     except UnconfirmedError as exc:
         raise AppError(status.HTTP_422_UNPROCESSABLE_CONTENT, "unconfirmed", str(exc)) from exc
+    await audit.record(
+        db,
+        admin,
+        "currency_rate_set",
+        "currency",
+        currency.upper(),
+        per_usd=str(body.per_usd),
+        reason=body.reason,
+    )
+    return rate
 
 
 @router.get("/currency-rates", response_model=CurrencyRatesResponse)
@@ -328,3 +366,92 @@ async def get_customer(
         raise AppError(
             status.HTTP_404_NOT_FOUND, "customer_not_found", "Customer not found"
         ) from None
+
+
+# --- sync warnings -----------------------------------------------------------------------
+
+
+@router.get("/sync-warnings", response_model=PaginatedResponse[SyncWarningResponse])
+@limit("default")
+async def list_sync_warnings(
+    request: Request,
+    unread: bool | None = None,
+    kind: str | None = Query(None, min_length=1, max_length=64),
+    params: PaginationParams = Depends(pagination),
+    _: TokenPayload = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> PaginatedResponse[SyncWarningResponse]:
+    """What provider syncs did that an admin should know about, newest first. `unread=true`
+    shows only the unread, `unread=false` only the read; `kind` narrows to one sort of warning
+    (for example `highlight_removed`, a product taken off the store highlights because it can
+    no longer be bought)."""
+    _ = request
+    items, total = await ops_service.list_warnings(
+        db,
+        unread=unread,
+        kind=kind,
+        limit=params.page_size,
+        offset=(params.page - 1) * params.page_size,
+    )
+    return PaginatedResponse.build(items, total, params)
+
+
+@router.get("/sync-warnings/unread-count", response_model=UnreadWarningCount)
+@limit("default")
+async def unread_sync_warnings(
+    request: Request,
+    _: TokenPayload = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> UnreadWarningCount:
+    """How many warnings are unread (for a badge)."""
+    _ = request
+    return UnreadWarningCount(unread=await ops_service.unread_warning_count(db))
+
+
+@router.post("/sync-warnings/read", response_model=WarningsMarked)
+@limit("default")
+async def mark_sync_warnings_read(
+    request: Request,
+    body: MarkWarningsRead,
+    admin: Admin = Depends(current_admin),
+    db: AsyncSession = Depends(get_db),
+) -> WarningsMarked:
+    """Mark the named warnings read (`ids`), or every unread one (`all: true`). Ones already
+    read are left as they were. Answers how many changed."""
+    _ = request
+    marked = await ops_service.mark_warnings_read(db, admin.email, ids=body.ids)
+    if marked:
+        await audit.record(
+            db,
+            admin,
+            "sync_warnings_marked_read",
+            "sync_warning",
+            body.ids[0] if body.ids and len(body.ids) == 1 else None,
+            count=marked,
+            all=True if body.all else None,
+        )
+    return WarningsMarked(marked=marked)
+
+
+@router.post("/sync-warnings/{warning_id}/read", response_model=SyncWarningResponse)
+@limit("default")
+async def mark_sync_warning_read(
+    request: Request,
+    warning_id: UUID,
+    admin: Admin = Depends(current_admin),
+    db: AsyncSession = Depends(get_db),
+) -> SyncWarningResponse:
+    """Mark one warning read (404 if it does not exist; reading it twice is fine)."""
+    _ = request
+    warning = await ops_service.get_warning(db, warning_id)
+    if warning is None:
+        raise AppError(
+            status.HTTP_404_NOT_FOUND, "warning_not_found", f"warning not found: {warning_id}"
+        )
+    if warning.read_at is None:
+        await ops_service.mark_warnings_read(db, admin.email, ids=[warning_id])
+        await db.refresh(warning)
+        await audit.record(
+            db, admin, "sync_warnings_marked_read", "sync_warning", warning_id, count=1
+        )
+    return warning

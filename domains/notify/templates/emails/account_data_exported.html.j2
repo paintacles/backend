@@ -1,0 +1,9 @@
+{% extends "layouts/message.html.j2" %}
+{% import "macros/ui.html.j2" as ui with context %}
+{% set eyebrow = "Security notice" %}
+{% set heading = "Data downloaded" %}
+{% block body %}
+{% call ui.paragraph() %}Hi {{ name }},{% endcall %}
+{% call ui.paragraph() %}A copy of your Paintacles account data was just downloaded from your account.{% endcall %}
+{% call ui.paragraph() %}If this was not you, change your password now.{% endcall %}
+{% endblock %}

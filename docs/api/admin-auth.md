@@ -9,18 +9,22 @@ administrative action is attributed to a person and recorded in an append-only a
 
 | Method | Path | Auth | Body | Success | Errors |
 |---|---|---|---|---|---|
-| POST | `/auth/login` | public (10/min) | `{email, password, code}` | 200 `{token, refresh_token, expires_in, admin}` | 401 `invalid_credentials` (one answer for every failure) |
+| POST | `/auth/login` | public (10/min) | `{email, password, code}` | 200 `{token, refresh_token, expires_in, admin, backup_codes, backup_codes_remaining}` | 401 `invalid_credentials` (one answer for every failure), 403 `network_not_allowed` |
 | POST | `/auth/refresh` | public (10/min) | `{refresh_token}` | 200 `{token, refresh_token, expires_in}` | 401 `invalid_refresh_token` |
 | GET | `/auth/me` | admin | none | 200 profile | 401 |
 | POST | `/auth/logout` | admin | none | 204 | 401 |
 | POST | `/auth/logout-all` | admin | none | 204 | 401 |
+| POST | `/auth/backup-codes` | admin (10/min) | `{password, code}` (current authenticator code) | 200 `{backup_codes}` (10 new, the old ones die) | 401, 429 |
+| GET | `/auth/sessions` | admin | none | 200 `[{id, device, ip_address, created_at, last_used_at, current}]` | 401 |
+| DELETE | `/auth/sessions/{session_id}` | admin | none | 204. That device's tokens stop at once | 404 `session_not_found` |
 | POST | `/auth/password` | admin | `{current_password, new_password>=14}` | 204. Your other sessions end | 401, 429 `too_many_attempts` |
 | POST | `/auth/password/forgot` | public | `{email}` | 204 always | 422 |
 | POST | `/auth/password/reset` | public | `{token, new_password>=14}` | 204. Every session ends | 400 `invalid_or_expired_token`, 422 |
 | POST | `/auth/accept-invite` | public | `{token, name, password>=14}` | 201 `{email, totp_secret, otpauth_uri}` | 400 `invalid_or_expired_token`, 409 `admin_exists`, 422 |
 | POST | `/auth/mfa-setup` | public | `{token, password}` | 200 `{email, totp_secret, otpauth_uri}` | 400, 401 |
 
-`code` is the 6-digit code from the authenticator app. A code works **once** (the app shows a new one
+`code` is the 6-digit code from the authenticator app, or one of your **backup codes**
+(`xxxxx-xxxxx`, case and dashes optional). A code works **once** (the app shows a new one
 every 30 seconds). Unknown email, wrong password, wrong code, a disabled account and a locked one all
 answer `401 invalid_credentials`. Five wrong answers (password or code) inside 15 minutes lock the
 account for 15 minutes; an owner (or the script, below) can unlock it, and a password reset clears it.
@@ -29,6 +33,23 @@ Access tokens last 15 minutes, a session 12 idle hours; handle `401 token_expire
 `401 session_ended` by sending the admin to the login page, exactly like customers (customers.md). Every
 admin route checks the session on each request, so disabling an admin, signing them out or changing
 their password ends their access at once.
+
+## Backup codes, devices and alerts
+
+- The sign-in that switches the account on returns 10 single-use `backup_codes` (stored only as hashes,
+  shown once; later sign-ins return `[]` and `backup_codes_remaining`). A backup code signs in without the
+  app, counts toward the same lockout when wrong, and emails the admin "a backup code was used".
+  Regenerate with `POST /auth/backup-codes`. Resetting the authenticator deletes the codes.
+- `GET /auth/sessions` lists where the admin is signed in; `DELETE /auth/sessions/{id}` signs a device out.
+- A sign-in from a device and network (/24 IPv4, /48 IPv6) not seen before emails "new sign-in". The very
+  first sign-in does not.
+- **Every successful state-changing request** (anything but GET/HEAD/OPTIONS) from an admin adds an audit
+  row `action: "request"`, `target_type: "route"`, `meta: {method, route, params}` (route as a template such
+  as `/api/v1/admin/team/admins/{admin_id}/disable`; never the request body). Services still add their own,
+  more specific rows (`invite_created`, ...), so one action can leave two rows.
+- `ADMIN_ALLOWED_IPS` (comma-separated IPs or CIDRs, unset = open) restricts every admin route, including
+  sign-in and password recovery, to those networks: `403 network_not_allowed`. The caller address follows
+  `TRUSTED_PROXY_HEADER` / `TRUSTED_PROXY_HOPS` as for rate limits; a bad entry stops the app starting.
 
 ## Accepting an invitation
 
@@ -75,6 +96,13 @@ for the same person: `--reset-mfa EMAIL` prints a new secret (signs them out), `
 lockout. Everyone else is invited from the console.
 
 ## Changelog
+
+### 2026-10-19
+
+- New: backup codes, `GET/DELETE /auth/sessions`, new-device and backup-code emails, audit rows for every
+  successful admin write, optional `ADMIN_ALLOWED_IPS`.
+- `AdminLogin.code` now also accepts a backup code (up to 16 characters). The login response gains
+  `backup_codes` and `backup_codes_remaining`.
 
 ### 2026-10-18
 

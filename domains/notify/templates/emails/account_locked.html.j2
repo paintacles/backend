@@ -1,0 +1,9 @@
+{% extends "layouts/message.html.j2" %}
+{% import "macros/ui.html.j2" as ui with context %}
+{% set eyebrow = "Security notice" %}
+{% set heading = "Sign-in paused" %}
+{% block body %}
+{% call ui.paragraph() %}Hi {{ name }},{% endcall %}
+{% call ui.paragraph() %}There were several wrong password attempts on your account. Sign-in is paused for {{ minutes }} minutes.{% endcall %}
+{% call ui.paragraph() %}If it was not you, reset your password to unlock the account right away.{% endcall %}
+{% endblock %}

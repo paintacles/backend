@@ -93,8 +93,19 @@ class OnboardingStatus(BaseModel):
     complete: bool
 
 
+BIRTHDAY_NOTICE = (
+    "We use your birthday month only to give you a reward in that month. "
+    "We never ask for the day or the year."
+)
+
+
 class CustomerProfileResponse(CustomerResponse):
     onboarding: OnboardingStatus
+    # Month only. `birthday_can_change_after` is when it may next be changed (null: now).
+    birthday_month: int | None = None
+    birthday_can_change_after: datetime | None = None
+    # Show this next to the field, as is: it is the only thing the month is used for.
+    birthday_notice: str = BIRTHDAY_NOTICE
 
 
 class TokenResponse(BaseModel):
@@ -158,10 +169,30 @@ class CustomerUpdate(BaseModel):
 class PreferencesUpdate(BaseModel):
     preferred_currency: str | None = Field(None, min_length=3, max_length=3)
     marketing_emails: bool | None = None
+    # 1 to 12. Sending null clears it; leaving it out changes nothing. Once set it can be
+    # changed once a year (409 `birthday_locked`), clearing is always allowed.
+    birthday_month: int | None = Field(None, ge=1, le=12)
 
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
 
     _currency = field_validator("preferred_currency", mode="before")(_currency_or_reject)
+
+
+class EmailPreferencesUpdate(BaseModel):
+    """Which optional emails to receive. Only these can be switched: the money trail and the
+    account's security messages are always sent, so naming one here is rejected, not ignored."""
+
+    order_updates: bool | None = None
+    marketing: bool | None = None
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class EmailPreferencesResponse(BaseModel):
+    order_updates: bool
+    marketing: bool
+    # Categories that cannot be switched off (receipts and refunds; sign-in and password mail).
+    always_sent: list[str]
 
 
 class EmailChangeRequest(BaseModel):

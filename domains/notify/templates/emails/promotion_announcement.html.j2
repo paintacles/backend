@@ -1,0 +1,13 @@
+{% extends "layouts/message.html.j2" %}
+{% import "macros/ui.html.j2" as ui with context %}
+{% set eyebrow = "An offer for you" %}
+{% set heading = title %}
+{% set action_label = "Shop now" %}
+{% set action_url = link|safe_url %}
+{% block body %}
+{% call ui.paragraph() %}Hi {{ name }}, here is {{ title }}: {{ value }}.{% endcall %}
+{% if description %}
+{% call ui.paragraph() %}{{ description }}{% endcall %}
+{% endif %}
+{% call ui.paragraph() %}Use the code <strong>{{ code }}</strong> at checkout.{% if starts_on %} It starts on {{ starts_on }} and ends on {{ ends_on }}.{% else %} It ends on {{ ends_on }}.{% endif %}{% endcall %}
+{% endblock %}

@@ -15,18 +15,14 @@ from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 from sqlalchemy import text
 
-from core.config import (
-    ENV,
-    assert_frontend_url_safe,
-    assert_payment_provider_safe,
-    assert_pii_key_safe,
-)
+from core.boot import run_boot_checks
+from core.config import ENV
 from core.db import engine
 from core.errors import AppError, app_error_handler, validation_error_handler
 from core.headers import SecureHeadersMiddleware
 from core.logging import configure as configure_logging
 from core.logging import get_logger
-from core.middleware import RequestIDMiddleware
+from core.middleware import BodyLimitMiddleware, RequestIDMiddleware
 from core.rate_limit import STORAGE_SOURCE, limiter, rate_limit_handler, shared_limiter
 from core.sentry import scrub_event
 from domains.account.router import router as account_router
@@ -35,26 +31,28 @@ from domains.admin.console_router import router as admin_console_router
 from domains.admin.router import router as admin_router
 from domains.admin.team_router import router as admin_team_router
 from domains.billing.router import router as billing_router
+from domains.catalog.highlight_router import router as highlight_router
+from domains.catalog.recommendation_router import router as recommendation_router
 from domains.catalog.router import router as catalog_router
 from domains.customers.router import router as customers_router
 from domains.fulfillment.router import router as fulfillment_router
 from domains.inventory.router import router as inventory_router
 from domains.meta.router import router as meta_router
+from domains.notify.router import router as notify_router
 from domains.ops.router import router as ops_router
 from domains.orders.router import router as orders_router
 from domains.payments.admin_router import router as payments_admin_router
 from domains.payments.router import router as payments_router
+from domains.promotions.router import admin_router as promotions_admin_router
+from domains.promotions.router import customer_router as promotions_customer_router
 from domains.webhooks.router import router as webhooks_router
-from shared.notify import assert_notifier_safe
 
 configure_logging(os.getenv("LOG_LEVEL", "INFO"))
 log = get_logger("paintacles.main")
 
-# Fail closed at boot: no TestProvider in production, Flutterwave fully configured.
-assert_payment_provider_safe()
-assert_pii_key_safe()
-assert_frontend_url_safe()
-assert_notifier_safe()
+# Fail closed at boot: production refuses to start with a critical setting missing or
+# inconsistent (core/boot.py); every other environment logs the same problems as warnings.
+run_boot_checks()
 
 if dsn := os.getenv("SENTRY_DSN", ""):
     sentry_sdk.init(
@@ -90,6 +88,9 @@ app.add_exception_handler(AppError, app_error_handler)
 app.add_exception_handler(RequestValidationError, validation_error_handler)  # type: ignore[arg-type]
 
 origins = [o.strip() for o in os.getenv("CORS_ORIGINS", "").split(",") if o.strip()]
+# Added first, so it is the innermost user middleware: its 413 still gets CORS, security
+# headers and the request id from the layers added after it.
+app.add_middleware(BodyLimitMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=origins,  # empty allowlist = no cross-origin access
@@ -120,11 +121,16 @@ async def ready(response: Response) -> dict[str, str]:
 
 
 app.include_router(catalog_router, prefix="/api/v1")
+app.include_router(recommendation_router, prefix="/api/v1")
+app.include_router(highlight_router, prefix="/api/v1")
 app.include_router(admin_auth_router, prefix="/api/v1")
 app.include_router(admin_team_router, prefix="/api/v1")
 app.include_router(admin_console_router, prefix="/api/v1")
 app.include_router(admin_router, prefix="/api/v1")
 app.include_router(customers_router, prefix="/api/v1")
+app.include_router(promotions_customer_router, prefix="/api/v1")
+app.include_router(promotions_admin_router, prefix="/api/v1")
+app.include_router(notify_router, prefix="/api/v1")
 app.include_router(account_router, prefix="/api/v1")
 app.include_router(meta_router, prefix="/api/v1")
 app.include_router(orders_router, prefix="/api/v1")

@@ -1,0 +1,4 @@
+{% set subject = "We are returning a charge of " ~ amount ~ " for order " ~ order_number %}
+{% set preheader = "Refund of " ~ amount ~ " on its way." %}
+{{ amount }}: refund on its way. Order {{ order_number }}, charged {{ charged_on }}.
+{% if kind == "duplicate" %}Your card was charged twice for this order. We have sent a refund for the extra charge to your card issuer. Your order is paid and is not affected.{% else %}A charge on your card did not match this order, so we could not accept it as payment. We have sent a refund to your card issuer. Your order is still unpaid, and you can pay for it again whenever you like.{% endif %} Card refunds can take 3 to 15 days to appear, depending on your bank.
