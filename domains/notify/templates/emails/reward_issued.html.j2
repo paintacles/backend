@@ -11,9 +11,3 @@
 {% endif %}
 {% call ui.paragraph() %}It is saved in your account, only for you. Use the code <strong>{{ code }}</strong> at checkout before {{ ends_on }}.{% endcall %}
 {% endblock %}
-{% block after_action %}
-{% if unsubscribe_url|safe_url %}
-{{ ui.spacer(28) }}
-{% call ui.meta() %}Do not want messages like this? {% call ui.link(unsubscribe_url|safe_url) %}Stop these emails{% endcall %}.{% endcall %}
-{% endif %}
-{% endblock %}

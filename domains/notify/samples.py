@@ -83,6 +83,17 @@ SAMPLE_CONTEXTS: dict[str, dict[str, Any]] = {
         "link": "https://shop.example.com/",
         "unsubscribe_url": "https://shop.example.com/unsubscribe?token=abc123",
     },
+    "cart_reminder": {
+        "name": "Ada",
+        "lines": [
+            {"title": "Sunset Tee, M", "qty": 1, "line_total": "$29.00"},
+            {"title": "Harbour Print, A3", "qty": 2, "line_total": "$48.00"},
+        ],
+        "more": 1,
+        "subtotal": "$77.00",
+        "link": "https://shop.example.com/",
+        "unsubscribe_url": "https://shop.example.com/unsubscribe?token=abc123",
+    },
     "promotion_reminder": {
         "name": "Ada",
         "title": "Autumn sale",

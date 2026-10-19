@@ -10,7 +10,4 @@ It is saved in your account, only for you. Use the code {{ code }} at checkout b
 
 {{ link|safe_url }}
 {% endif %}
-{% if unsubscribe_url|safe_url %}
-
-Stop these emails: {{ unsubscribe_url|safe_url }}
-{% endif %}
+{% include "partials/marketing_footer.txt.j2" %}

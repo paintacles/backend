@@ -1,0 +1,15 @@
+{% extends "layouts/message.html.j2" %}
+{% import "macros/ui.html.j2" as ui with context %}
+{% set eyebrow = "Your cart" %}
+{% set heading = "You left something in your cart" %}
+{% set action_label = "Back to your cart" %}
+{% set action_url = link|safe_url %}
+{% block body %}
+{% call ui.paragraph() %}Hi {{ name }}, your cart is saved if you want to come back to it.{% endcall %}
+{{ ui.line_items(lines) }}
+{% if more|int > 0 %}
+{% call ui.meta() %}and {{ more }} more{% endcall %}
+{% endif %}
+{{ ui.spacer(12) }}
+{% call ui.paragraph() %}Total {{ subtotal }}, before shipping and tax. Prices are as they are today.{% endcall %}
+{% endblock %}
