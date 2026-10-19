@@ -1,0 +1,9 @@
+{% set subject = "You are invited to the Paintacles admin console" %}
+{% set preheader = "Accept the invitation to set up your admin account." %}
+{{ invited_by or "A colleague" }} invited you as {{ role }}.
+
+Accept the invitation to choose a password and set up an authenticator app. The link works for {{ valid_hours }} hours and only once.
+{% if link|safe_url %}
+
+{{ link|safe_url }}
+{% endif %}

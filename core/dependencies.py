@@ -5,13 +5,15 @@ the wrong role → 403. Services additionally enforce ownership (e.g. cart
 belongs to payload.sub); the dependency layer only settles identity + role.
 """
 
+from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
 from uuid import UUID
 
-from fastapi import Depends, status
+from fastapi import Depends, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.admin_network import admin_network_guard
 from core.db import get_db
 from core.errors import AppError
 from core.security import (
@@ -90,10 +92,27 @@ async def admin_session_is_live(db: AsyncSession, payload: TokenPayload) -> bool
         return False
 
 
+_READ_ONLY = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+def _route_template(request: Request) -> str:
+    """The path with each parameter's value swapped for its name (`/orders/{order_id}/cancel`),
+    so the audit log groups actions by route and never stores an id twice."""
+    path = request.url.path
+    for name, value in request.path_params.items():
+        path = path.replace(f"/{value}", f"/{{{name}}}")
+    return path
+
+
 async def require_admin(
+    request: Request,
     payload: TokenPayload = Depends(get_current_payload),
     db: AsyncSession = Depends(get_db),
-) -> TokenPayload:
+) -> AsyncGenerator[TokenPayload]:
+    """An admin with a live session, from an allowed network. Every state-changing request that
+    succeeds leaves an audit row (who, which route, which path parameters; never the body), so
+    no admin write goes unrecorded even where a service logs nothing of its own."""
+    admin_network_guard(request)
     if payload.role != Role.ADMIN:
         raise _error(
             status.HTTP_403_FORBIDDEN,
@@ -102,4 +121,21 @@ async def require_admin(
         )
     if not await admin_session_is_live(db, payload):
         raise _error(status.HTTP_401_UNAUTHORIZED, "session_ended", "Session ended, sign in again")
-    return payload
+    yield payload
+    if request.method in _READ_ONLY:
+        return
+    from domains.admin import audit
+    from domains.admin import auth_repository as admin_repo
+
+    admin = await admin_repo.get_admin(db, UUID(payload.sub))
+    if admin is not None:
+        await audit.record(
+            db,
+            admin,
+            "request",
+            "route",
+            None,
+            method=request.method,
+            route=_route_template(request),
+            params={k: str(v) for k, v in request.path_params.items()} or None,
+        )

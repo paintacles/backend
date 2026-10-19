@@ -12,7 +12,13 @@ crons 1:1 — same run functions, inline execution.
 | `sync.release_held_orders` every 15 min (backstop) | `POST /internal/sync/release-held-orders` | `*/15 * * * *` |
 | `sync.printify_shipping` daily | `POST /internal/sync/printify-shipping` | `0 3 * * *` |
 | `sync.purge_outbox` daily | `POST /internal/sync/purge-outbox` | `0 4 * * *` |
+| `sync.abandon_carts` daily | `POST /internal/sync/abandon-carts` | `30 4 * * *` |
+| `sync.expire_promotions` daily | `POST /internal/sync/expire-promotions` | `45 4 * * *` |
+| `sync.cart_reminders` every 30 min | `POST /internal/sync/cart-reminders` | `10,40 * * * *` |
+| `sync.promotion_rewards` every 15 min | `POST /internal/sync/promotion-rewards` | `3,18,33,48 * * * *` |
+| `sync.notify_health` hourly | `POST /internal/sync/notify-health` | `5 * * * *` |
 | `catalog.image_renditions` every 10 min (backstop) | `POST /internal/sync/image-renditions` | `*/10 * * * *` |
+| `catalog.recommendations_refresh` twice an hour | `POST /internal/sync/recommendations` | `7,37 * * * *` |
 
 Example (cron-job.org / GitHub Actions / systemd — any external cron):
 
@@ -22,8 +28,50 @@ curl -XPOST https://YOUR_API/internal/sync/printify-availability \
 ```
 
 Responses are the sweep reports (`{swept, flags_changed, levels_written,
-failed}` / `{swept, advanced, failed}`). Per-item failures dead-letter to
+failed, warnings}` / `{swept, advanced, failed}`). `warnings` lists the products the availability sweep took off the
+store highlights because they could no longer be bought (each is also saved to the sync warnings log, admin.md). Per-item failures dead-letter to
 `dead_letters`; rows never 500-loop the cron.
+
+## Abandoned carts
+
+`POST /internal/sync/abandon-carts` (worker mode: `sync.abandon_carts`, cron `30 4 * * *`; both run
+`workers.tasks.sync.run_abandon_carts`) marks active carts with items that were last touched more
+than `CART_ABANDON_DAYS` (default 30, 1 to 365) ago as `abandoned`. Report: `{abandoned}`. Nothing
+is deleted and `updated_at` keeps the customer's last touch. The customer's next `POST /orders/carts`
+reactivates the latest abandoned cart with its items.
+
+## Expired promotions
+
+`POST /internal/sync/expire-promotions` (worker mode: `sync.expire_promotions`, cron `45 4 * * *`; both run
+`workers.tasks.sync.run_expire_promotions`) marks active promotions past their end `expired` and unused
+coupons past theirs `expired`. Report: `{promotions_expired, coupons_expired}`. It changes status
+only: nothing is deleted, and customers already see these as archived without waiting for it.
+
+## Cart reminders
+
+`POST /internal/sync/cart-reminders` (worker mode: `sync.cart_reminders`, cron `10,40 * * * *`; both
+run `workers.tasks.sync.run_cart_reminders`) queues the one reminder email for each active cart that
+has been untouched for `CART_REMINDER_HOURS` (default 48, 1 to 720, and always less than
+`CART_ABANDON_DAYS` in hours) and not longer than that plus 72 hours. Report: `{cart_reminders}`.
+Bounded to 100 carts a run and safe to run twice: the cart records `reminded_at`, taken with one
+conditional update just before the email is queued (nothing is locked while carts are priced, and a
+cart the customer touched in the meantime is skipped). Only emails actually queued are counted in
+the report; a customer who cannot be mailed (suppressed address) is still marked, so the cart does
+not come back every run. The email goes through the outbox, so the worker or `/internal/tasks/pull`
+must be running.
+
+## Promotion rewards
+
+`POST /internal/sync/promotion-rewards` (worker mode: `sync.promotion_rewards`, cron
+`3,18,33,48 * * * *`; both run `workers.tasks.sync.run_promotion_rewards`) does, in one bounded pass:
+sends announcements of promotions that asked for one (a batch at a time), issues loyalty coupons to
+customers who now qualify, hands out hidden finds to customers who met their rule, and sends
+halfway and 48-hour reminders, and gives back the promotion places of orders left unpaid for
+`PROMOTION_HOLD_HOURS` (promotions.md). Report: `{holds_released, announced, loyalty_issued, eggs_found, reminders}`. Safe to
+run twice: a coupon and each email are recorded once per customer and stage. A large audience is
+reached over several runs. `REWARD_SETTLE_DAYS` (default 30, 0 to 365) is how long after delivery an
+order counts toward a reward. The emails go through the outbox, so the worker or `/internal/tasks/pull`
+must be running.
 
 ## Payment reconcile sweep
 
@@ -88,12 +136,49 @@ limited to 60 a minute). These rates are the **fallback** when Printify cannot b
 quote, and are only used while younger than `SHIPPING_MAX_AGE_HOURS`. Importing a new product queues
 one sync for it. Failures dead-letter as `shipping.sync` and rate limiting ends the batch quietly.
 
-## Outbox retention
+## Outbox and search-count retention
 
-`sync.purge_outbox` deletes finished (`done`) outbox rows older than 14 days. They hold the rendered
+`sync.purge_outbox` is the daily clean-up of data that should not be kept. It deletes finished (`done`)
+outbox rows older than 14 days, and the anonymous per-day search term counts older than
+`SEARCH_LOG_RETENTION_DAYS` (default 90, 1 to 730), and sync warnings that were marked read more than
+`SYNC_WARNING_RETENTION_DAYS` ago (default 180, 1 to 3650; unread warnings are never deleted). Its report is
+`{"purged": n, "search_terms_purged": n, "sync_warnings_purged": n}`.
+Outbox rows: They hold the rendered
 emails, some with live links (confirm email, reset password) until those expire. Failed rows and dead
 letters are left for an operator. When a customer deletes their account their finished email rows are
 removed at once.
+
+## Recommendations refresh
+
+`catalog.recommendations_refresh` keeps product recommendations current (catalog.md, Recommendations). One run,
+in order, each step bounded and safe to repeat:
+
+1. **count**: newly paid orders, oldest first, up to 500. An order counts 24 hours after payment, and only if it
+   is still paid, routed or fulfilled, so a quick cancel or refund never counts. A bookmark (`cursor_at`,
+   `cursor_id`) moves in the same transaction as the counters, so no order is counted twice or lost.
+2. **refunds**: approved refunds, oldest decision first, up to 500 a batch, are folded into each product's refund
+   rate, once each (a second bookmark, `refund_cursor_at`/`refund_cursor_id`). A refund decided after the sale
+   settled and before the count step has reached that sale waits, and the refunds behind it with it, so none is
+   skipped. Products whose rate changed are re-judged at once.
+3. **views**: the day's anonymous view counts are folded into the counters and deleted.
+4. **trending**: the trending list is rebuilt when sales or views changed it, at most once an hour.
+5. **similar**: up to 100 lists are recomputed: products with none, then those whose title or tags changed, then
+   the longest unrefreshed (every list is rechecked about monthly, as a safety net). A recomputed product is also
+   pushed into the lists of the products most like it, so a new product appears beside its neighbours at once. A
+   list that takes more than 3 seconds to compute is stored empty (`slow` in the report). It reads
+   the search index.
+6. **guard**: once a day, the catalog's average refund rate is recomputed and every product with sales or refunds is
+   re-judged against it, which also lets flags lift as evidence fades (catalog.md, Refund guard).
+7. **prune**: once a day, counters untouched for two years are deleted.
+
+Only one run works at a time: a run that finds another holding the bookmark returns
+`{"skipped": "another refresh is running"}` at once, so the worker schedule and the serverless route can both
+be on. An admin can force this work for a group of products (`POST /catalog/recommendations/refresh`, catalog.md): small
+groups are rebuilt at once and large ones are put at the front of step 5's queue.
+
+A step that fails is recorded as a dead letter (`catalog.recommendations_refresh`, key = the step name)
+and shown under `failed` in the report; the other steps still run, and the next run tries again.
+`GET /catalog/recommendations/status` (admin) shows how far orders are counted and what is waiting.
 
 ## Resized product images
 

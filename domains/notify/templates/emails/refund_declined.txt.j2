@@ -1,0 +1,4 @@
+{% set subject = "Update on your refund request for order " ~ order_number %}
+{% set preheader = "We could not approve your refund of " ~ amount ~ "." %}
+{{ amount }}: refund request not approved. Order {{ order_number }}, requested {{ requested_on }}.
+Reply to this email if you think this is a mistake.

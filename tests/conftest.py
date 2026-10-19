@@ -19,6 +19,8 @@ os.environ["SECRET_KEY"] = "pytest-only-secret-padded-to-32-bytes"
 
 import pytest_asyncio
 
+pytest_plugins = ("tests.image_support",)
+
 
 def _engine():
     """Test engine using SQLAlchemy's documented pysqlite SAVEPOINT recipe.
@@ -55,6 +57,8 @@ async def _schema():
     import domains.billing.models
     import domains.catalog.artwork_models
     import domains.catalog.models
+    import domains.catalog.recommendation_models
+    import domains.catalog.search_index  # the Postgres search columns ride on create_all
     import domains.customers.models
     import domains.fulfillment.models
     import domains.inventory.models
@@ -62,6 +66,7 @@ async def _schema():
     import domains.ops.models
     import domains.orders.models
     import domains.payments.models
+    import domains.promotions.models
     import domains.webhooks.models  # noqa: F401
     from core.base import Base
 
@@ -182,6 +187,18 @@ async def _fulfillment_adapters(monkeypatch):
     yield
     shipping.clear_cache()
     TestAdapter.reset_shipping()
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _no_artwork_downloads(monkeypatch):
+    """No test downloads from Printify: the artwork fetch fails like an unreachable host
+    (tests of the artwork sync patch `_fetch_artwork` themselves)."""
+    from domains.catalog import printify_sync
+
+    async def unreachable(url, declared_type):
+        raise ValueError("artwork downloads are off in tests")
+
+    monkeypatch.setattr(printify_sync, "_fetch_artwork", unreachable)
 
 
 @pytest_asyncio.fixture(autouse=True)

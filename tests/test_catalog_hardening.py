@@ -12,7 +12,7 @@ import pytest
 from sqlalchemy.exc import IntegrityError
 
 from domains.catalog import repository, service
-from domains.catalog.errors import SkuConflictError, SlugConflictError
+from domains.catalog.errors import SkuConflictError
 from domains.catalog.models import Variant
 from domains.catalog.schemas import ProductCreate, VariantCreate
 from tests.support import map_variant
@@ -72,12 +72,12 @@ async def test_public_never_sees_unpublished_products(client, admin_headers):
     assert [i["slug"] for i in listing["items"]] == ["live-tee"]
     assert listing["total"] == 1  # the count must not reveal how many drafts exist
 
-    for ref in (f"slug/{draft['slug']}", draft["id"], f"slug/{gone['slug']}", gone["id"]):
+    for ref in (f"handle/{draft['handle']}", draft["id"], f"handle/{gone['handle']}", gone["id"]):
         r = await client.get(f"{P}/products/{ref}")
         assert r.status_code == 404, ref
         assert r.json()["error"]["code"] == "product_not_found"
 
-    r = await client.get(f"{P}/products/slug/live-tee")
+    r = await client.get(f"{P}/products/handle/{live['handle']}")
     assert r.status_code == 200 and "metafields" not in r.json()
 
 
@@ -267,14 +267,13 @@ class _FakeDb:
         self.rolled_back = True
 
 
-def _race(monkeypatch, *, slug_after, skus_after):
+def _race(monkeypatch, *, skus_after):
     """Pre-checks say free, the insert then loses a race, the post-rollback
     re-check says what is actually taken."""
-    slugs = iter([False, slug_after])
     skus = iter([set(), skus_after])
 
-    async def slug_exists(db, slug):
-        return next(slugs)
+    async def free_uid(db, model):
+        return "k3x9q2m7"
 
     async def skus_exist(db, wanted):
         return next(skus)
@@ -282,7 +281,7 @@ def _race(monkeypatch, *, slug_after, skus_after):
     async def save(db, *instances):
         raise IntegrityError("insert", {}, Exception("unique violation"))
 
-    monkeypatch.setattr(repository, "slug_exists", slug_exists)
+    monkeypatch.setattr(repository, "free_uid", free_uid)
     monkeypatch.setattr(repository, "skus_exist", skus_exist)
     monkeypatch.setattr(repository, "save", save)
 
@@ -295,22 +294,16 @@ def _payload():
     )
 
 
-async def test_lost_race_on_sku_is_reported_as_sku_not_slug(monkeypatch):
-    _race(monkeypatch, slug_after=False, skus_after={"RACE-1"})
+async def test_lost_race_on_sku_is_reported_as_sku(monkeypatch):
+    _race(monkeypatch, skus_after={"RACE-1"})
     db = _FakeDb()
     with pytest.raises(SkuConflictError):
         await service.create(db, _payload())
     assert db.rolled_back
 
 
-async def test_lost_race_on_slug_is_reported_as_slug(monkeypatch):
-    _race(monkeypatch, slug_after=True, skus_after=set())
-    with pytest.raises(SlugConflictError):
-        await service.create(_FakeDb(), _payload())
-
-
 async def test_unexplained_integrity_error_is_not_blamed_on_the_client(monkeypatch):
-    _race(monkeypatch, slug_after=False, skus_after=set())
+    _race(monkeypatch, skus_after=set())
     with pytest.raises(IntegrityError):
         await service.create(_FakeDb(), _payload())
 

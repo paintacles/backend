@@ -219,6 +219,18 @@ async def open_request_totals(db: AsyncSession, payment_id: UUID) -> tuple[int, 
     return int(row[0]), int(row[1])
 
 
+async def requests_created_since(db: AsyncSession, payment_id: UUID, since: datetime) -> int:
+    """Refund requests raised for this payment since `since`, whatever became of them."""
+    return (
+        await db.scalar(
+            select(func.count())
+            .select_from(RefundRequest)
+            .where(RefundRequest.payment_id == payment_id, RefundRequest.created_at >= since)
+        )
+        or 0
+    )
+
+
 async def list_refund_requests(
     db: AsyncSession, payment_id: UUID, limit: int, offset: int
 ) -> tuple[list[RefundRequest], int]:

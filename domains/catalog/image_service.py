@@ -1,6 +1,6 @@
 """Resized product images.
 
-Every product image row starts `pending`. A sweep (kicked right after images are created, and
+Every product image row (and every collection banner or card) starts `pending`. A sweep (kicked right after images are created, and
 on a schedule as the backstop) fetches each source over https from an allowed host, builds
 WebP renditions with Pillow in a thread, stores them in R2 under a content-addressed key
 (immutable, so cacheable forever) and records them on the row. A source that can never work
@@ -12,17 +12,16 @@ back on until `renditions` is filled.
 import asyncio
 import hashlib
 import logging
-from urllib.parse import urlsplit
 
 import httpx2
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.config import image_max_pixels, image_max_source_bytes, image_rendition_widths
-from domains.catalog.models import ProductImage
+from domains.catalog.models import CollectionImage, ProductImage
 from domains.catalog.schemas import _allowed_image_hosts
 from domains.ops import service as ops_service
-from shared import images
+from shared import images, safe_fetch
 from shared.storage import r2
 from shared.storage.errors import StorageError
 
@@ -61,46 +60,45 @@ async def requeue_product(db: AsyncSession, product_id: object) -> int:
     return len(rows)
 
 
+async def requeue_collection(db: AsyncSession, collection_id: object) -> int:
+    """Start over for a collection's banner and card."""
+    rows = (
+        (
+            await db.execute(
+                select(CollectionImage).where(CollectionImage.collection_id == collection_id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for row in rows:
+        row.rendition_status = "pending"
+        row.rendition_attempts = 0
+        row.rendition_error = None
+    await db.flush()
+    if rows:
+        await kick(db)
+    return len(rows)
+
+
 async def fetch_source(url: str) -> bytes:
-    """Download an allowed https image, never following redirects and never reading more than
-    the size ceiling."""
-    parts = urlsplit(url)
-    host = (parts.hostname or "").lower()
-    if (
-        parts.scheme != "https"
-        or parts.username
-        or parts.password
-        or host not in _allowed_image_hosts()
-    ):
-        raise images.ImageRejected("host_not_allowed", "the image host is not allowed")
-    ceiling = image_max_source_bytes()
+    """Download an allowed https image: never following redirects and never reading more than
+    the size ceiling (see shared.safe_fetch)."""
     try:
-        async with (
-            httpx2.AsyncClient(follow_redirects=False, timeout=_TIMEOUT) as client,
-            client.stream("GET", url) as response,
-        ):
-            if response.status_code >= 500 or response.status_code == 429:
-                raise TransientImageError(f"source answered {response.status_code}")
-            if response.status_code != 200:
-                raise images.ImageRejected(
-                    "source_unavailable", f"source answered {response.status_code}"
-                )
-            declared = int(response.headers.get("content-length") or 0)
-            if declared > ceiling:
-                raise images.ImageRejected("too_large", "the image file is too large")
-            chunks: list[bytes] = []
-            total = 0
-            async for chunk in response.aiter_bytes():
-                total += len(chunk)
-                if total > ceiling:
-                    raise images.ImageRejected("too_large", "the image file is too large")
-                chunks.append(chunk)
-    except httpx2.HTTPError as exc:
-        raise TransientImageError(f"{type(exc).__name__}") from exc
-    return b"".join(chunks)
+        data, _ = await safe_fetch.fetch(
+            url,
+            allowed_hosts=_allowed_image_hosts(),
+            max_bytes=image_max_source_bytes(),
+            timeout=_TIMEOUT,
+        )
+    except safe_fetch.FetchRejected as exc:
+        raise images.ImageRejected(exc.code, exc.message) from exc
+    except safe_fetch.FetchTransient as exc:
+        raise TransientImageError(str(exc)) from exc
+    return data
 
 
-async def _build(image: ProductImage) -> None:
+async def _build(image: ProductImage | CollectionImage) -> None:
     data = await fetch_source(image.url)
     digest = hashlib.sha256(data).hexdigest()[:32]
     original, built = await asyncio.to_thread(
@@ -122,7 +120,7 @@ async def _build(image: ProductImage) -> None:
     image.rendition_error = None
 
 
-async def _process(image: ProductImage) -> str:
+async def _process(image: ProductImage | CollectionImage) -> str:
     image.rendition_attempts += 1
     try:
         await _build(image)
@@ -140,24 +138,31 @@ async def _process(image: ProductImage) -> str:
     return "ready"
 
 
-async def process_pending(db: AsyncSession) -> dict:
-    """One run of the sweep. Chains another run while work is left. Flushes only."""
-    rows = (
+async def _due(db: AsyncSession, model: type, limit: int) -> list:
+    return list(
         (
             await db.execute(
-                select(ProductImage)
+                select(model)
                 .where(
-                    ProductImage.rendition_status.in_(("pending", "failed")),
-                    ProductImage.rendition_attempts < MAX_ATTEMPTS,
+                    model.rendition_status.in_(("pending", "failed")),
+                    model.rendition_attempts < MAX_ATTEMPTS,
                 )
-                .order_by(ProductImage.rendition_attempts, ProductImage.created_at)
-                .limit(BATCH)
+                .order_by(model.rendition_attempts, model.created_at)
+                .limit(limit)
                 .with_for_update(skip_locked=True)
             )
         )
         .scalars()
         .all()
     )
+
+
+async def process_pending(db: AsyncSession) -> dict:
+    """One run of the sweep over product images and collection pictures together, sharing
+    one batch. Chains another run while work is left. Flushes only."""
+    rows = await _due(db, ProductImage, BATCH)
+    if len(rows) < BATCH:
+        rows += await _due(db, CollectionImage, BATCH - len(rows))
     outcomes = {"ready": 0, "rejected": 0, "retry": 0}
     for row in rows:
         outcomes[await _process(row)] += 1

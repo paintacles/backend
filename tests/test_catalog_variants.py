@@ -101,12 +101,12 @@ async def test_a_variant_added_to_a_live_product_starts_unlisted_until_it_is_rea
     client, admin_headers
 ):
     p = await _product(client, admin_headers, n=1, publish=True)
-    slug = p["slug"]
+    handle = p["handle"]
     r = await client.post(f"{P}/products/{p['id']}/variants", json=_body(), headers=admin_headers)
     new = r.json()
     assert r.status_code == 201 and new["attributes"]["listed"] is False
 
-    shown = (await client.get(f"{P}/products/slug/{slug}/storefront")).json()["variants"]
+    shown = (await client.get(f"{P}/products/handle/{handle}/storefront")).json()["variants"]
     assert len(shown) == 1  # customers cannot see or buy it yet
 
     # Listing it without a mapping is refused with the reasons ...
@@ -119,7 +119,9 @@ async def test_a_variant_added_to_a_live_product_starts_unlisted_until_it_is_rea
     await map_variant(client, admin_headers, new["id"])
     ok = await client.patch(f"{P}/variants/{new['id']}", json=list_it, headers=admin_headers)
     assert ok.status_code == 200 and ok.json()["attributes"]["listed"] is True
-    assert len((await client.get(f"{P}/products/slug/{slug}/storefront")).json()["variants"]) == 2
+    assert (
+        len((await client.get(f"{P}/products/handle/{handle}/storefront")).json()["variants"]) == 2
+    )
 
 
 # --- edit ---------------------------------------------------------------------------------------
@@ -309,7 +311,7 @@ async def test_withdrawing_a_variant_hides_it_and_blocks_new_purchases(
         f"{P}/variants/{drop['id']}", json={"attributes": {"listed": False}}, headers=admin_headers
     )
     assert r.status_code == 200
-    shown = (await client.get(f"{P}/products/slug/{p['slug']}/storefront")).json()["variants"]
+    shown = (await client.get(f"{P}/products/handle/{p['handle']}/storefront")).json()["variants"]
     assert [v["id"] for v in shown] == [keep["id"]]
     cart = (await client.post("/api/v1/orders/carts", headers=customer_headers)).json()["id"]
     refused = await client.post(

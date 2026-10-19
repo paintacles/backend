@@ -1,0 +1,10 @@
+{% extends "layouts/message.html.j2" %}
+{% import "macros/ui.html.j2" as ui with context %}
+{% set eyebrow = "Admin console" %}
+{% set heading = "Admin invitation" %}
+{% set action_label = "Accept invitation" %}
+{% set action_url = link|safe_url %}
+{% block body %}
+{% call ui.paragraph() %}{{ invited_by or "A colleague" }} invited you as {{ role }}.{% endcall %}
+{% call ui.paragraph() %}Accept the invitation to choose a password and set up an authenticator app. The link works for {{ valid_hours }} hours and only once.{% endcall %}
+{% endblock %}

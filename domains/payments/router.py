@@ -44,6 +44,7 @@ from domains.payments.schemas import (
     RefundRequestResponse,
     TransactionResponse,
 )
+from domains.promotions.errors import PromotionHoldLapsedError
 
 router = APIRouter(prefix="/payments", tags=["payments"])
 
@@ -60,6 +61,7 @@ def _unavailable(exc: PaymentProviderUnavailableError) -> AppError:
 
 @router.post("/orders/{order_id}/pay", response_model=PaymentResponse, status_code=201)
 @limit("card")
+@limit("card_ip")
 async def pay_order(
     request: Request,
     order_id: UUID,
@@ -81,6 +83,12 @@ async def pay_order(
         )
     except OrderNotPayableError as exc:
         raise AppError(status.HTTP_409_CONFLICT, "order_not_payable", str(exc)) from exc
+    except PromotionHoldLapsedError as exc:
+        raise AppError(
+            status.HTTP_409_CONFLICT,
+            "promotion_hold_lapsed",
+            "The offer on this order is no longer available. Cancel the order and check out again.",
+        ) from exc
     except (OrderNotFoundError, IllegalOrderTransitionError) as exc:
         raise AppError(status.HTTP_409_CONFLICT, "order_not_payable", str(exc)) from exc
     except UnsupportedCurrencyError as exc:
@@ -113,6 +121,7 @@ async def pay_order(
 
 @router.post("/{payment_id}/authorize", response_model=PaymentResponse)
 @limit("card")
+@limit("card_ip")
 async def authorize_payment(
     request: Request,
     payment_id: UUID,

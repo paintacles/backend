@@ -14,6 +14,7 @@ reduced to short machine codes.
 import re
 import uuid
 from decimal import ROUND_HALF_EVEN, Decimal
+from urllib.parse import quote
 
 from core.config import FlutterwaveSettings
 from core.logging import get_logger
@@ -171,10 +172,14 @@ class FlutterwaveProvider:
         else:
             payload = {"type": "avs", "avs": {"address": authorization.address}}
         try:
+            # One attempt, never retried: the PUT has no idempotency key, so a retry after a
+            # timeout could submit a PIN or OTP twice and burn the customer's attempts. An
+            # unknown outcome surfaces as a 503 and the reconcile sweep reads the charge.
             envelope = await self._client.request(
                 "PUT",
                 f"/charges/{charge_id}",
                 json_body={"authorization": payload},
+                max_attempts=1,
                 context=f"reference={reference} step={step}",
             )
         except FlutterwaveRequestError as exc:
@@ -199,7 +204,7 @@ class FlutterwaveProvider:
     ) -> ChargeSnapshot | None:
         envelope = await self._client.request(
             "GET",
-            f"/charges?reference={reference}",
+            f"/charges?reference={quote(reference, safe='')}",
             max_attempts=1 if single_attempt else 3,
             context=f"reference={reference}",
         )

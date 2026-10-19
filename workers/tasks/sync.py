@@ -7,7 +7,7 @@ Catalog availability pull (provider catalog → inventory levels) is a
 follow-up slice: it needs provider catalog endpoints pinned per adapter.
 """
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -108,9 +108,10 @@ async def run_printify_availability_sweep(
                 linked.append((checked, p.id, str(printify_id)))
     linked.sort(key=lambda item: (item[0], str(item[1])))
     if not linked:
-        return {"swept": 0, "flags_changed": 0, "levels_written": 0, "failed": 0}
+        return {"swept": 0, "flags_changed": 0, "levels_written": 0, "failed": 0, "warnings": []}
     adapter = registry.get("printify")  # fail fast → caller dead-letters
     swept = flags_changed = levels_written = failed = 0
+    warnings: list[dict] = []
 
     async def dead_letter(product_id: object, exc: Exception) -> None:
         await ops_service.record_failure(
@@ -144,6 +145,7 @@ async def run_printify_availability_sweep(
             report = await printify_sync.apply_availability_sync(db, product, raw)
             flags_changed += report["flags_changed"]
             levels_written += report["levels_written"]
+            warnings.extend(report["warnings"])
         except Exception as exc:  # noqa: BLE001 — boundary: per-product dead letter
             failed += 1
             await dead_letter(product_id, exc)
@@ -153,6 +155,7 @@ async def run_printify_availability_sweep(
         "flags_changed": flags_changed,
         "levels_written": levels_written,
         "failed": failed,
+        "warnings": warnings,
     }
 
 
@@ -326,8 +329,18 @@ OUTBOX_RETENTION = timedelta(days=14)
 
 
 async def run_purge_outbox(db: AsyncSession) -> dict:
-    """Delete finished outbox rows past retention (they hold rendered emails). Flushes only."""
-    return {"purged": await ops_service.purge_finished(db, OUTBOX_RETENTION)}
+    """The daily clean-up of data that should not be kept: finished outbox rows past retention
+    (they hold rendered emails), search term counts past theirs and sync warnings read long ago. Flushes only."""
+    from core.config import search_log_retention_days, sync_warning_retention_days
+    from domains.catalog import search_repository
+
+    return {
+        "purged": await ops_service.purge_finished(db, OUTBOX_RETENTION),
+        "search_terms_purged": await search_repository.purge_terms(db, search_log_retention_days()),
+        "sync_warnings_purged": await ops_service.purge_read_warnings(
+            db, datetime.now(UTC) - timedelta(days=sync_warning_retention_days())
+        ),
+    }
 
 
 async def run_purge_wrapper() -> dict:
@@ -346,6 +359,150 @@ async def run_purge_wrapper() -> dict:
 
 
 purge_outbox = broker.task(task_name="sync.purge_outbox")(run_purge_wrapper)
+
+
+async def run_abandon_carts(db: AsyncSession) -> dict:
+    """Mark active carts with items that nobody has touched for `CART_ABANDON_DAYS` as
+    abandoned. Nothing is deleted; the cart returns when the customer next asks for one.
+    Flushes only; the caller owns the commit."""
+    from core.config import cart_abandon_days
+    from domains.orders import repository as orders_repository
+
+    cutoff = datetime.now(UTC) - timedelta(days=cart_abandon_days())
+    return {"abandoned": await orders_repository.mark_carts_abandoned(db, cutoff)}
+
+
+async def run_abandon_carts_wrapper() -> dict:
+    async with async_session_factory() as session:
+        try:
+            report = await run_abandon_carts(session)
+            await session.commit()
+            return report
+        except Exception as exc:
+            await session.rollback()
+            await ops_service.record_failure(
+                session, "sync.abandon_carts", "sweep", f"{type(exc).__name__}: {exc}", {}
+            )
+            await session.commit()
+            raise
+
+
+abandon_carts = broker.task(task_name="sync.abandon_carts")(run_abandon_carts_wrapper)
+
+
+async def run_cart_reminders(db: AsyncSession) -> dict:
+    """Queue the one reminder for each cart left alone for `CART_REMINDER_HOURS`. Bounded,
+    idempotent, flushes only; the caller owns the commit."""
+    from domains.orders import reminders
+
+    return await reminders.run(db, datetime.now(UTC))
+
+
+async def run_cart_reminders_wrapper() -> dict:
+    async with async_session_factory() as session:
+        try:
+            report = await run_cart_reminders(session)
+            await session.commit()
+            return report
+        except Exception as exc:
+            await session.rollback()
+            await ops_service.record_failure(
+                session, "sync.cart_reminders", "sweep", f"{type(exc).__name__}: {exc}", {}
+            )
+            await session.commit()
+            raise
+
+
+cart_reminders = broker.task(task_name="sync.cart_reminders")(run_cart_reminders_wrapper)
+
+
+async def run_expire_promotions(db: AsyncSession) -> dict:
+    """Mark ended promotions and unused coupons past their expiry `expired`. Status only:
+    nothing is deleted, and customers already see these as archived without waiting for it.
+    Flushes only; the caller owns the commit."""
+    from domains.promotions import service as promotions_service
+
+    return await promotions_service.expire_due(db)
+
+
+async def run_expire_promotions_wrapper() -> dict:
+    async with async_session_factory() as session:
+        try:
+            report = await run_expire_promotions(session)
+            await session.commit()
+            return report
+        except Exception as exc:
+            await session.rollback()
+            await ops_service.record_failure(
+                session, "sync.expire_promotions", "sweep", f"{type(exc).__name__}: {exc}", {}
+            )
+            await session.commit()
+            raise
+
+
+expire_promotions = broker.task(task_name="sync.expire_promotions")(run_expire_promotions_wrapper)
+
+
+async def run_promotion_rewards(db: AsyncSession) -> dict:
+    """One pass of everything that finds customers for promotions: announcements, loyalty
+    coupons, hidden finds and reminders. Bounded, idempotent, flushes only."""
+    from domains.promotions import rewards
+
+    return await rewards.run(db)
+
+
+async def run_promotion_rewards_wrapper() -> dict:
+    async with async_session_factory() as session:
+        try:
+            report = await run_promotion_rewards(session)
+            await session.commit()
+            return report
+        except Exception as exc:
+            await session.rollback()
+            await ops_service.record_failure(
+                session, "sync.promotion_rewards", "sweep", f"{type(exc).__name__}: {exc}", {}
+            )
+            await session.commit()
+            raise
+
+
+promotion_rewards = broker.task(task_name="sync.promotion_rewards")(run_promotion_rewards_wrapper)
+
+
+async def run_notify_health(db: AsyncSession) -> dict:
+    """Raise an error-level alert when emails keep failing. Failures are individually
+    dead-lettered; this is what notices when they pile up (a revoked key, no credits left).
+    Reads only; the caller owns the commit."""
+    from core.config import notify_alert_threshold
+    from core.logging import get_logger
+
+    since = datetime.now(UTC) - timedelta(hours=1)
+    failing = await ops_service.count_recent_failures(db, "notify.send_email", since)
+    threshold = notify_alert_threshold()
+    alert = failing >= threshold
+    if alert:
+        get_logger("paintacles.notify").error(
+            "notify.failure_spike failing=%d threshold=%d window=1h", failing, threshold
+        )
+    return {"failing": failing, "threshold": threshold, "alert": alert}
+
+
+async def run_notify_health_wrapper() -> dict:
+    async with async_session_factory() as session:
+        try:
+            report = await run_notify_health(session)
+            await session.commit()
+            return report
+        except Exception as exc:
+            await session.rollback()
+            await ops_service.record_failure(
+                session, "sync.notify_health", "sweep", f"{type(exc).__name__}: {exc}", {}
+            )
+            await session.commit()
+            raise
+
+
+notify_health = broker.task(task_name="sync.notify_health")(run_notify_health_wrapper)
 
 
 async def run_image_renditions(db: AsyncSession) -> dict:
@@ -371,3 +528,35 @@ async def run_image_renditions_wrapper() -> dict:
 
 
 image_renditions = broker.task(task_name="catalog.image_renditions")(run_image_renditions_wrapper)
+
+
+async def run_recommendations_refresh(db: AsyncSession) -> dict:
+    """Count newly paid orders, fold in views, rebuild trending, refresh stale similar lists.
+    Bounded per run; each step fails alone (see domains/catalog/recommendation_jobs)."""
+    from domains.catalog import recommendation_jobs
+
+    return await recommendation_jobs.run_refresh(db)
+
+
+async def run_recommendations_wrapper() -> dict:
+    async with async_session_factory() as session:
+        try:
+            report = await run_recommendations_refresh(session)
+            await session.commit()
+            return report
+        except Exception as exc:
+            await session.rollback()
+            await ops_service.record_failure(
+                session,
+                "catalog.recommendations_refresh",
+                "sweep",
+                f"{type(exc).__name__}: {exc}",
+                {},
+            )
+            await session.commit()
+            raise
+
+
+recommendations_refresh = broker.task(task_name="catalog.recommendations_refresh")(
+    run_recommendations_wrapper
+)

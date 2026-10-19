@@ -1,10 +1,11 @@
-"""Artwork assets: immutable, content-addressed revisions.
+"""Artwork assets: immutable, content-addressed revisions of a product's print files.
 
 Every upload is validated (type, size), hashed (SHA-256), and stored under
 an immutable content-addressed key, so identical bytes share one stored
-object. Each owner still gets its OWN row per revision: uploading the same
-bytes to a second variant, or re-uploading an older file, creates a new
-revision for that owner. Frozen order snapshots reference old rows forever.
+object. Each (product, print position) still gets its OWN row per revision:
+uploading the same bytes to a second position, or re-uploading an older file,
+creates a new revision there. Artwork is product information only: it is not
+frozen onto orders and fulfillment never reads it.
 """
 
 import enum
@@ -21,7 +22,8 @@ from core.base import Base, IdMixin, TimestampMixin
 class ArtworkAsset(IdMixin, TimestampMixin, Base):
     __tablename__ = "artwork_assets"
 
-    # What this revision was uploaded for (product art, order print file…).
+    # What this revision was uploaded for. Always "product" now; rows written when variants
+    # could own artwork keep "variant" and are no longer read.
     owner_type: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
     owner_id: Mapped[uuid.UUID] = mapped_column(nullable=False, index=True)
     # Not unique: the object is shared across owners and revisions (see module docstring).
@@ -32,11 +34,18 @@ class ArtworkAsset(IdMixin, TimestampMixin, Base):
     width_px: Mapped[int | None] = mapped_column(Integer, nullable=True)
     height_px: Mapped[int | None] = mapped_column(Integer, nullable=True)
     meta: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default="{}")
+    # Product artwork only: which print position (front, back, ...) this file fills.
+    # Each (owner, placement) has its own revision history; the newest row is current.
+    placement: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # Where the bytes came from: an admin upload, or fetched from the print provider.
+    # A provider sync never replaces a newer admin upload.
+    source: Mapped[str] = mapped_column(String(16), nullable=False, server_default="admin")
 
 
 class OrderArtwork(IdMixin, TimestampMixin, Base):
-    """Frozen print-file snapshot per order line. Written once at checkout,
-    never updated — this is what fulfillment sends to the provider."""
+    """LEGACY. Frozen uploaded-artwork snapshot per order line, written at checkout while
+    variants could own artwork. Nothing writes or reads it any more (artwork is product
+    information only); the rows stay as the record of what those orders were sold with."""
 
     __tablename__ = "order_artwork"
 
@@ -73,6 +82,8 @@ class UploadGrant(IdMixin, TimestampMixin, Base):
     storage_key: Mapped[str] = mapped_column(String(1024), unique=True, nullable=False)
     owner_type: Mapped[str] = mapped_column(String(32), nullable=False)
     owner_id: Mapped[uuid.UUID] = mapped_column(nullable=False, index=True)
+    # Product artwork only: the print position the finished file will fill.
+    placement: Mapped[str | None] = mapped_column(String(32), nullable=True)
     content_type: Mapped[str] = mapped_column(String(128), nullable=False)
     created_by: Mapped[str] = mapped_column(String(255), nullable=False)
     status: Mapped[GrantStatus] = mapped_column(
@@ -86,24 +97,3 @@ class UploadGrant(IdMixin, TimestampMixin, Base):
         ForeignKey("artwork_assets.id", ondelete="SET NULL"), nullable=True
     )
     reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
-
-
-class OrderPrintFile(IdMixin, TimestampMixin, Base):
-    """What fulfillment will send for an order line, frozen at checkout.
-
-    The provider variant id and mapped print-file URLs are copied from the variant
-    mapping when the order is created. The mapping is editable at any time; an
-    order already sold must not print differently because an admin edited it later.
-    One row per order item, written once, never updated. A line may also have
-    OrderArtwork (uploaded artwork); that takes precedence over `urls`.
-    """
-
-    __tablename__ = "order_print_files"
-
-    order_item_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("order_items.id", ondelete="CASCADE"), nullable=False, unique=True, index=True
-    )
-    provider: Mapped[str] = mapped_column(String(32), nullable=False)
-    provider_variant_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    urls: Mapped[list] = mapped_column(JSONB, nullable=False, server_default="[]")
-    provider_refs: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default="{}")

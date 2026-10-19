@@ -5,7 +5,7 @@ both ways); email changes re-check uniqueness excluding self; the default
 address switch clears siblings in the same unit as the write.
 """
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from sqlalchemy.exc import IntegrityError
@@ -17,6 +17,7 @@ from domains.customers.errors import (
     AccountLockedError,
     AddressInvalidError,
     AddressNotFoundError,
+    BirthdayLockedError,
     EmailTakenError,
     InvalidCredentialsError,
 )
@@ -25,13 +26,19 @@ from domains.customers.schemas import (
     AddressCreate,
     AddressUpdate,
     CustomerUpdate,
+    EmailPreferencesUpdate,
     OnboardingRequest,
     OnboardingStatus,
     PasswordChange,
     PreferencesUpdate,
     RegisterRequest,
 )
+from domains.notify import service as notify_service
+from domains.notify.registry import ACCOUNT_SECURITY, MARKETING, ORDER_MONEY, ORDER_UPDATES
 from shared import geo
+
+# What a customer cannot switch off, for the preferences screen to say so.
+ALWAYS_SENT = (ORDER_MONEY, ACCOUNT_SECURITY)
 
 
 async def register(
@@ -130,11 +137,84 @@ async def update_preferences(
     customer = await get_profile(db, customer_id)
     if data.preferred_currency is not None:
         customer.preferred_currency = data.preferred_currency
-    if data.marketing_emails is not None and data.marketing_emails != customer.marketing_emails:
-        customer.marketing_emails = data.marketing_emails
-        customer.marketing_consent_at = datetime.now(UTC) if data.marketing_emails else None
+    if data.marketing_emails is not None:
+        _set_marketing(customer, data.marketing_emails)
+    if "birthday_month" in data.model_fields_set:
+        _set_birthday(customer, data.birthday_month)
     await repository.save(db, customer)
     return customer
+
+
+BIRTHDAY_LOCK = timedelta(days=365)
+
+
+def birthday_can_change_after(customer: Customer) -> datetime | None:
+    """When the birthday month may next be changed, or None if it can be now."""
+    if customer.birthday_set_at is None:
+        return None
+    unlocked = _aware(customer.birthday_set_at) + BIRTHDAY_LOCK
+    return unlocked if unlocked > datetime.now(UTC) else None
+
+
+def _aware(moment: datetime) -> datetime:
+    return moment.replace(tzinfo=UTC) if moment.tzinfo is None else moment
+
+
+def _set_birthday(customer: Customer, month: int | None) -> None:
+    """Clearing is always allowed and keeps the time it was last set, so clearing and setting
+    again does not get around the once-a-year limit. Setting the same month is a no-op."""
+    if month is None:
+        customer.birthday_month = None
+        return
+    if month == customer.birthday_month:
+        return
+    locked_until = birthday_can_change_after(customer)
+    if locked_until is not None:
+        raise BirthdayLockedError(locked_until)
+    customer.birthday_month = month
+    customer.birthday_set_at = datetime.now(UTC)
+
+
+def _set_marketing(customer: Customer, enabled: bool) -> None:
+    """The one place marketing consent changes, so its timestamp can never disagree with it."""
+    if enabled != customer.marketing_emails:
+        customer.marketing_emails = enabled
+        customer.marketing_consent_at = datetime.now(UTC) if enabled else None
+
+
+async def get_email_preferences(db: AsyncSession, customer_id: UUID) -> dict:
+    await get_profile(db, customer_id)  # unknown or deleted accounts read as gone
+    return await _email_preferences(db, customer_id)
+
+
+async def _email_preferences(db: AsyncSession, customer_id: UUID) -> dict:
+    choices = await notify_service.customer_preferences(db, customer_id)
+    return {**choices, "always_sent": list(ALWAYS_SENT)}
+
+
+async def update_email_preferences(
+    db: AsyncSession, customer_id: UUID, data: EmailPreferencesUpdate
+) -> dict:
+    customer = await get_profile(db, customer_id)
+    if data.marketing is not None:
+        _set_marketing(customer, data.marketing)
+        await repository.save(db, customer)
+    if data.order_updates is not None:
+        await notify_service.set_category(db, customer_id, ORDER_UPDATES, data.order_updates)
+    return await _email_preferences(db, customer_id)
+
+
+async def unsubscribe(db: AsyncSession, customer_id: UUID, category: str) -> None:
+    """Switch one optional category off, from a signed link. Never switches anything on, and an
+    account that is gone is a quiet success (the link is signed, so there is nothing to probe)."""
+    customer = await repository.get_customer(db, customer_id)
+    if customer is None:
+        return
+    if category == MARKETING:
+        _set_marketing(customer, False)
+        await repository.save(db, customer)
+    else:
+        await notify_service.set_category(db, customer_id, category, False)
 
 
 async def change_password(

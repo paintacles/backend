@@ -19,6 +19,7 @@ from domains.customers.errors import (
     AccountLockedError,
     AddressInvalidError,
     AddressNotFoundError,
+    BirthdayLockedError,
     EmailTakenError,
     EmailUnchangedError,
     InvalidCredentialsError,
@@ -36,6 +37,8 @@ from domains.customers.schemas import (
     CustomerUpdate,
     EmailChangeRequest,
     EmailedTokenRequest,
+    EmailPreferencesResponse,
+    EmailPreferencesUpdate,
     ForgotPasswordRequest,
     LoginRequest,
     OnboardingRequest,
@@ -73,6 +76,8 @@ async def _profile(db: AsyncSession, customer: Customer) -> CustomerProfileRespo
                 )
             },
             "onboarding": await service.onboarding_status(db, customer),
+            "birthday_month": customer.birthday_month,
+            "birthday_can_change_after": service.birthday_can_change_after(customer),
         }
     )
     return base
@@ -342,15 +347,63 @@ async def update_preferences(
     payload: TokenPayload = Depends(require_customer),
     db: AsyncSession = Depends(get_db),
 ) -> CustomerProfileResponse:
-    """Currency used when a request names none, and the promotional-email opt-in."""
+    """Currency used when a request names none, the promotional-email opt-in and the birthday
+    month (used only for a reward in that month; once set it changes once a year)."""
     _ = request
     try:
         customer = await service.update_preferences(db, UUID(payload.sub), body)
+    except BirthdayLockedError as exc:
+        raise AppError(
+            status.HTTP_409_CONFLICT,
+            "birthday_locked",
+            "Your birthday month can be changed once a year.",
+            field="birthday_month",
+            meta={"can_change_after": exc.can_change_after.isoformat()},
+        ) from exc
     except InvalidCredentialsError:
         raise AppError(
             status.HTTP_401_UNAUTHORIZED, "account_gone", "Account no longer exists"
         ) from None
     return await _profile(db, customer)
+
+
+@router.get("/me/email-preferences", response_model=EmailPreferencesResponse)
+@limit("default")
+async def get_email_preferences(
+    request: Request,
+    payload: TokenPayload = Depends(require_customer),
+    db: AsyncSession = Depends(get_db),
+) -> EmailPreferencesResponse:
+    """Which optional emails this account receives, and which are always sent."""
+    _ = request
+    try:
+        return EmailPreferencesResponse(
+            **await service.get_email_preferences(db, UUID(payload.sub))
+        )
+    except InvalidCredentialsError:
+        raise AppError(
+            status.HTTP_401_UNAUTHORIZED, "account_gone", "Account no longer exists"
+        ) from None
+
+
+@router.patch("/me/email-preferences", response_model=EmailPreferencesResponse)
+@limit("default")
+async def update_email_preferences(
+    request: Request,
+    body: EmailPreferencesUpdate,
+    payload: TokenPayload = Depends(require_customer),
+    db: AsyncSession = Depends(get_db),
+) -> EmailPreferencesResponse:
+    """Switch optional emails on or off. Order and account messages cannot be switched off."""
+    _ = request
+    try:
+        return EmailPreferencesResponse(
+            **await service.update_email_preferences(db, UUID(payload.sub), body)
+        )
+    except InvalidCredentialsError:
+        raise AppError(
+            status.HTTP_401_UNAUTHORIZED, "account_gone", "Account no longer exists"
+        ) from None
 
 
 def _locked(exc: AccountLockedError) -> AppError:

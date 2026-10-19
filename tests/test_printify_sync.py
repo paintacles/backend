@@ -41,7 +41,7 @@ def test_description_clean_separates_size_guide(raw):
 
 def test_slug_pattern(raw):
     norm = printify_sync.normalize_product(raw, None)
-    slug = printify_sync.slug_for(norm["printify_product_id"], norm["title"])
+    slug = printify_sync.slug_for(norm["title"])
     import re
 
     assert re.match(r"^[a-z0-9]+(?:-[a-z0-9]+)*$", slug)
@@ -124,13 +124,13 @@ async def test_public_view_hides_provider(db, raw):
 
 async def test_storefront_route_filters_and_gates(client, db, raw):
     product, _ = await printify_sync.import_printify_product(db, raw, None)
-    r = await client.get(f"/api/v1/catalog/products/slug/{product.slug}/storefront")
+    r = await client.get(f"/api/v1/catalog/products/handle/{product.handle}/storefront")
     assert r.status_code == 404  # draft → hidden
     from domains.catalog.models import ProductStatus
 
     product.status = ProductStatus.ACTIVE
     db.add(product)
-    r = await client.get(f"/api/v1/catalog/products/slug/{product.slug}/storefront")
+    r = await client.get(f"/api/v1/catalog/products/handle/{product.handle}/storefront")
     assert r.status_code == 200
     blob = r.text
     assert "blueprint" not in blob and "printify_product_id" not in blob
@@ -159,7 +159,13 @@ async def test_availability_sweep_updates_flags_and_levels(db, monkeypatch, raw)
     report = await run_printify_availability_sweep(db)
     # The disabled variant's SKU is written too (as 0): a stale level would keep
     # telling provider selection that stock exists.
-    assert report == {"swept": 1, "flags_changed": 2, "levels_written": 100, "failed": 0}
+    assert report == {
+        "swept": 1,
+        "flags_changed": 2,
+        "levels_written": 100,
+        "failed": 0,
+        "warnings": [],
+    }
 
     from domains.catalog import service as catalog_service
     from domains.inventory import service as inventory_service
@@ -181,6 +187,7 @@ async def test_availability_sweep_empty_is_credential_free(db):
         "flags_changed": 0,
         "levels_written": 0,
         "failed": 0,
+        "warnings": [],
     }
 
 
@@ -307,3 +314,9 @@ async def test_mirror_backfills_existing_rows_once(db, monkeypatch, raw):
     report2 = await printify_sync.apply_content_sync(db, product, raw, None, mirror_images=True)
     assert report2["unchanged"] is True  # stable now: no refetch, no rewrite
     assert calls == []
+
+
+async def test_imported_products_get_a_clean_slug_and_a_uid(db, raw):
+    first, _ = await printify_sync.import_printify_product(db, raw, None)
+    assert first.slug == printify_sync.slug_for(first.title)
+    assert first.handle == f"{first.slug}-{first.uid}" and len(first.uid) == 8

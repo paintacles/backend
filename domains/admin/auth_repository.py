@@ -11,6 +11,7 @@ from domains.admin.models import (
     OWNER,
     Admin,
     AdminAuditLog,
+    AdminBackupCode,
     AdminSession,
     AdminToken,
 )
@@ -274,6 +275,73 @@ async def revoke_sessions(
     if keep is not None:
         query = query.where(AdminSession.id != keep)
     await db.execute(query.values(revoked_at=now, revoked_reason=reason))
+
+
+async def list_sessions(db: AsyncSession, admin_id: UUID, now: datetime) -> list[AdminSession]:
+    result = await db.execute(
+        select(AdminSession)
+        .where(
+            AdminSession.admin_id == admin_id,
+            AdminSession.revoked_at.is_(None),
+            AdminSession.expires_at > now,
+        )
+        .order_by(AdminSession.last_used_at.desc(), AdminSession.id)
+    )
+    return list(result.scalars())
+
+
+async def get_session(db: AsyncSession, session_id: UUID, admin_id: UUID) -> AdminSession | None:
+    result = await db.execute(
+        select(AdminSession).where(AdminSession.id == session_id, AdminSession.admin_id == admin_id)
+    )
+    return result.scalar_one_or_none()
+
+
+# -- backup codes ---------------------------------------------------------------------------
+
+
+async def replace_backup_codes(
+    db: AsyncSession, admin_id: UUID, hashes: list[str], now: datetime
+) -> None:
+    await db.execute(delete(AdminBackupCode).where(AdminBackupCode.admin_id == admin_id))
+    db.add_all(
+        AdminBackupCode(admin_id=admin_id, code_hash=h, created_at=now, updated_at=now)
+        for h in hashes
+    )
+    await db.flush()
+
+
+async def delete_backup_codes(db: AsyncSession, admin_id: UUID) -> None:
+    await db.execute(delete(AdminBackupCode).where(AdminBackupCode.admin_id == admin_id))
+
+
+async def spend_backup_code(
+    db: AsyncSession, admin_id: UUID, code_hash: str, now: datetime
+) -> bool:
+    """True for exactly one caller: the update only matches an unused code."""
+    result = await db.execute(
+        update(AdminBackupCode)
+        .where(
+            AdminBackupCode.admin_id == admin_id,
+            AdminBackupCode.code_hash == code_hash,
+            AdminBackupCode.used_at.is_(None),
+        )
+        .values(used_at=now, updated_at=now)
+        .execution_options(synchronize_session=False)
+        .returning(AdminBackupCode.id)
+    )
+    return result.scalar_one_or_none() is not None
+
+
+async def count_backup_codes(db: AsyncSession, admin_id: UUID) -> int:
+    return (
+        await db.scalar(
+            select(func.count())
+            .select_from(AdminBackupCode)
+            .where(AdminBackupCode.admin_id == admin_id, AdminBackupCode.used_at.is_(None))
+        )
+        or 0
+    )
 
 
 # -- audit ----------------------------------------------------------------------------------

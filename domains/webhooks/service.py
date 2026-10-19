@@ -30,16 +30,58 @@ _PROVIDERS = ("printful", "printify", "test")
 def check_printify_signature(raw_body: bytes, signature: str | None) -> None:
     """Verify `X-Pfy-Signature: sha256={hmac_hex(body, secret)}`.
 
-    Open gate when PRINTIFY_WEBHOOK_SECRET is unset (dev/test); enforce
-    with constant-time compare otherwise. Never log the secret.
+    Open gate when PRINTIFY_WEBHOOK_SECRET is unset outside production (dev/test; the boot
+    check warns). In production an unset secret fails closed: the app does not boot without
+    it, and this refuses every delivery should it ever be missing at runtime. Enforce with
+    constant-time compare otherwise. Never log the secret.
     """
+    from core.config import ConfigError, is_production
     from domains.fulfillment.adapters.printify import PrintifyAdapter
 
     secret = os.getenv("PRINTIFY_WEBHOOK_SECRET", "")
     if not secret:
+        if is_production():
+            raise ConfigError("PRINTIFY_WEBHOOK_SECRET is not set")
         return
     if not PrintifyAdapter.verify_signature(raw_body, signature, secret):
         raise BadSharedSecretError()
+
+
+def _check_path_token(env_name: str, configured: str, token: str | None) -> None:
+    """The shared-secret-in-the-URL gate: the endpoint is `/webhooks/<provider>/<secret>`.
+
+    A path segment, never the query string: query strings are what proxies, analytics and error
+    trackers habitually record. The variable may hold several comma separated values so a
+    rotation can overlap (add the new one, repoint the provider, drop the old one).
+
+    Open when the secret is unset outside production (the boot check warns), a refusal in
+    production. Constant-time compare against every value; the secret is never logged
+    (core.logging redacts the path)."""
+    from core.config import ConfigError, is_production
+
+    secrets = [v.strip() for v in configured.split(",") if v.strip()]
+    if not secrets:
+        if is_production():
+            raise ConfigError(f"{env_name} is not set")
+        return
+    given = (token or "").encode()
+    matched = False
+    for secret in secrets:  # no early exit: timing does not reveal which entry matched
+        matched |= hmac.compare_digest(given, secret.encode())
+    if not matched:
+        raise BadSharedSecretError()
+
+
+def check_printful_token(token: str | None) -> None:
+    """Printful signs nothing and cannot send headers, so the endpoint URL carries the shared
+    secret as its last path segment: `/webhooks/printful/<PRINTFUL_WEBHOOK_SECRET>`."""
+    _check_path_token("PRINTFUL_WEBHOOK_SECRET", os.getenv("PRINTFUL_WEBHOOK_SECRET", ""), token)
+
+
+def check_brevo_token(token: str | None) -> None:
+    """Brevo's webhook has no signature scheme we can rely on, so the URL carries the secret:
+    `/webhooks/brevo/<BREVO_WEBHOOK_SECRET>`."""
+    _check_path_token("BREVO_WEBHOOK_SECRET", os.getenv("BREVO_WEBHOOK_SECRET", ""), token)
 
 
 def check_flutterwave_signature(raw_body: bytes, signature: str | None) -> None:
@@ -117,18 +159,58 @@ async def ingest_flutterwave(db: AsyncSession, body: dict) -> tuple[bool, str]:
     return applied, note
 
 
+async def ingest_brevo(db: AsyncSession, body: dict) -> tuple[bool, str]:
+    """One Brevo transactional event (delivered, hard_bounce, spam, ...).
+
+    The sender's body only LOCATES our records (message id) and names the address to stop
+    writing to; it changes nothing but the ledger row and the suppression list, and every
+    change is idempotent, so a replay is harmless. The dedupe row keeps what we saw without
+    the recipient or the subject: the raw copy holds only the event and the message id."""
+    from domains.notify import service as notify_service
+
+    event = body.get("event")
+    message_id = body.get("message-id") or body.get("messageId")
+    email = body.get("email")
+    if not isinstance(event, str) or not event.strip():
+        await repository.record(
+            db, "brevo", _fallback_id(body), applied=False, note="unrecognized shape"
+        )
+        return False, "unrecognized shape recorded"
+    ref = message_id.strip() if isinstance(message_id, str) and message_id.strip() else None
+    event_id = f"{ref or _fallback_id(body)}:{event.strip().lower()}"[:512]
+    if await repository.get_event(db, "brevo", event_id) is not None:
+        return False, "duplicate acknowledged"
+    outcome = await notify_service.record_provider_event(
+        db,
+        event=event,
+        provider_ref=ref,
+        email=email if isinstance(email, str) and "@" in email else None,
+    )
+    # Not the "reason" text: a bounce reason often quotes the recipient's address.
+    kept = {"event": event.strip().lower()[:32], "message_id": ref}
+    applied = outcome != "ignored"
+    await repository.record(
+        db, "brevo", event_id, applied=applied, note=None if applied else outcome, raw=kept
+    )
+    return applied, outcome
+
+
 async def ingest(db: AsyncSession, provider: str, body: dict, actor: str) -> tuple[bool, str]:
     """Returns (applied, note). Never raises on provider-shaped problems."""
-    if provider not in _PROVIDERS:
+    from core.config import is_production
+
+    # The test adapter is a dev/test fixture: in production it does not exist.
+    if provider not in _PROVIDERS or (provider == "test" and is_production()):
         raise UnknownProviderError(provider)
     from domains.fulfillment.adapters import registry
 
     adapter = registry.get(provider)
     event = adapter.parse_webhook(body)
     if event is None:
-        await repository.record(
-            db, provider, _fallback_id(body), applied=False, note="unrecognized shape"
-        )
+        fallback = _fallback_id(body)
+        if await repository.get_event(db, provider, fallback) is not None:
+            return False, "duplicate acknowledged"  # a redelivery must not trip the unique key
+        await repository.record(db, provider, fallback, applied=False, note="unrecognized shape")
         return False, "unrecognized shape recorded"
 
     seen = await repository.get_event(db, provider, event.event_id)

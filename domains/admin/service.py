@@ -23,6 +23,7 @@ from domains.orders.models import Order, OrderStatus
 from domains.payments import repository as payments_repo
 from domains.payments.models import PaymentReviewKind, PaymentReviewStatus, RefundRequestStatus
 from domains.webhooks import repository as webhooks_repo
+from shared.fx import snapshot_to_usd_minor
 
 STALE_UNPAID_HOURS = 24
 
@@ -265,6 +266,9 @@ async def override_total(
         raise OverrideNotAllowedError(order_id, order.status.value)
     old_total = order.total_minor
     order.total_minor = new_total_minor
+    order.total_usd_minor = snapshot_to_usd_minor(
+        new_total_minor, order.currency, (order.price_breakdown or {}).get("fx")
+    )
     from domains.orders import repository as orders_repo
 
     await orders_repo.save(db, order)
@@ -317,6 +321,7 @@ async def printify_import(
     actor: str,
     *,
     mirror_images: bool = False,
+    fetch_artwork: bool = True,
 ) -> tuple[object, dict]:
     """Import a Printify shop product as a new local product (content +
     availability in one pass). Provider fetch + size guide included."""
@@ -338,7 +343,7 @@ async def printify_import(
         except Exception:  # noqa: BLE001 — guide is enrichment; sync survives without it
             size_guide = None
     product, report = await printify_sync.import_printify_product(
-        db, raw, size_guide, mirror_images=mirror_images
+        db, raw, size_guide, mirror_images=mirror_images, fetch_artwork=fetch_artwork
     )
     await _availability_pass(db, product, raw)
     return product, report
@@ -352,6 +357,7 @@ async def printify_refresh(
     actor: str,
     *,
     mirror_images: bool = False,
+    fetch_artwork: bool = True,
 ) -> tuple[object, dict]:
     """Content sync for an already-imported product. No merchandising writes."""
     from domains.catalog import printify_sync
@@ -377,7 +383,7 @@ async def printify_refresh(
     # (With mirror_images the image downloads still run under it, by design.)
     product = await catalog_service.get_by_id(db, product_id, for_update=True)
     report = await printify_sync.apply_content_sync(
-        db, product, raw, size_guide, mirror_images=mirror_images
+        db, product, raw, size_guide, mirror_images=mirror_images, fetch_artwork=fetch_artwork
     )
     return product, report
 

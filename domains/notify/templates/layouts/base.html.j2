@@ -1,0 +1,106 @@
+{#- The shell every email shares: brand header, one white card, a quiet footer. Table layout with
+    inlined styles so Outlook (Word engine) renders it; the <style> block holds only what cannot
+    be inlined (phone width and dark mode). Children fill `content` (the inside of the card). -#}
+<!DOCTYPE html>
+<html lang="en" xmlns="http://www.w3.org/1999/xhtml" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta http-equiv="X-UA-Compatible" content="IE=edge">
+<meta name="color-scheme" content="light dark">
+<meta name="supported-color-schemes" content="light dark">
+<!--[if mso]>
+<noscript>
+<xml>
+<o:OfficeDocumentSettings>
+<o:PixelsPerInch>96</o:PixelsPerInch>
+</o:OfficeDocumentSettings>
+</xml>
+</noscript>
+<![endif]-->
+<!--[if !mso]><!-->
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600&family=Hanken+Grotesk:wght@400;700&display=swap" rel="stylesheet">
+<!--<![endif]-->
+<title>{{ subject }}</title>
+<style>
+  body, table, td, a { -webkit-text-size-adjust: 100%; -ms-text-size-adjust: 100%; }
+  table, td { mso-table-lspace: 0pt; mso-table-rspace: 0pt; }
+  img { -ms-interpolation-mode: bicubic; border: 0; height: auto; line-height: 100%; outline: none; text-decoration: none; }
+  body { margin: 0; padding: 0; width: 100% !important; height: 100% !important; }
+  a:focus-visible { outline: 2px solid {{ brand.ocean }}; outline-offset: 2px; }
+  @media only screen and (max-width: 600px) {
+    .email-container { width: 100% !important; max-width: 100% !important; }
+    .mobile-padding { padding-left: 16px !important; padding-right: 16px !important; }
+    .card-padding { padding-left: 22px !important; padding-right: 22px !important; }
+  }
+  /* Dark mode is warm ink, not black; surfaces step up by lightening. The primary action turns
+     amber with ink text, because navy would vanish. */
+  @media (prefers-color-scheme: dark) {
+    .dark-bg { background-color: #1e1d1c !important; }
+    .dark-card { background-color: #272624 !important; }
+    .dark-text { color: #f4f1ec !important; }
+    .dark-heading { color: #f4f1ec !important; }
+    .dark-muted { color: #a8a6a2 !important; }
+    .dark-link { color: {{ brand.amber }} !important; }
+    .dark-border { border-color: #3b3a38 !important; }
+    .dark-rule { border-color: #f4f1ec !important; }
+    .dark-tag { background-color: #2e2d2b !important; }
+    .btn-primary-td { background-color: {{ brand.amber }} !important; }
+    .btn-primary-a { background-color: {{ brand.amber }} !important; color: #1e1d1c !important; }
+    .logo-light { display: none !important; max-height: 0 !important; overflow: hidden !important; }
+    .logo-dark { display: block !important; max-height: none !important; overflow: visible !important; margin: 0 auto !important; }
+  }
+</style>
+</head>
+<body style="margin:0; padding:0; background-color:{{ brand.cream }};" class="dark-bg" bgcolor="{{ brand.cream }}">
+<div style="display:none; max-height:0; overflow:hidden; opacity:0; mso-hide:all;">
+  {{ preheader }}&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;
+</div>
+<center style="width:100%; background-color:{{ brand.cream }};" class="dark-bg">
+<!--[if mso]>
+<table role="presentation" width="600" align="center" cellpadding="0" cellspacing="0" border="0">
+<tr><td>
+<![endif]-->
+<table role="presentation" class="email-container" width="100%" style="max-width:600px; margin:0 auto;" cellpadding="0" cellspacing="0" border="0" align="center">
+  <tr>
+    <td style="padding:32px 20px 24px 20px; text-align:center;" class="mobile-padding">
+{% if logo %}
+      <img class="logo-light" src="{{ logo.light }}" width="168" height="40" alt="Paintacles" style="display:inline-block; width:168px; height:auto;">
+      <!--[if !mso]><!-->
+      <img class="logo-dark" src="{{ logo.dark }}" width="168" height="40" alt="" style="display:none; max-height:0; overflow:hidden; mso-hide:all; width:168px; height:auto;">
+      <!--<![endif]-->
+{% else %}
+      <span style="font-family:{{ brand.serif }}; font-size:28px; line-height:34px; font-weight:600; color:{{ brand.navy }};" class="dark-heading">Paintacles</span>
+{% endif %}
+    </td>
+  </tr>
+  <tr>
+    <td style="padding:0 20px 24px 20px;" class="mobile-padding">
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" class="dark-card" style="background-color:{{ brand.white }}; border-radius:20px; box-shadow:{{ brand.shadow }};" bgcolor="{{ brand.white }}">
+        <tr><td height="4" style="height:4px; line-height:4px; font-size:4px; background-color:{{ brand.amber }}; border-radius:20px 20px 0 0;" bgcolor="{{ brand.amber }}">&nbsp;</td></tr>
+{% block content %}{% endblock %}
+      </table>
+    </td>
+  </tr>
+  <tr>
+    <td style="padding:0 20px 40px 20px; text-align:center; font-family:{{ brand.sans }}; font-size:13px; line-height:19px; color:{{ brand.muted }};" class="mobile-padding dark-muted">
+      Paintacles &middot; Questions about this message? Just reply to this email.
+{% if marketing %}
+{% if postal_address %}
+      <br>{{ postal_address }}
+{% endif %}
+      <br>You are getting this because you agreed to receive offers and rewards from Paintacles.
+{% if unsubscribe_url|safe_url %}
+      <br><a href="{{ unsubscribe_url|safe_url }}" target="_blank" style="color:{{ brand.navy }}; text-decoration:underline;" class="dark-link">Stop these emails</a>
+{% endif %}
+{% endif %}
+    </td>
+  </tr>
+</table>
+<!--[if mso]>
+</td></tr>
+</table>
+<![endif]-->
+</center>
+</body>
+</html>

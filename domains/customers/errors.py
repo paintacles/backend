@@ -60,3 +60,11 @@ class AccountLockedError(Exception):
 class EmailUnchangedError(Exception):
     def __init__(self) -> None:
         super().__init__("that is already your email address")
+
+
+class BirthdayLockedError(Exception):
+    """The birthday month was set less than a year ago and cannot be changed yet."""
+
+    def __init__(self, can_change_after: object) -> None:
+        super().__init__("the birthday month can be changed once a year")
+        self.can_change_after = can_change_after

@@ -19,11 +19,9 @@ missing print files block routing loudly (409 `unroutable`).
 
 **What gets printed is frozen at checkout.** When the order is created, each
 line records the provider variant id and the print-file URLs from the variant
-mapping (`order_print_files`), and the latest uploaded artwork for the variant.
-Routing uses those: editing the mapping or uploading new artwork later never
-changes what an order already sold will print. Uploaded artwork takes precedence
-over mapped files, with fresh 24-hour download URLs signed at routing time from
-the immutable storage key.
+mapping (`order_print_files`). Routing uses those: editing the mapping later never
+changes what an order already sold will print. Product artwork (catalog.md) is
+product information only and is never read here or at checkout.
 
 Only what was **missing** at checkout can be supplied afterwards. A paid order
 whose line had no mapping for the order's provider, or no print files, would
@@ -31,7 +29,7 @@ otherwise be unfulfillable, so the live mapping may fill in exactly the missing
 part (never override what was frozen) and the order is then routed. A line that
 is still missing something is refused (409 `unroutable`) and nothing is sent to
 the provider. Each routing records the source per line in the fulfillment's
-`raw.files_source`: `snapshot` (frozen uploaded artwork), `map_snapshot` (mapping
+`raw.files_source`: `map_snapshot` (mapping
 as it was at checkout), `map_completed` (frozen, with a missing part supplied
 later) or `map_live` (nothing was frozen at checkout, so the live mapping supplies it; it can only
 use the live mapping). A variant must have a mapping with print files (or the
