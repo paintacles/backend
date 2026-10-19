@@ -10,8 +10,28 @@ the only signal is a complaint. It describes groups of orders, never a person. I
 platform as a reader: it asks the other domains for data and changes nothing in them.
 
 How visitors move around the storefront (pages, devices, funnels) is measured by the storefront
-itself and is outside this backend. The backend neither receives that data nor depends on how it is
-collected.
+itself and is outside this backend in this release. The backend neither receives that data nor
+depends on how it is collected. Coarse, anonymous context such as device class and visitor country is
+allowed by the Principles and is planned as a later, separate addition to this specification.
+
+## Principles
+
+Paintacles sells seasonal products that connect families: designs for the people and moments they
+love and the memories they cherish. Analytics exists to serve those customers better, and these rules
+hold for every insight, now and later.
+
+- **Understand, never exploit.** Data is used to improve the customer experience, the product and the
+  platform. It is never used to make the shop habit-forming, to nudge people into buying, or to learn
+  one person's behavior.
+- **No machine learning and no profiling.** Nothing is trained on customers, and no customer is scored,
+  segmented or followed.
+- **Never sold or shared.** No data goes to advertisers, data brokers or any outside party.
+- **Anonymous by construction.** Only aggregates leave the data. A group too small to be anonymous is
+  withheld (see Minimum group size).
+- **Coarse context is acceptable.** Facts such as country (for example US or UK) or device class
+  (mobile, tablet, desktop) help the shop tune the experience and know where its customers are. They
+  describe groups, are not personal, and are allowed when reported only as anonymous aggregates.
+  Anything that could identify a person or a device is not.
 
 ## Core Concepts
 
@@ -25,6 +45,9 @@ order or refund record it came from.
 **Minimum group size.** A group with fewer than 10 underlying records is reported as withheld, not as
 a number. This prevents a row from singling out one customer, for example the only order shipped to a
 small country in a month.
+
+**Anonymous aggregates.** An insight describes a group, never a person, and is safe to read without
+learning who anyone is.
 
 **Counts only.** An insight returns counts and elapsed days. It never returns a customer, an order,
 an address, an email, an amount or a free text field.
@@ -178,11 +201,14 @@ orders already ship there.
 - An insight is computed from the owning domain's data, never from a copy.
 
 **Non-Goals**
-- No machine learning, scoring or segmentation of individual customers.
+- No machine learning, scoring, profiling or segmentation of individual customers.
+- No use of insights to make the shop addictive or to push purchases.
 - No data is sold or shared with any outside party, and no outside party receives any of it.
 - No personalization. Insights never feed recommendations, pricing, emails or any per-customer
   decision.
-- No collection of visitor behavior, cookies, identifiers or fingerprints by the backend.
+- No collection of visitor behavior, cookies, identifiers or fingerprints by the backend in this
+  release. Anonymous device class and country counts may be added later, by changing this
+  specification first; they would never use cookies, identifiers or fingerprints.
 - No raw export and no per-customer lookup of any kind.
 - No revenue figures in this release. The insights count; money reporting belongs to payments and
   billing.
@@ -231,6 +257,11 @@ delivered, counted under the month of that report.
 - Partially refunded orders count as sales; refunds count by decision month.
 - Known undercount in `sales_by_collection` when a variant was deleted, and the range-shifting limit of
   the minimum group size.
+
+**Principles**
+- Added the Principles section: serve families rather than exploit them, no machine learning or
+  profiling, nothing sold or shared, anonymous aggregates only, and coarse context (country, device
+  class) allowed as anonymous aggregates.
 
 **Impact**
 - The backend gains one read-only domain. It has no outbound calls, no worker task, no settings, no
