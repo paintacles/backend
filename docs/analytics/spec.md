@@ -4,11 +4,10 @@
 
 Analytics gives the shop's administrators a few honest counts about the business, so the shop can
 serve families better: what sells in each season, where orders go, how often refunds happen and why,
-how long orders actually take to ship and arrive, and whether our emails are welcome. It exists
-because these answers sit in the orders, payments, fulfillment and notification data the platform
-already owns, and without a place to ask for them
-the only signal is a complaint. It describes groups of orders, never a person. It sits beside the other
-domains as a reader: it asks them for data and never changes anything.
+and how long orders actually take to ship and arrive. It exists because these answers sit in the
+orders, payments and fulfillment data the platform already owns, and without a place to ask for them
+the only signal is a complaint. It describes groups of orders, never a person. It plugs into the
+platform as a reader: it asks the other domains for data and changes nothing in them.
 
 How visitors move around the storefront (pages, devices, funnels) is measured by the storefront
 itself and is outside this backend. The backend neither receives that data nor depends on how it is
@@ -42,17 +41,13 @@ label (a collection, a country, a refund reason), a month, and either a count or
 **Date range.** A start and end that bound the orders or refunds considered. The default is the last
 90 days. The longest allowed range is 366 days. Rows are grouped by calendar month in UTC.
 
-**Delivered date.** The moment an order was first reported delivered. The orders domain owns and sets
-it. Analytics only reads it.
-
-The analytics domain owns no table.
+The analytics domain owns no table and adds nothing to any other domain's tables.
 
 **Relationships**
 - Sales and country insights read paid orders and the collections their items belong to.
 - The refund insight reads refunds and their stated reason.
-- The shipping and delivery insights read when an order was paid, when the provider reported it
-  fulfilled or shipped, and when it was reported delivered.
-- The email insight reads the email choices customers have made in the notification domain.
+- The shipping and delivery insights read the order's history: when it was paid, when the provider
+  reported it fulfilled or shipped, and when it was first reported delivered.
 
 ### The insights
 
@@ -62,8 +57,7 @@ The analytics domain owns no table.
 | `orders_by_country` | Where our customers are | shipping country | paid orders per month |
 | `refunds_by_reason` | How often and why money goes back | `defect`, `lost`, `preference`, `cancel_pre_production` | refunds per month |
 | `ship_days_by_country` | How long before an order leaves the provider | shipping country | median days from paid until the provider reported the order fulfilled or shipped, per month |
-| `delivery_days_by_country` | How long delivery takes | shipping country | median days from paid until reported delivered, per month |
-| `email_unsubscribes_by_category` | Whether our emails are welcome | `order_updates`, `reviews`, `wishlist_alerts` | customers who unsubscribed from the category, per month |
+| `delivery_days_by_country` | How long delivery takes | shipping country | median days from paid until first reported delivered, per month |
 
 An order counts as paid when it has reached the paid state or any later state except cancelled and
 refunded. A cancelled or fully refunded order is not a sale.
@@ -87,16 +81,11 @@ default.
 **Stable meaning.** A given insight, range and set of records always gives the same answer. Insights
 use no estimation and no sampling.
 
-**Delivered date.** The orders domain records the delivered date the first time the order is reported
-delivered. A later repeat of the same report never changes it. Orders delivered before this date
-existed have none and are not counted in `delivery_days_by_country`.
+**First occurrence.** Shipping and delivery are measured to the first time the order's history records
+them. A repeated report from the provider never moves the measurement.
 
-**Email unsubscribes.** The email insight counts customers who are currently unsubscribed from a
-category, by the month they unsubscribed. A customer who unsubscribes and later turns the category
-back on is no longer counted, because the notification domain keeps no record of the earlier choice.
-The insight covers the three categories that are on by default. Marketing email is on only when a
-customer asks for it, and turning it off keeps no date, so marketing is not part of this insight.
-Order money and account security emails cannot be turned off and are never counted.
+**Orders without a measurement.** An order that was never reported fulfilled, shipped or delivered is
+simply absent from the matching day insight. It is not counted as zero days.
 
 **Statelessness.** The analytics domain has no stateful entity, so it has no state machine. Each answer
 is computed when asked and forgotten.
@@ -115,11 +104,6 @@ judgment from the evidence.
 one country, the delay is in transit. If shipping days are long, it is at the provider. The two
 insights together point at where to look.
 
-**Noticing that a message is not welcome.** After changing a reminder or alert email, an administrator
-compares unsubscribes for that category with the previous months. A rise means the change is not
-serving customers, whatever it does for sales. This is the check that keeps the shop from becoming
-pushy.
-
 **Understanding refunds.** A rise in `preference` refunds suggests customers are surprised by what
 arrives, which points at product pages or previews. A rise in `defect` points at a provider or a
 product.
@@ -134,6 +118,12 @@ orders already ship there.
 - Why: A stored copy can drift from the real records and would need its own retention and deletion
   rules. Account deletion already removes what it should from the owning domains.
 - Tradeoff: A wide range costs a query each time. The readers are a handful of administrators.
+
+**Plug in, do not change the platform**
+- Decision: Analytics only reads. It adds no column, table, setting or behavior to any other domain.
+- Why: The other domains are finished and verified. A reader can be added or removed without risk to
+  checkout, payments or fulfillment.
+- Tradeoff: Analytics can only measure what those domains already record.
 
 **Counts with a minimum group size, never rows**
 - Decision: Nothing in an insight is about one order or one customer, and small groups are withheld.
@@ -174,7 +164,6 @@ orders already ship there.
 - Asking for an insight never changes data in any domain.
 - Only administrators can read insights, and every read is audited.
 - An insight is computed from the owning domain's data, never from a copy.
-- The delivered date, once set, never changes.
 
 **Non-Goals**
 - No machine learning, scoring or segmentation of individual customers.
@@ -187,8 +176,8 @@ orders already ship there.
   billing.
 - No delivery promises, predicted dates or transit estimates. Printify handles shipping and the shop
   does not forecast it.
-- No email delivery statistics (sent, bounced, opened or clicked). No tracking pixels or tracked
-  links. Only the count of people who have unsubscribed from a category.
+- No email or notification statistics. The notification domain already manages what customers receive.
+- No change to any other domain.
 
 ## Side Effects
 
@@ -196,9 +185,6 @@ orders already ship there.
 domain is changed or notified.
 
 **On a refused read.** Nothing is written beyond the normal authentication and rate limit handling.
-
-**On an order reported delivered.** The orders domain records the delivered date once. This is part of
-the orders domain's own delivery step, not an action of analytics.
 
 ## Glossary
 
@@ -212,34 +198,21 @@ the orders domain's own delivery step, not an action of analytics.
 
 **Paid order**: An order that reached the paid state or a later one, and is not cancelled or refunded.
 
-**Ship days**: Whole days from an order being paid until the provider reported it fulfilled or shipped.
+**Ship days**: Whole days from an order being paid until the provider first reported it fulfilled or
+shipped.
 
 **Delivery days**: Whole days from an order being paid until it was first reported delivered.
-
-**Delivered date**: The moment the order was first reported delivered.
-
-**Unsubscribed**: A customer who has turned off one of the default-on email categories and has not
-turned it back on.
 
 ## Changelog
 
 ### 2026-10-19
 
-**Changed**
-- Scope reduced to read-only business insights. The earlier draft in this branch described a gateway
-  for storefront events, server-raised events and forwarding to an outside tool. All of that is
-  removed. Visitor behavior measurement is the storefront's concern and is not part of this backend.
-- Insights are six: sales by collection, orders by country, refunds by reason, ship days by country,
-  delivery days by country and email unsubscribes by category. The email insight was removed in an
-  earlier revision of this change by mistake and is restored. It measures whether emails are welcome
-  and has nothing to do with tracking.
-- A draft that stored promised delivery dates and transit-day settings was withdrawn before being
-  built. The shop does not predict or promise shipping time; Printify handles shipping.
-
 **Added**
-- The delivered date on the order, set once by the orders domain, so delivery days can be measured.
+- First version of the Analytics specification: purpose, the five insights, withholding of small
+  groups, admin-only audited reads, and the rule that analytics reads the platform and changes nothing
+  in it.
 
 **Impact**
-- The backend has no outbound calls, no worker task, no analytics settings and no new environment
-  variables. It gains one nullable column on the orders table.
-- Orders delivered before this release have no delivered date and are not counted in delivery days.
+- The backend gains one read-only domain. It has no outbound calls, no worker task, no settings, no
+  migration and no change to any other domain.
+- Visitor behavior measurement is outside this backend.
