@@ -14,7 +14,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from core.config import wishlist_max_items
 from domains.catalog import repository as catalog_repo
 from domains.catalog import rules
-from domains.catalog.image_service import thumbnail_url
 from domains.catalog.models import Product, ProductImage, Variant
 from domains.orders import service as orders_service
 from domains.orders.errors import VariantUnavailableError as CartVariantUnavailableError
@@ -143,9 +142,7 @@ async def list_wishlist(
                 options=options_of(variant),
                 availability=state,
                 unavailable_reason=reason,
-                price_minor=(
-                    rules.price_for(variant, rate) if currency == "USD" or rate else None
-                ),
+                price_minor=(rules.price_for(variant, rate) if currency == "USD" or rate else None),
                 currency=currency,
                 image_url=_image_url(variant, product_images),
                 saved_at=item.created_at.isoformat(),
@@ -215,10 +212,13 @@ async def move_to_cart(
     cart = await orders_service.create_cart(db, customer_id)
     try:
         await orders_service.add_item(
-            db, customer_id, cart.id, CartItemAdd(variant_id=variant_id, quantity=quantity), currency
+            db,
+            customer_id,
+            cart.id,
+            CartItemAdd(variant_id=variant_id, quantity=quantity),
+            currency,
         )
     except CartVariantUnavailableError as exc:
         raise ItemUnavailableError(variant_id, exc.reason) from exc
     await repository.delete(db, item)
     return MoveResult(cart_id=cart.id, variant_id=variant_id, quantity=quantity)
-

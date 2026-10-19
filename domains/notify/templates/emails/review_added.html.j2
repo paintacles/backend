@@ -1,0 +1,8 @@
+{% extends "layouts/message.html.j2" %}
+{% import "macros/ui.html.j2" as ui with context %}
+{% set eyebrow = "Your account" %}
+{% set heading = "We added your review" %}
+{% block body %}
+{% call ui.paragraph() %}Hi {{ name }}, you wrote to us about {{ product }}, so we recorded what you said as a review under your name. It appears on the product page once it has been checked.{% endcall %}
+{% call ui.paragraph() %}If you would rather it was changed or removed, reply to this email and we will do it.{% endcall %}
+{% endblock %}

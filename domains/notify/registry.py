@@ -80,6 +80,20 @@ TEMPLATE_META: dict[str, TemplateMeta] = {
     ),
     "reward_issued": TemplateMeta(CUSTOMER, MARKETING, False, {**_NAME, **_PROMO}),
     "egg_discovered": TemplateMeta(CUSTOMER, MARKETING, False, {**_NAME, **_PROMO, "place": ""}),
+    # Mail about something the customer set in motion: optional, never marketing, and each has
+    # its own category so its unsubscribe link switches off that mail alone.
+    "wishlist_digest": TemplateMeta(
+        CUSTOMER, WISHLIST_ALERTS, False, {**_NAME, "more_count": 0, "unsubscribe_url": ""}
+    ),
+    "review_request": TemplateMeta(
+        CUSTOMER, REVIEWS, False, {**_NAME, "link": "", "unsubscribe_url": ""}
+    ),
+    "review_reminder": TemplateMeta(
+        CUSTOMER, REVIEWS, False, {**_NAME, "link": "", "unsubscribe_url": ""}
+    ),
+    "review_thanks": TemplateMeta(CUSTOMER, REVIEWS, False, {**_NAME, "unsubscribe_url": ""}),
+    # Recorded on the customer's behalf by an admin: a notice about their account, so mandatory.
+    "review_added": TemplateMeta(CUSTOMER, ACCOUNT_SECURITY, True, _NAME),
     "admin_invite": TemplateMeta(STAFF, ADMIN, True, {**_NAME, **_LINK, "invited_by": ""}),
     "admin_mfa_reset": TemplateMeta(STAFF, ADMIN, True, {**_NAME, **_LINK}),
     "admin_password_reset": TemplateMeta(STAFF, ADMIN, True, {**_NAME, **_LINK}),

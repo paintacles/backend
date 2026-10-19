@@ -1,0 +1,17 @@
+# Words and phrases that send a review to a person for a closer look (they never reject it).
+# One per line, matched as whole words ignoring case and accents. Lines starting with # are
+# comments. This is a starter list of spam and scam wording: the owner extends it.
+viagra
+cialis
+casino
+porn
+escort
+crypto giveaway
+free followers
+click here
+whatsapp me
+telegram me
+dm me
+buy followers
+earn money fast
+work from home

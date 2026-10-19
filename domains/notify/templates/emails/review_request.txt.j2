@@ -1,0 +1,15 @@
+{% set subject = "How did order " ~ order_number ~ " turn out?" %}
+{% set preheader = "Tell other buyers how it turned out. It takes a minute." %}
+Hi {{ name }}, order {{ order_number }} was delivered a little while ago. If you have a minute, tell us how it turned out. Reviews are one per product.
+
+{% for item in items %}
+{{ item.title }}
+{% endfor %}
+{% if link|safe_url %}
+
+Write your review: {{ link|safe_url }}
+{% endif %}
+{% if unsubscribe_url|safe_url %}
+
+Stop review emails: {{ unsubscribe_url|safe_url }}
+{% endif %}

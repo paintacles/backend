@@ -17,6 +17,8 @@ Mutating checkout/payment routes require `Idempotency-Key` semantics (see orders
 | webhooks | [webhooks.md](webhooks.md) — provider ingestion, claims, events |
 | admin | [admin.md](admin.md) — review queue, overrides, force actions, Printify sync |
 | admin-auth | [admin-auth.md](admin-auth.md): invite-only admin accounts, sign-in with authenticator, team, audit log |
+| wishlist | [wishlist.md](wishlist.md): saved variants, move to cart with spec confirmation, the weekly back-in-stock email |
+| reviews | [reviews.md](reviews.md): verified-buyer reviews and ratings, the 60 day window, the one edit, moderation, store replies |
 | account | [account.md](account.md): export all data, delete the account |
 | meta | [meta.md](meta.md) — countries (with address rules) and currencies for forms |
 | ops | [ops.md](ops.md) — serverless cron surface (task pull + sweeps) |
@@ -182,3 +184,14 @@ customers.md, account.md and orders.md.
 
 Account security: refresh tokens and logout, email confirmation with a welcome email, password
 reset. See customers.md (breaking: access tokens are short-lived, clients must refresh).
+
+**Reviews and wishlist.** `REVIEW_WINDOW_DAYS` (60) is how long after delivery a product can be
+reviewed; `REVIEW_EDIT_DAYS` (14) how long the customer's single edit is available;
+`REVIEW_REQUEST_DELAY_DAYS` (7) when the request email goes out; `REVIEW_REMINDER_DAY` (30, after the
+request day and inside the window) when the one reminder goes out; `REVIEW_FILTER_MIN_COUNT` (3) how many
+approved reviews a product needs before its rating counts for the search filter.
+`WISHLIST_MAX_ITEMS` (100), `WISHLIST_DIGEST_MAX_ITEMS` (6), `WISHLIST_DIGEST_BATCH` (500) and
+`WISHLIST_SPEC_TOKEN_MINUTES` (30) tune the wishlist. Run the three new crons in ops.md. Review and
+wishlist emails link to `FRONTEND_BASE_URL` and carry unsubscribe links, so set `API_BASE_URL` and
+`COMPANY_POSTAL_ADDRESS` in production. Blocked words for review checks live in
+`shared/data/blocked_terms.txt`.

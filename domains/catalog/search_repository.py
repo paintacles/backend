@@ -15,12 +15,13 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.config import review_filter_min_count
 from domains.catalog import collection_rules, search_query, search_synonyms
 from domains.catalog.models import Product, ProductStatus, SearchTerm, Variant
 from domains.catalog.repository import _DETAIL
 from domains.catalog.schemas import CollectionRule
 
-SORTS = ("relevance", "newest", "price_asc", "price_desc")
+SORTS = ("relevance", "newest", "price_asc", "price_desc", "rating")
 _TAG_STRIP = " \t\r\n"
 FACET_TAGS = 20
 FACET_OPTION_VALUES = 12
@@ -40,6 +41,9 @@ class SearchFilters:
     on_sale: bool | None = None
     available: bool | None = None
     status: ProductStatus | None = None
+    # At least this average, counting only products with enough approved reviews for the average
+    # to mean something (REVIEW_FILTER_MIN_COUNT): a lone five-star review does not qualify.
+    min_rating: float | None = None
 
     def rule(self) -> CollectionRule | None:
         conditions = [{"field": "tag", "op": "equals", "value": t} for t in self.tags]
@@ -82,6 +86,13 @@ def _where(
     rule = filters.rule()
     if rule is not None:
         clauses.append(collection_rules.sql_clause(rule, dialect))
+    if filters.min_rating is not None:
+        clauses.append(
+            sa.and_(
+                Product.rating_count >= review_filter_min_count(),
+                Product.rating_avg >= filters.min_rating,
+            )
+        )
     if query:
         if dialect == "postgresql":
             clauses.append(
@@ -98,6 +109,13 @@ def _order(dialect: str, query: str, sort: str, *, fuzzy: bool) -> list[sa.Colum
         return [collection_rules.lowest_sellable_price().asc().nulls_last(), *newest]
     if sort == "price_desc":
         return [collection_rules.lowest_sellable_price().desc().nulls_last(), *newest]
+    if sort == "rating":
+        # Best rated first, but only products with enough reviews rank by their average; the
+        # rest follow, newest first, so a new product is not buried below a lone five-star one.
+        ranked = sa.case(
+            (Product.rating_count >= review_filter_min_count(), Product.rating_avg), else_=None
+        )
+        return [ranked.desc().nulls_last(), Product.rating_count.desc(), *newest]
     if sort == "relevance" and query:
         score = (
             search_query.relevance(query, fuzzy=fuzzy)

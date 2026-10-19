@@ -94,6 +94,50 @@ SAMPLE_CONTEXTS: dict[str, dict[str, Any]] = {
         "link": "https://shop.example.com/",
         "unsubscribe_url": "https://shop.example.com/unsubscribe?token=abc123",
     },
+    "wishlist_digest": {
+        "name": "Ada",
+        "lines": [
+            {
+                "title": "Sunset Tee",
+                "options": "Size: M, Colour: Navy",
+                "image_url": "https://cdn.example.com/renditions/abc/320.webp",
+                "link": "https://shop.example.com/account/wishlist?variant=1",
+            },
+            {
+                "title": "Harbour Print",
+                "options": "Size: A3",
+                "image_url": None,
+                "link": "https://shop.example.com/account/wishlist?variant=2",
+            },
+        ],
+        "more_count": 3,
+        "link": "https://shop.example.com/account/wishlist",
+        "unsubscribe_url": "https://shop.example.com/unsubscribe?token=abc123",
+    },
+    "review_request": {
+        "name": "Ada",
+        "order_number": "PT-10042",
+        "items": [
+            {"title": "Harbour at Dusk, A2 poster"},
+            {"title": "Wildflower Study, 50 x 70 cm"},
+        ],
+        "link": "https://shop.example.com/account/reviews?order=1",
+        "unsubscribe_url": "https://shop.example.com/unsubscribe?token=abc123",
+    },
+    "review_reminder": {
+        "name": "Ada",
+        "order_number": "PT-10042",
+        "closes_on": "30 November 2026",
+        "items": [{"title": "Harbour at Dusk, A2 poster"}],
+        "link": "https://shop.example.com/account/reviews?order=1",
+        "unsubscribe_url": "https://shop.example.com/unsubscribe?token=abc123",
+    },
+    "review_thanks": {
+        "name": "Ada",
+        "products": ["Harbour at Dusk, A2 poster"],
+        "unsubscribe_url": "https://shop.example.com/unsubscribe?token=abc123",
+    },
+    "review_added": {"name": "Ada", "product": "Harbour at Dusk, A2 poster"},
     "promotion_reminder": {
         "name": "Ada",
         "title": "Autumn sale",
