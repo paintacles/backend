@@ -53,7 +53,7 @@ received reads as "nothing to review here", and so does someone else's order.
 **Name shown.** First name and the first letter of the last name ("Ada L."), or "Verified buyer" when
 there is no name. The email and the full surname are never shown.
 
-**Automatic checks.** A link or a word from the blocked list marks a review as flagged. Flags never
+**Automatic checks.** A link, an email address or phone number, a word or phrase from the blocked list (`shared/data/blocked_terms.txt`: spam, scams, off-shop contact, paid reviews, adult and gambling wording, profanity, abuse), repeated characters or shouting marks a review as flagged. Flags never
 reject a review: the review is accepted as `pending` and the flag only tells the moderator to look
 closely.
 
@@ -84,7 +84,7 @@ sort by rating, but a product's rating counts for the filter only once it has at
 reviews, so one five-star review cannot top the list.
 
 **Emails.** Seven days after delivery, one email lists what is still unreviewed; if some remain, one
-reminder follows near the end of the window. A review is thanked once. None of them offers a discount,
+reminder follows near the end of the window. A review is thanked once, with one of about twenty versions picked from the review's id (a rating of 4 or 5 and a rating of 3 or lower each add versions of their own, and a critical review is never told it is good that the item worked out); every version states only things that are true of this shop. The wording lives in `domains/reviews/thanks_copy.py`. None of them offers a discount,
 recommends a product or flatters. Customers can switch these off with the `reviews` email choice. The
 notice that staff recorded an emailed review is always sent.
 

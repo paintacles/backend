@@ -315,3 +315,90 @@ async def test_the_nightly_pass_repairs_drifted_counters_and_leaves_good_ones(
     assert (await sweeps.run_reconcile(db))["repaired"] == 0
     review = (await db.execute(select(Review))).scalar_one()
     assert review.status == ReviewStatus.APPROVED
+
+
+# -- the thank-you wording ------------------------------------------------------------------------
+
+
+def _compose(seed, ratings=(5,), titles=("Sunset Tee",)):
+    from domains.reviews import thanks_copy
+
+    return thanks_copy.compose(
+        seed=seed,
+        name="Ada",
+        titles=list(titles),
+        order_number="P-1",
+        ratings=list(ratings),
+        edit_days=14,
+    )
+
+
+def test_every_rating_has_at_least_ten_versions_to_choose_from():
+    from domains.reviews import thanks_copy
+
+    for tone in ("any", "positive", "critical"):
+        assert len(thanks_copy.pool(tone)) >= 10, tone
+
+
+def test_different_reviews_get_different_wording_and_one_review_always_gets_the_same():
+    seen = {_compose(f"review-{i}")[1][1] for i in range(200)}
+    assert len(seen) >= 10
+    assert _compose("review-7") == _compose("review-7")
+
+
+def test_a_critical_review_is_never_told_the_item_worked_out():
+    from domains.reviews import thanks_copy
+
+    assert thanks_copy.tone_for([1]) == "critical" and thanks_copy.tone_for([5, 4]) == "positive"
+    assert thanks_copy.tone_for([3, 4]) == "any"
+    texts = [" ".join(_compose(f"s{i}", (2,))[1]).lower() for i in range(300)]
+    assert not any("glad" in t or "went the way they should" in t for t in texts)
+    positive = [" ".join(_compose(f"s{i}", (5,))[1]).lower() for i in range(300)]
+    assert not any("did not fully work" in t or "look into order" in t for t in positive)
+
+
+def test_every_version_is_filled_in_true_to_the_grammar_and_sells_nothing():
+    from domains.reviews import thanks_copy
+
+    banned = (
+        "discount",
+        "coupon",
+        "% off",
+        "sale",
+        "offer",
+        "deal",
+        "buy ",
+        "shop now",
+        "recommend",
+        "amazing",
+        "awesome",
+        chr(0x2014),
+    )
+    for version in thanks_copy.VERSIONS:
+        for titles in (["Sunset Tee"], ["Sunset Tee", "Dusk Poster"], ["A", "B", "C", "D"]):
+            subject, lines = _compose("x", (version.tone == "critical" and 2 or 5,), titles)
+            text = (subject + " " + " ".join(lines)).lower()
+            assert "{" not in text and "}" not in text, version
+            assert not any(word in text for word in banned), (version, text)
+    from domains.reviews import thanks_copy
+
+    one = thanks_copy.VERSIONS[0]
+    assert (
+        one.lines[2]
+        .format(name="Ada", product="A and B", order="P-1", was="were", edit_days=14)
+        .startswith("Everything here is made to order: A and B were printed")
+    )
+
+
+async def test_the_sent_thank_you_uses_one_of_the_versions_and_names_the_order(
+    client, admin_headers, db
+):
+    (a,) = await products(client, admin_headers)
+    h, cid = await shopper(client)
+    email = await email_of(client, h)
+    await delivered_order(db, cid, [a[1]])
+    await client.post(R, json=review_body(a[0], 2), headers=h)
+    (mail,) = await sent(db, "review_thanks", email)
+    assert mail["subject"] and "{" not in mail["subject"] + mail["text"]
+    assert "Hi Ada" in mail["text"]
+    assert "glad" not in mail["text"].lower()  # a 2 star review gets the critical pool

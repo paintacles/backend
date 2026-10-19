@@ -358,3 +358,38 @@ async def test_review_writes_are_rate_limited_per_customer(
         for _ in range(12)
     ]
     assert 429 in codes
+
+
+# -- the blocked words ----------------------------------------------------------------------------
+
+
+def test_the_blocked_list_flags_phrases_as_whole_words_in_any_case_and_spelling():
+    from domains.reviews import filters
+
+    def reasons(text):
+        return filters.flag_reasons(text)
+
+    assert "blocked_term" in reasons("Great print. Click HERE for cheap followers")
+    assert "blocked_term" in reasons("what the f*ck is this")
+    assert "blocked_term" in reasons("Ｃａｓｉｎｏ bonus")  # fullwidth letters
+    assert "blocked_term" in reasons("buy\u200b followers now")  # zero width space inside
+    assert "blocked_term" in reasons("In exchange for a review I got this")
+    assert reasons("The Essex coast print is lovely and the tweed texture shows well") == []
+    assert reasons("Sat on the wall for a month. The colour is a soft nude shade, very nice.") == []
+    assert (
+        reasons("Printed beautifully and arrived well packed. The colours match the photos.") == []
+    )
+
+
+def test_every_line_of_the_blocked_file_is_usable():
+    from domains.reviews import filters
+
+    lines = [
+        ln.strip()
+        for ln in filters.BLOCKED_TERMS_FILE.read_text(encoding="utf-8").splitlines()
+        if ln.strip() and not ln.startswith("#")
+    ]
+    assert len(lines) >= 250 and len(lines) == len(set(lines))
+    for term in lines:
+        assert filters.normalize(term) == term, f"{term!r} must be written lower case and plain"
+        assert "blocked_term" in filters.flag_reasons(f"a review with {term} in it"), term

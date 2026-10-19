@@ -13,6 +13,13 @@ from domains.customers.models import Customer
 from domains.wishlist.models import WishlistItem
 
 
+async def lock_owner(db: AsyncSession, customer_id: UUID) -> None:
+    """Serialise one customer's adds. Counting rows and then inserting is not atomic, so two
+    devices adding at the cap could both pass the count; holding the customer's row until commit
+    makes the second wait and count again."""
+    await db.execute(select(Customer.id).where(Customer.id == customer_id).with_for_update())
+
+
 async def count(db: AsyncSession, customer_id: UUID) -> int:
     return (
         await db.execute(

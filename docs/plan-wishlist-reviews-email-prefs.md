@@ -1,6 +1,6 @@
 # Build Plan: Email Preferences, Wishlist, Reviews and Ratings
 
-Status: built (2026-10-19). Open owner inputs: the factual lines in the thank-you email, the blocked-terms list in `shared/data/blocked_terms.txt`, production `API_BASE_URL` and `COMPANY_POSTAL_ADDRESS`, and whether to open review windows for orders delivered before this release (not done: only deliveries after release open one).
+Status: built and verified (2026-10-19). Gaps found in review were closed: sweep and serverless route tests, delivery hook failure test, rating write guard, preference export and deletion test, a PostgreSQL race test for the wishlist cap (which found and fixed a real overshoot), the thank-you email now has about twenty versions, and the blocked-terms list is a full list. Not done by choice: opening review windows for orders delivered before this release (only later deliveries open one), and a production boot test (not in production yet).
 Branch: `indigo/wishlist-reviews-email-prefs` (from `indigo/festive-ramanujan-a1175v`).
 Governing rules: `.agents/references/principles.md`, and the FastAPI skills in `.claude/skills/`.
 

@@ -15,12 +15,13 @@ from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.config import review_edit_days
 from domains.catalog.image_service import thumbnail_url
 from domains.catalog.models import Product
 from domains.customers.models import Customer
 from domains.fulfillment.models import Fulfillment, FulfillmentStatus
 from domains.orders.models import Order, OrderItem
-from domains.reviews import filters, repository, rules
+from domains.reviews import filters, repository, rules, thanks_copy
 from domains.reviews.errors import (
     InjectionRefusedError,
     InvalidReviewTransitionError,
@@ -213,13 +214,23 @@ async def _thank(db: AsyncSession, customer: Customer, reviews: list[Review]) ->
         product = await db.get(Product, review.product_id)
         if product is not None:
             titles.append(product.title)
+    order = await db.get(Order, reviews[0].order_id)
+    name = customer.first_name or "there"
+    subject, paragraphs = thanks_copy.compose(
+        seed=str(reviews[0].id),
+        name=name,
+        titles=titles or ["your order"],
+        order_number=order.order_number if order else "your order",
+        ratings=[r.rating for r in reviews],
+        edit_days=review_edit_days(),
+    )
     await dispatch.enqueue_review_thanks(
         db,
         dedupe=f"review-thanks:{reviews[0].id}",
         customer_id=customer.id,
         to_email=customer.email,
-        to_name=customer.first_name or "there",
-        context={"products": titles},
+        to_name=name,
+        context={"subject_line": subject, "paragraphs": paragraphs},
     )
 
 

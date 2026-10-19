@@ -20,7 +20,7 @@ from domains.customers.models import Customer
 from domains.ops.models import TaskOutbox
 from domains.orders.models import Cart, CartItem
 from domains.wishlist import digest, service, spec_token
-from domains.wishlist.errors import WishlistItemNotFoundError
+from domains.wishlist.errors import WishlistFullError, WishlistItemNotFoundError
 from domains.wishlist.models import WishlistItem
 
 URL = os.environ.get("PAINT_TEST_DB_URL", "")
@@ -145,3 +145,48 @@ async def test_two_digest_runs_in_flight_never_email_the_same_customer(world):
         )
     mine = [k for k in keys if any(str(p) in k for p in people)]
     assert len(mine) == len(set(mine)) == 4
+
+
+async def test_devices_adding_at_the_cap_together_never_pass_it(world, monkeypatch):
+    factory, seed = world
+    monkeypatch.setenv("WISHLIST_MAX_ITEMS", "3")
+    (customer_id,), first = await seed()
+    async with factory() as s:
+        product_id = (
+            await s.execute(select(Variant.product_id).where(Variant.id == first))
+        ).scalar_one()
+        extra = [
+            Variant(
+                product_id=product_id,
+                sku=f"X-{uuid.uuid4().hex[:8]}",
+                title=f"S{i}",
+                price_minor=2500,
+                position=i + 1,
+            )
+            for i in range(6)
+        ]
+        s.add_all(extra)
+        await s.commit()
+        ids = [v.id for v in extra]
+
+    async def add(variant_id) -> str:
+        async with factory() as s:
+            try:
+                await service.add_item(s, customer_id, variant_id)
+                await s.commit()
+                return "added"
+            except WishlistFullError:
+                await s.rollback()
+                return "full"
+
+    results = await asyncio.gather(*(add(v) for v in ids))
+    assert results.count("added") == 2 and results.count("full") == 4  # one slot was taken
+    async with factory() as s:
+        total = (
+            await s.execute(
+                select(func.count())
+                .select_from(WishlistItem)
+                .where(WishlistItem.customer_id == customer_id)
+            )
+        ).scalar_one()
+    assert total == 3

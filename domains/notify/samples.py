@@ -133,8 +133,12 @@ SAMPLE_CONTEXTS: dict[str, dict[str, Any]] = {
         "unsubscribe_url": "https://shop.example.com/unsubscribe?token=abc123",
     },
     "review_thanks": {
-        "name": "Ada",
-        "products": ["Harbour at Dusk, A2 poster"],
+        "subject_line": "Thank you for reviewing Harbour at Dusk, A2 poster",
+        "paragraphs": [
+            "Hi Ada, your review of Harbour at Dusk, A2 poster reached us.",
+            "A person on our team reads each review before it goes on the product page, so it may take a short while to appear.",
+            "Everything here is made to order: Harbour at Dusk, A2 poster was printed after you placed order PT-10042.",
+        ],
         "unsubscribe_url": "https://shop.example.com/unsubscribe?token=abc123",
     },
     "review_added": {"name": "Ada", "product": "Harbour at Dusk, A2 poster"},

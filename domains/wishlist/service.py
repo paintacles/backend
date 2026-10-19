@@ -80,6 +80,7 @@ async def add_item(db: AsyncSession, customer_id: UUID, variant_id: UUID) -> boo
     found = await repository.variant_with_product(db, variant_id)
     if found is None or availability_of(*found)[0] == "removed":
         raise VariantNotFoundError(variant_id)
+    await repository.lock_owner(db, customer_id)
     if await repository.get(db, customer_id, variant_id) is not None:
         return False
     if await repository.count(db, customer_id) >= wishlist_max_items():

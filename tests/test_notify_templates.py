@@ -202,6 +202,8 @@ def hostile_context(template):
         context["items"] = [{"title": HOSTILE} for _ in SAMPLE_CONTEXTS[template]["items"]]
     if "products" in context:
         context["products"] = [HOSTILE]
+    if "paragraphs" in context:
+        context["paragraphs"] = [HOSTILE for _ in SAMPLE_CONTEXTS[template]["paragraphs"]]
     if "lines" in context:
         context["lines"] = [
             {k: (v if k in URL_KEYS else HOSTILE) for k, v in line.items()}
