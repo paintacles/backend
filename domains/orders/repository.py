@@ -1,11 +1,13 @@
 """Order data access. Owner scoping on every read; idempotency lookup first."""
 
+from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from domains.customers.models import Customer
 from domains.orders.models import Cart, CartItem, CartStatus, Order, OrderEvent
 from shared.audit import check_actor
 
@@ -40,6 +42,90 @@ async def get_active_cart(db: AsyncSession, customer_id: UUID) -> Cart | None:
         .limit(1)
     )
     return result.scalar_one_or_none()
+
+
+async def get_latest_abandoned_cart(db: AsyncSession, customer_id: UUID) -> Cart | None:
+    """The customer's most recently touched abandoned cart that still has items."""
+    result = await db.execute(
+        select(Cart)
+        .options(selectinload(Cart.items))
+        .where(
+            Cart.customer_id == customer_id,
+            Cart.status == CartStatus.ABANDONED,
+            select(CartItem.id).where(CartItem.cart_id == Cart.id).exists(),
+        )
+        .order_by(Cart.updated_at.desc(), Cart.id)
+        .limit(1)
+    )
+    return result.scalar_one_or_none()
+
+
+async def mark_carts_abandoned(db: AsyncSession, idle_before: datetime) -> int:
+    """Active carts with items, untouched since `idle_before`, become abandoned. `updated_at`
+    is held as it was: it says when the customer last touched the cart, not when we swept."""
+    result = await db.execute(
+        update(Cart)
+        .where(
+            Cart.status == CartStatus.ACTIVE,
+            Cart.updated_at < idle_before,
+            select(CartItem.id).where(CartItem.cart_id == Cart.id).exists(),
+        )
+        .values(status=CartStatus.ABANDONED, updated_at=Cart.updated_at)
+        .execution_options(synchronize_session=False)
+    )
+    return result.rowcount or 0
+
+
+async def carts_due_reminder(
+    db: AsyncSession, idle_before: datetime, not_before: datetime, limit: int
+) -> list[tuple[Cart, Customer]]:
+    """Active carts with items that went idle between `not_before` and `idle_before`, whose
+    owner agreed to promotional email, has not been reminded for this idle period and has not
+    ordered since. Oldest first. Not locked: `claim_cart_reminder` decides who sends."""
+    ordered_since = (
+        select(Order.id)
+        .where(Order.customer_id == Cart.customer_id, Order.created_at >= Cart.updated_at)
+        .exists()
+    )
+    rows = await db.execute(
+        select(Cart, Customer)
+        .join(Customer, Customer.id == Cart.customer_id)
+        .where(
+            Cart.status == CartStatus.ACTIVE,
+            Cart.updated_at <= idle_before,
+            Cart.updated_at > not_before,
+            or_(Cart.reminded_at.is_(None), Cart.reminded_at < Cart.updated_at),
+            select(CartItem.id).where(CartItem.cart_id == Cart.id).exists(),
+            Customer.marketing_emails.is_(True),
+            Customer.deleted_at.is_(None),
+            ~ordered_since,
+        )
+        .options(selectinload(Cart.items))
+        .order_by(Cart.updated_at, Cart.id)
+        .limit(limit)
+    )
+    return [(cart, customer) for cart, customer in rows.all()]
+
+
+async def claim_cart_reminder(
+    db: AsyncSession, cart_id: UUID, seen_updated_at: datetime, at: datetime
+) -> bool:
+    """Take the reminder for a cart as it was when it was read. False when the customer touched
+    the cart since, or another sweep took it first: then there is nothing to send. Nothing is
+    locked while the cart is priced; this one statement is what decides who sends. It leaves
+    `updated_at` alone (it says when the customer last touched the cart)."""
+    result = await db.execute(
+        update(Cart)
+        .where(
+            Cart.id == cart_id,
+            Cart.status == CartStatus.ACTIVE,
+            Cart.updated_at == seen_updated_at,
+            or_(Cart.reminded_at.is_(None), Cart.reminded_at < Cart.updated_at),
+        )
+        .values(reminded_at=at, updated_at=Cart.updated_at)
+        .execution_options(synchronize_session=False)
+    )
+    return bool(result.rowcount)
 
 
 async def get_cart_item_by_id(db: AsyncSession, cart_id: UUID, item_id: UUID) -> CartItem | None:

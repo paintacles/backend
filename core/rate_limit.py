@@ -69,7 +69,7 @@ def client_ip(request: Request) -> str:
 
 # Surfaces whose limits protect money or accounts (credential stuffing, card
 # testing, checkout abuse, webhook floods). These are the ones worth sharing.
-SHARED_SURFACES = frozenset({"auth", "checkout", "card", "card_ip", "webhooks"})
+SHARED_SURFACES = frozenset({"auth", "checkout", "card", "card_ip", "webhooks", "promo"})
 KEY_PREFIX = "paintacles-rl"  # keeps our keys apart from anything else in the same Redis
 REDIS_TIMEOUT_SECONDS = 1
 
@@ -122,11 +122,16 @@ LIMITS = {
     # once the address is the caller's (see _card_ip_limit).
     "card_ip": "30/minute",
     "webhooks": "60/minute",
+    # Trying discount codes, per customer: stops anyone guessing their way to a code.
+    "promo": "20/minute",
     "default": "200/minute",
 }
 
 
-_KEY_FUNCS: dict[str, Callable[[Request], str]] = {"card": _customer_or_ip}
+_KEY_FUNCS: dict[str, Callable[[Request], str]] = {
+    "card": _customer_or_ip,
+    "promo": _customer_or_ip,
+}
 
 _NEVER_REACHED = "1000000/minute"
 
@@ -147,7 +152,7 @@ _LIMIT_VALUES: dict[str, Callable[[], str]] = {"card_ip": _card_ip_limit}
 # Counters are scoped by request path unless told otherwise, and the card routes carry an order
 # or payment id in theirs: left alone, every order would get its own allowance and a tester
 # would only need more orders. These surfaces count under one name across all their routes.
-_NAMED_SCOPE = frozenset({"card", "card_ip"})
+_NAMED_SCOPE = frozenset({"card", "card_ip", "promo"})
 
 
 def limit(surface: str) -> Callable[..., Any]:

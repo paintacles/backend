@@ -15,7 +15,8 @@ from typing import Any
 
 from jinja2 import Environment, FileSystemLoader, StrictUndefined, select_autoescape
 
-from domains.notify.registry import TEMPLATE_META
+from core.config import company_postal_address
+from domains.notify.registry import MARKETING, TEMPLATE_META
 
 TEMPLATE_DIR = Path(__file__).parent / "templates"
 
@@ -73,7 +74,15 @@ def render(template: str, context: dict[str, Any]) -> tuple[str, str, str]:
     # A blank or null value for a key that has a default means "not given" (a customer with no
     # first name is "there", not "Hi ,").
     given = {k: v for k, v in context.items() if not (k in meta.defaults and v in (None, ""))}
-    values = {**meta.defaults, **given, "brand": BRAND, "logo": _logo()}
+    values = {
+        **meta.defaults,
+        **given,
+        "brand": BRAND,
+        "logo": _logo(),
+        # Promotional mail carries the sender's postal address and why the reader gets it.
+        "marketing": meta.category == MARKETING,
+        "postal_address": company_postal_address(),
+    }
     text_module = _ENV.get_template(f"emails/{template}.txt.j2").make_module(values)
     subject = " ".join(str(text_module.subject).split())  # one line, whatever the template did
     preheader = " ".join(str(text_module.preheader).split())

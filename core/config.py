@@ -309,6 +309,56 @@ def order_hold_minutes() -> int:
     return _env_int("ORDER_HOLD_MINUTES", 60, 0, 1440)
 
 
+def cart_abandon_days() -> int:
+    """Days of no activity after which an active cart with items is marked abandoned. Its items
+    are kept and the cart comes back when the customer next asks for a cart."""
+    return _env_int("CART_ABANDON_DAYS", 30, 1, 365)
+
+
+CART_REMINDER_LATE_HOURS = 72
+
+
+def cart_reminder_hours() -> int:
+    """Hours a cart must sit untouched before the customer gets one reminder about it. Always
+    sooner than the abandon sweep, or the cart would be gone before the reminder."""
+    hours = _env_int("CART_REMINDER_HOURS", 48, 1, 720)
+    if hours >= cart_abandon_days() * 24:
+        raise ConfigError("CART_REMINDER_HOURS must be less than CART_ABANDON_DAYS in hours")
+    return hours
+
+
+def promotion_max_days() -> int:
+    """The longest a promotion (or a coupon issued from one) may run, in days. Always under 90:
+    the database refuses a window of 90 days or more whatever this says."""
+    return _env_int("PROMOTION_MAX_DAYS", 89, 1, 89)
+
+
+def company_postal_address() -> str:
+    """The sender's postal address, one line, for the footer of promotional email (the law
+    requires one). Empty when unset; production with Brevo refuses to boot without it."""
+    return " ".join(os.environ.get("COMPANY_POSTAL_ADDRESS", "").split())[:300]
+
+
+def min_charge_usd_minor() -> int:
+    """The least an order's items may come to after a discount (USD minor units): a promotion
+    never takes an order below it, so no sale reaches zero and none falls under what the card
+    processor will charge. Set it to the processor's minimum."""
+    return _env_int("MIN_CHARGE_USD_MINOR", 50, 1, 10_000)
+
+
+def promotion_hold_hours() -> int:
+    """How long an unpaid order keeps the place its promotion took (against the caps and a
+    coupon) before it is given back. The order stays payable; paying it takes the place again
+    if one is still free."""
+    return _env_int("PROMOTION_HOLD_HOURS", 24, 1, 168)
+
+
+def reward_settle_days() -> int:
+    """How long after delivery an order has to stand (not refunded) before it counts toward a
+    loyalty reward: the defect window. Rewards are for customers who kept what they bought."""
+    return _env_int("REWARD_SETTLE_DAYS", 30, 0, 365)
+
+
 def customer_access_minutes() -> int:
     """Lifetime of a customer access token; the refresh token renews it."""
     return _env_int("CUSTOMER_ACCESS_MINUTES", 15, 1, 1440)
