@@ -41,6 +41,8 @@ MODELS_MODULES: tuple[str, ...] = (
     "domains.billing.models",  # after payments: credit_notes FK payment_transactions
     "domains.fulfillment.models",
     "domains.webhooks.models",
+    "domains.reviews.models",  # after orders and catalog: it references both
+    "domains.wishlist.models",  # after catalog and customers: it references both
 )
 
 

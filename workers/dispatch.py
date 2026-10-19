@@ -199,6 +199,70 @@ async def enqueue_cart_reminder(
     )
 
 
+async def enqueue_wishlist_digest(
+    db: AsyncSession,
+    *,
+    dedupe: str,
+    customer_id: uuid.UUID,
+    to_email: str,
+    to_name: str,
+    context: dict,
+) -> bool:
+    """The weekly list of saved items that are back in stock. Optional (the customer's
+    `wishlist_alerts` choice), so it goes through the same gate as every optional message and
+    carries its own unsubscribe link, which switches off this email and nothing else. The key
+    names the ISO week, so a customer gets at most one per week. True when queued."""
+    return await _send(
+        db, dedupe, "wishlist_digest", to_email, to_name, {**context, "name": to_name}, customer_id
+    )
+
+
+async def enqueue_review_request(
+    db: AsyncSession,
+    *,
+    dedupe: str,
+    customer_id: uuid.UUID,
+    to_email: str,
+    to_name: str,
+    context: dict,
+    reminder: bool = False,
+) -> bool:
+    """The "how did it turn out" email for a delivered order (or its one reminder). Optional (the
+    customer's `reviews` choice); it offers nothing and recommends nothing. True when queued."""
+    return await _send(
+        db,
+        dedupe,
+        "review_reminder" if reminder else "review_request",
+        to_email,
+        to_name,
+        {**context, "name": to_name},
+        customer_id,
+    )
+
+
+async def enqueue_review_thanks(
+    db: AsyncSession,
+    *,
+    dedupe: str,
+    customer_id: uuid.UUID,
+    to_email: str,
+    to_name: str,
+    context: dict,
+) -> bool:
+    """Thanks for a submitted review. Optional (`reviews`); once per submission."""
+    return await _send(
+        db, dedupe, "review_thanks", to_email, to_name, {**context, "name": to_name}, customer_id
+    )
+
+
+async def enqueue_review_added(
+    db: AsyncSession, *, dedupe: str, to_email: str, to_name: str, context: dict
+) -> None:
+    """Tell a customer an admin recorded their emailed feedback as a review. Mandatory: it is a
+    record of something done in their name, whatever their email choices."""
+    await _send(db, dedupe, "review_added", to_email, to_name, {**context, "name": to_name})
+
+
 async def enqueue_receipt(
     db: AsyncSession,
     *,

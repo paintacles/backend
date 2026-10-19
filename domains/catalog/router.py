@@ -209,6 +209,7 @@ def _search_filters(
     on_sale: bool | None,
     available: bool | None,
     status_filter: ProductStatus | None,
+    min_rating: float | None = None,
 ) -> SearchFilters:
     def bad(message: str) -> AppError:
         return _error(status.HTTP_422_UNPROCESSABLE_CONTENT, "invalid_search_filter", message)
@@ -233,6 +234,7 @@ def _search_filters(
         on_sale=on_sale,
         available=available,
         status=status_filter,
+        min_rating=min_rating,
     )
 
 
@@ -248,7 +250,8 @@ async def search_products(
     max_price: int | None = Query(None, ge=0, le=INT4_MAX),
     on_sale: bool | None = None,
     available: bool | None = None,
-    sort: Literal["relevance", "newest", "price_asc", "price_desc"] = "relevance",
+    min_rating: float | None = Query(None, ge=1, le=5),
+    sort: Literal["relevance", "newest", "price_asc", "price_desc", "rating"] = "relevance",
     facets: bool = False,
     product_status: ProductStatus | None = Query(None, alias="status"),
     db: AsyncSession = Depends(get_db),
@@ -260,7 +263,9 @@ async def search_products(
     `or` widens, the last word also matches as a prefix, and common synonyms (tee, t-shirt)
     are searched together. If nothing matches exactly the close matches are returned with
     `fuzzy: true` and, when clear, a corrected `suggestion`. Price filters are in the
-    `currency` asked for, in minor units, on the cheapest buyable variant. The public sees live products only; `status` is admin only.
+    `currency` asked for, in minor units, on the cheapest buyable variant. `min_rating` keeps products
+    whose average of approved reviews is at least that (only products with enough reviews count),
+    and `sort=rating` ranks by that average. The public sees live products only; `status` is admin only.
     """
     is_admin = await _optional_admin(request, db) is not None
     if product_status is not None and not is_admin:
@@ -274,6 +279,7 @@ async def search_products(
             on_sale,
             available,
             product_status if is_admin else ProductStatus.ACTIVE,
+            min_rating,
         )
         result = await search_service.search(
             db,

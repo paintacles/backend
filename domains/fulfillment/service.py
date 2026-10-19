@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from core.crypto import decrypt_field
+from core.logging import get_logger
 from domains.fulfillment import repository
 from domains.fulfillment.adapters import registry
 from domains.fulfillment.errors import (
@@ -41,6 +42,8 @@ from shared.providers import (
     ProviderRateLimited,
     Recipient,
 )
+
+log = get_logger("paintacles.fulfillment")
 
 _TRANSITIONS: dict[FulfillmentStatus, set[FulfillmentStatus]] = {
     FulfillmentStatus.CREATED: {FulfillmentStatus.ROUTED, FulfillmentStatus.CANCELLED},
@@ -443,11 +446,29 @@ async def apply_update(
     elif target == FulfillmentStatus.DELIVERED:
         await orders_service.record_adjustment(db, fulfillment.order_id, actor, {"delivered": True})
         await _email_customer(db, fulfillment, "delivered")
+        await _open_review_window(db, fulfillment.order_id)
     elif target == FulfillmentStatus.CANCELLED:
         await orders_service.record_adjustment(
             db, fulfillment.order_id, actor, {"fulfillment_cancelled_by_provider": True}
         )
     return fulfillment
+
+
+async def _open_review_window(db: AsyncSession, order_id: UUID) -> None:
+    """Delivery lets the customer review what they received. A failure here is recorded and
+    never blocks the delivery update: the provider will not resend it, and a missing review
+    window is recoverable (an admin can record a review by hand), a lost delivery is not."""
+    from domains.ops import service as ops_service
+    from domains.reviews import service as reviews_service
+
+    try:
+        async with db.begin_nested():
+            await reviews_service.open_requests_for_order(db, order_id)
+    except Exception as exc:
+        log.exception("reviews.open_requests failed order=%s", order_id)
+        await ops_service.record_failure(
+            db, "reviews.open_requests", str(order_id), f"{type(exc).__name__}: {exc}", {}
+        )
 
 
 async def _email_customer(db: AsyncSession, fulfillment: Fulfillment, kind: str) -> None:

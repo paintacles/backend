@@ -35,6 +35,11 @@ orders are cancelled automatically.
 
 ## Changelog
 
+### 2026-10-22
+
+- The export includes a `reviews` list (product, stars, title, text, status, dates); deletion keeps each review but replaces the name with "Verified buyer" and removes the customer's open review requests.
+- The export includes a `wishlist` list; deletion removes the saved items.
+
 ### 2026-10-20
 
 - The export includes `profile.birthday_month`; deletion clears it.

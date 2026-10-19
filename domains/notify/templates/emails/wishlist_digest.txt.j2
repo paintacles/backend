@@ -1,0 +1,25 @@
+{% set subject = "Back in stock: " ~ (lines|length + more_count|int) ~ (" item" if lines|length + more_count|int == 1 else " items") ~ " you saved" %}
+{% set preheader = "Things on your wishlist you can buy again." %}
+Hi {{ name }}, these items on your wishlist can be bought again.
+
+{% for line in lines %}
+{{ line.title }}{% if line.options %} ({{ line.options }}){% endif %}
+
+{% if line.link|safe_url %}
+{{ line.link|safe_url }}
+{% endif %}
+
+{% endfor %}
+{% if more_count|int > 0 %}
+and {{ more_count }} more. See all of them: {{ link|safe_url }}
+{% elif link|safe_url %}
+Your wishlist: {{ link|safe_url }}
+{% endif %}
+
+You get this about once a week, only when something you saved is back.
+{% if postal_address %}
+{{ postal_address }}
+{% endif %}
+{% if unsubscribe_url|safe_url %}
+Stop these emails: {{ unsubscribe_url|safe_url }}
+{% endif %}

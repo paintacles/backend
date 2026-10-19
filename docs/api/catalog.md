@@ -692,7 +692,8 @@ Without `q` the endpoint lists products, newest first, so filters work on their 
 | `option=Size:Large` (up to 3) | A buyable variant has that option value |
 | `min_price`, `max_price` | In the `currency` asked for, in its minor units, on the cheapest buyable variant. A bound includes a product exactly when the price shown for it is inside |
 | `on_sale`, `available` | `true` or `false`, same meaning as the collection rules |
-| `sort` | `relevance` (default), `newest`, `price_asc`, `price_desc`. Products with no buyable price sort last |
+| `min_rating` | 1 to 5. Keeps products whose average of approved reviews is at least that, but only products with at least 3 approved reviews (`REVIEW_FILTER_MIN_COUNT`); a product with fewer reviews has no rating for this purpose |
+| `sort` | `relevance` (default), `newest`, `price_asc`, `price_desc`, `rating`. Products with no buyable price sort last; `rating` puts the best average first, and products without enough reviews last |
 | `facets=true` | Add `facets` counted over **everything matched**, not just the page |
 | `page`, `page_size`, `currency` | As on the product list |
 
@@ -750,6 +751,12 @@ always the USD base.
   scanning variants.
 - `unavailable_reason` is one of `not_listed`, `retired`, `out_of_stock`, `not_priced`,
   `currency_unavailable`; it is `null` when `available` is true. Same rule as cart and checkout.
+
+### Changelog 2026-10-22 (ratings) NON-BREAKING
+
+- Product responses (public and storefront) carry `rating_avg` (number \| null, null until a review is approved) and `rating_count` (integer). Read the reviews themselves from reviews.md.
+- `GET /catalog/search` accepts `min_rating` and `sort=rating`; `GET /catalog/products` accepts `min_rating`.
+- Nothing in the catalog API writes a rating; `rating_avg` and `rating_count` are computed from approved reviews.
 
 ### Changelog 2026-10-16
 

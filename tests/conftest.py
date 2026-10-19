@@ -67,7 +67,9 @@ async def _schema():
     import domains.orders.models
     import domains.payments.models
     import domains.promotions.models
-    import domains.webhooks.models  # noqa: F401
+    import domains.reviews.models
+    import domains.webhooks.models
+    import domains.wishlist.models  # noqa: F401
     from core.base import Base
 
     if _IS_SQLITE:

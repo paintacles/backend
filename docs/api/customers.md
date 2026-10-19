@@ -21,8 +21,8 @@ auth ceiling. Everything else needs a customer token; address reads are owner-sc
 | GET | `/me` | customer | — | 200 profile (with `onboarding`) | 401 |
 | PATCH | `/me` | customer | `first_name`, `last_name`, `phone` (anything else is a 422) | 200 profile | 422 |
 | PATCH | `/me/preferences` | customer | `{preferred_currency?, marketing_emails?, birthday_month?}` | 200 profile | 409 `birthday_locked`, 422 |
-| GET | `/me/email-preferences` | customer | none | 200 `{order_updates, marketing, always_sent}` | 401 |
-| PATCH | `/me/email-preferences` | customer | `{order_updates?, marketing?}` | 200 same shape | 401, 422 |
+| GET | `/me/email-preferences` | customer | none | 200 `{order_updates, marketing, reviews, wishlist_alerts, always_sent}` | 401 |
+| PATCH | `/me/email-preferences` | customer | `{order_updates?, marketing?, reviews?, wishlist_alerts?}` | 200 same shape | 401, 422 |
 | POST | `/me/email` | customer | `{new_email, password}` | 202 `{pending_email}`. Sends a link to the NEW address; the email changes only when it is opened | 401 `invalid_credentials`, 409 `email_taken`, 422 `email_unchanged`, 429 `too_many_attempts`/`resend_too_soon` |
 | POST | `/confirm-email-change` | public (10/min) | `{token}` | 200 profile (new email, confirmed) | 400 `invalid_or_expired_token`, 409 `email_taken` |
 | POST | `/me/export` | customer | `{password}` | 200 JSON file download (see account.md) | 401, 429 |
@@ -175,6 +175,10 @@ Editing an address re-checks it as a whole: changing only the country can fail o
 code (`error.code` is then the type above and `error.field` the field to fix).
 
 ## Changelog
+
+### 2026-10-22 (email choices)
+
+- `GET` and `PATCH /me/email-preferences` carry `reviews` and `wishlist_alerts`, both on by default (notify.md).
 
 ### 2026-10-20 (birthday month)
 

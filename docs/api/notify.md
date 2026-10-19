@@ -21,6 +21,10 @@ Each template has a **category**. Mandatory categories are never affected by a c
 | `account_verify_email`, `account_password_reset`, `account_password_changed`, `account_confirm_email_change`, `account_email_change_requested`, `account_email_changed`, `account_locked`, `account_data_exported`, `account_deleted` | `account_security` | yes | The matching account event |
 | `admin_invite`, `admin_mfa_reset`, `admin_password_reset`, `admin_password_changed`, `admin_new_signin`, `admin_backup_code_used` | `admin` | yes (staff only) | The matching admin event |
 
+| `wishlist_digest` | `wishlist_alerts` | **no** | Saturdays, when saved items are back in stock (wishlist.md) |
+| `review_request`, `review_reminder` | `reviews` | **no** | 7 days after delivery, and one reminder at day 30 if products are still unreviewed (reviews.md); they offer nothing |
+| `review_thanks` | `reviews` | **no** | A review is submitted (reviews.md). The wording varies: one of 22 versions, chosen from the review id and the rating, so the same review always gets the same email |
+| `review_added` | `account_security` | yes | Staff recorded a review the customer sent by email (reviews.md) |
 | `cart_reminder` | `marketing` | **no** | A cart has been left alone for 48 hours (orders.md); offers nothing |
 | `promotion_announcement`, `promotion_reminder`, `reward_issued`, `egg_discovered` | `marketing` | **no** | A promotion goes live, is halfway or 48 hours from its end, or a reward or hidden find is issued (promotions.md) |
 
@@ -56,7 +60,7 @@ They are rendered by `domains/notify/rendering.py` with Jinja2:
 inputs, escaping, that text and HTML carry the same values, Outlook-safe structure, brand colours only,
 and contrast.
 
-**Previewing:** `python scripts/preview_emails.py` writes all 29 emails (HTML and text) and an index
+**Previewing:** `python scripts/preview_emails.py` writes all 34 emails (HTML and text) and an index
 page to `./email-previews`. Open them in a browser; switch the system to dark mode for the dark layout.
 
 **Logo:** set `EMAIL_LOGO_URL` and `EMAIL_LOGO_DARK_URL` (https, 336 x 80 px, shown at 168 x 40; the
@@ -71,11 +75,11 @@ Arial otherwise).
 
 | Method | Path | Auth | Body | Success | Errors |
 |---|---|---|---|---|---|
-| GET | `/customers/me/email-preferences` | customer | none | 200 `{order_updates, marketing, always_sent}` | 401 |
-| PATCH | `/customers/me/email-preferences` | customer | `{order_updates?, marketing?}` | 200 same shape | 401, 422 |
+| GET | `/customers/me/email-preferences` | customer | none | 200 `{order_updates, marketing, reviews, wishlist_alerts, always_sent}` | 401 |
+| PATCH | `/customers/me/email-preferences` | customer | `{order_updates?, marketing?, reviews?, wishlist_alerts?}` | 200 same shape | 401, 422 |
 | POST | `/email/unsubscribe?token=` | none (signed token) | none | 200 `{unsubscribed: "<category>"}` | 400 `invalid_unsubscribe_link` |
 
-- Defaults: `order_updates` on, `marketing` off. `always_sent` lists the categories that cannot be
+- Defaults: `order_updates`, `reviews` and `wishlist_alerts` on, `marketing` off. `always_sent` lists the categories that cannot be
   switched (`order_money`, `account_security`).
 - The body is strict: naming anything else (`order_money`, `receipts`, a typo) is a `422`, never a
   silent no-op, so a screen cannot show a switch that does nothing.
@@ -170,6 +174,28 @@ the send ledger. A successful send clears the email's dead letter.
 6. Send a test message to a mailbox you control and check the headers.
 
 ## Changelog
+
+### 2026-10-22 NON-BREAKING (review emails)
+
+**Added**
+- Templates `review_request`, `review_reminder`, `review_thanks` (switch `reviews`, each with its own unsubscribe link) and `review_added` (always sent, no link).
+
+**Frontend Migration**
+- None: the `reviews` switch already exists. Label it "Review requests and thank-yous".
+
+---
+
+### 2026-10-22 NON-BREAKING
+
+**Added**
+- `GET/PATCH /customers/me/email-preferences`: two optional switches, `reviews` and `wishlist_alerts`, both on by default. The GET response carries both; the PATCH body accepts both (still strict: any other key is a `422`).
+- `POST /email/unsubscribe`: tokens for the two new categories; each switches off its own category and nothing else.
+
+**Frontend Migration**
+- Show two more switches on the email preferences screen and send them in the same PATCH.
+- The data export's `email_preferences` object now lists the two new keys.
+
+---
 
 ### 2026-10-21
 

@@ -226,6 +226,52 @@ async def pull_cart_reminders(
     return await run_cart_reminders(db)
 
 
+@router.post("/sync/review-requests", response_model=dict)
+@limit("default")
+async def pull_review_requests(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    x_task_secret: str | None = Header(None, alias="X-Task-Secret"),
+) -> dict:
+    """Serverless mirror of the daily sweep that queues the review request and reminder emails."""
+    _ = request
+    _require_pull_secret(x_task_secret)
+    from workers.tasks.sync import run_review_requests
+
+    return await run_review_requests(db)
+
+
+@router.post("/sync/review-aggregates", response_model=dict)
+@limit("default")
+async def pull_review_aggregates(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    x_task_secret: str | None = Header(None, alias="X-Task-Secret"),
+) -> dict:
+    """Serverless mirror of the nightly check that repairs drifted product rating counters."""
+    _ = request
+    _require_pull_secret(x_task_secret)
+    from workers.tasks.sync import run_review_aggregates
+
+    return await run_review_aggregates(db)
+
+
+@router.post("/sync/wishlist-digest", response_model=dict)
+@limit("default")
+async def pull_wishlist_digest(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    x_task_secret: str | None = Header(None, alias="X-Task-Secret"),
+) -> dict:
+    """Serverless mirror of the hourly Saturday sweep that queues the wishlist digest emails.
+    Call it every hour; outside the Saturday window it does nothing."""
+    _ = request
+    _require_pull_secret(x_task_secret)
+    from workers.tasks.sync import run_wishlist_digest
+
+    return await run_wishlist_digest(db)
+
+
 @router.post("/sync/promotion-rewards", response_model=dict)
 @limit("default")
 async def pull_promotion_rewards(

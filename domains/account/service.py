@@ -7,7 +7,7 @@ It needs the password again, and the owner is emailed that it happened.
 
 Deletion. Orders, payments and invoices must keep their owner (tax and accounting), so the
 customer row is never removed; it is anonymised: contact details, password, addresses, saved
-cards, carts, sessions and tokens are gone, the shipping address on each order keeps only its
+cards, carts, wishlist, review windows, sessions and tokens are gone, reviews keep their words but not their author ("Verified buyer"), the shipping address on each order keeps only its
 country, and the email is replaced by an unusable placeholder (so it can register again). A
 customer with orders still being produced, or delivered within the last 30 days (the defect
 window), cannot delete yet; unpaid orders are cancelled first.
@@ -34,6 +34,9 @@ from domains.orders.models import Cart, Order, OrderStatus
 from domains.orders.schemas import FulfillmentSummary, customer_view
 from domains.payments.models import Payment, RefundRequest, RefundRequestStatus
 from domains.promotions import service as promotions_service
+from domains.reviews import repository as reviews_repo
+from domains.reviews.rules import ANONYMOUS_NAME
+from domains.wishlist import repository as wishlist_repo
 from workers import dispatch
 
 DEFECT_WINDOW = timedelta(days=30)
@@ -198,6 +201,29 @@ async def export_data(db: AsyncSession, customer_id: UUID, password: str) -> dic
             {"last4": c.last4, "expiry_month": c.expiry_month, "expiry_year": c.expiry_year}
             for c in cards
         ],
+        "wishlist": [
+            {
+                "product": product.title,
+                "variant": variant.title,
+                "sku": variant.sku,
+                "saved_at": _iso(item.created_at),
+            }
+            for item, variant, product in await wishlist_repo.list_page(db, customer.id, 1_000, 0)
+        ],
+        "reviews": [
+            {
+                "product": product.title,
+                "rating": review.rating,
+                "title": review.title,
+                "body": review.body,
+                "status": review.status.value,
+                "source": review.source.value,
+                "shown_as": review.author_name,
+                "submitted_at": _iso(review.submitted_at),
+                "store_reply": review.store_reply,
+            }
+            for review, product in await reviews_repo.for_customer_export(db, customer.id)
+        ],
         "coupons": [
             coupon.model_dump(mode="json", exclude={"id"})
             for coupon in (await promotions_service.wallet(db, customer.id, None, 10_000, 0))[0]
@@ -312,6 +338,12 @@ async def delete_account(db: AsyncSession, customer_id: UUID, password: str) -> 
     await db.execute(
         delete(CustomerEmailPreference).where(CustomerEmailPreference.customer_id == customer.id)
     )
+    await wishlist_repo.delete_for_customer(db, customer.id)
+    # Reviews are kept with their words (they were written about a product, not about the
+    # person) but lose their author: the name shown becomes "Verified buyer". Their status and
+    # the product's rating are untouched. Review windows are not needed any more.
+    await reviews_repo.anonymise_for_customer(db, customer.id, ANONYMOUS_NAME, now)
+    await reviews_repo.delete_requests_for_customer(db, customer.id)
     await ops_service.forget_recipient(db, old_email)
 
     customer.email = f"deleted-{customer.id.hex}@deleted.invalid"

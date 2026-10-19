@@ -1,0 +1,15 @@
+{% extends "layouts/message.html.j2" %}
+{% import "macros/ui.html.j2" as ui with context %}
+{% set eyebrow = "Your review" %}
+{% set heading = "Thank you for your review" %}
+{% block body %}
+{% for line in paragraphs %}
+{% call ui.paragraph() %}{{ line }}{% endcall %}
+{% endfor %}
+{% endblock %}
+{% block after_action %}
+{% if unsubscribe_url|safe_url %}
+{{ ui.spacer(28) }}
+{% call ui.meta() %}Do not want review emails? {% call ui.link(unsubscribe_url|safe_url) %}Stop these emails{% endcall %}.{% endcall %}
+{% endif %}
+{% endblock %}

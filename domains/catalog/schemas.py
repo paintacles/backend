@@ -302,6 +302,9 @@ class ProductResponse(BaseModel):
     has_artwork: bool = False
     artwork: list[ProductArtworkResponse] = Field(default_factory=list)
     artwork_missing_placements: list[str] = Field(default_factory=list)
+    # Average of approved reviews (null until one is approved) and how many there are.
+    rating_avg: float | None = None
+    rating_count: int = 0
     created_at: datetime
     updated_at: datetime
 
