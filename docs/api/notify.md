@@ -23,7 +23,7 @@ Each template has a **category**. Mandatory categories are never affected by a c
 
 | `wishlist_digest` | `wishlist_alerts` | **no** | Saturdays, when saved items are back in stock (wishlist.md) |
 | `review_request`, `review_reminder` | `reviews` | **no** | 7 days after delivery, and one reminder at day 30 if products are still unreviewed (reviews.md); they offer nothing |
-| `review_thanks` | `reviews` | **no** | A review is submitted (reviews.md). The wording varies: one of about twenty versions, chosen from the review id, so the same review always gets the same email |
+| `review_thanks` | `reviews` | **no** | A review is submitted (reviews.md). The wording varies: one of 22 versions, chosen from the review id and the rating, so the same review always gets the same email |
 | `review_added` | `account_security` | yes | Staff recorded a review the customer sent by email (reviews.md) |
 | `cart_reminder` | `marketing` | **no** | A cart has been left alone for 48 hours (orders.md); offers nothing |
 | `promotion_announcement`, `promotion_reminder`, `reward_issued`, `egg_discovered` | `marketing` | **no** | A promotion goes live, is halfway or 48 hours from its end, or a reward or hidden find is issued (promotions.md) |
