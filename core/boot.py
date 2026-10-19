@@ -99,6 +99,12 @@ def problems(env: Mapping[str, str]) -> list[str]:
         if _get(env, name) and not _get(env, name).startswith("https://"):
             out.append(f"{name} must use https")
 
+    # Promotional email must carry the sender's postal address.
+    if _get(env, "NOTIFY_PROVIDER").lower() == "brevo" and not _get(env, "COMPANY_POSTAL_ADDRESS"):
+        out.append(
+            "COMPANY_POSTAL_ADDRESS is not set: promotional email must carry a postal address"
+        )
+
     # Background work (emails, payment reconcile, order release) needs some way to run:
     # a worker on a real Redis, or the pull routes behind TASK_PULL_SECRET (or both).
     broker = _get(env, "TASK_BROKER_URL")

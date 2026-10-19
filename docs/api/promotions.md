@@ -20,6 +20,11 @@ covers the admin side, the customer's coupon list and the rules.
   discounted line is sold for less than it costs us to make. A line we cannot cost is not discounted.
   When this trims a discount the customer sees `discount_limited: true` and a fixed notice: the cost
   itself is never sent.
+- **A minimum charge.** Whatever a line costs, the items of an order never come to less than
+  `MIN_CHARGE_USD_MINOR` (default 50, i.e. $0.50, converted to the order's currency) after a
+  discount, so no sale reaches zero and none falls under what the card processor will charge. Set it
+  to your processor's minimum. A discount that would break it is cut back (`discount_limited`), and
+  an order already under the minimum gets none.
 - **Nothing is deleted.** Promotions are archived, never deleted (there is no `DELETE`). Coupons
   customers hold and orders that used them stay on record forever; the foreign keys refuse a delete.
 - **Codes cannot be probed.** A code that does not work for the customer is always the same answer,
@@ -89,13 +94,20 @@ account.
 
 | Template | When | To |
 |---|---|---|
-| `promotion_announcement` | once, after activation, if `announce: true` (`public` and `qualified` only) | everyone who qualifies and opted in, sent in batches |
+| `promotion_announcement` | once, when the promotion is activated and `send_email` is ticked (before it starts if it starts later: the email says when). Never for a draft, which can still change | everyone who qualifies and opted in, sent in batches. For `public` and `qualified` promotions only |
 | `reward_issued` | the moment a loyalty coupon is issued | that customer |
 | `egg_discovered` | the moment a hidden find is made | that customer |
-| `promotion_reminder` | halfway through the window, and 48 hours before the end (only the halfway one when the window is under 96 hours) | customers it applies to who have not used it: announced `public` and `qualified` promotions, and holders of an unused coupon. A sweep that was down sends one, not two |
+| `promotion_reminder` | halfway through the window, and 48 hours before the end (only the halfway one when the window is under 96 hours) | customers it applies to who have not used it: `public` and `qualified` promotions with `send_email` ticked, and holders of an unused coupon (loyalty, egg and personal), who need no `send_email`. A sweep that was down sends one, not two |
 
-`announce` is set when creating or editing a draft. Reminders are not incentives to hurry: the wording
+`send_email` is a tick on the create form (a boolean, default `false`): ticked, the promotion emails the
+customers it applies to when it is activated and reminds those who have not used it; unticked, nobody
+is mailed about it. It can be changed while the promotion is a draft and is locked once it is active.
+It applies to `public` and `qualified` promotions. Reminders are not incentives to hurry: the wording
 is neutral and no code is made to expire sooner.
+
+Every promotional email (these four and the cart reminder, orders.md) ends with the same footer: the
+sender's postal address (`COMPANY_POSTAL_ADDRESS`), why the customer receives it, and a "Stop these
+emails" link. Production with `NOTIFY_PROVIDER=brevo` refuses to boot without the address.
 
 ## Admin routes
 
@@ -124,7 +136,7 @@ All need an admin session; all changes are audited.
  "scope": "order", "scope_ids": [],
  "starts_at": "2026-11-01T00:00:00Z", "ends_at": "2026-11-30T23:59:59Z",
  "total_cap": 500, "per_customer_cap": 1,
- "qualification": null, "max_discoveries": null, "announce": false}
+ "qualification": null, "max_discoveries": null, "send_email": false}
 ```
 
 - `name` is yours; `title` and `description` are what the customer reads.
@@ -137,7 +149,7 @@ All need an admin session; all changes are audited.
 - `min_subtotal_usd_minor` is judged on the whole order's items, before any discount.
 - `starts_at` defaults to now. Times need a UTC offset (`Z`).
 - `ends_at` is required.
-- `qualification`, `max_discoveries` and `announce`: see "Qualification", "Hidden finds" and "Emails".
+- `qualification`, `max_discoveries` and `send_email`: see "Qualification", "Hidden finds" and "Emails".
   Unknown fields are refused (`422`), including `audience` on an edit.
 
 ### Editing
@@ -145,7 +157,7 @@ All need an admin session; all changes are audited.
 While a promotion is a **draft**, anything can change except its audience. Once it is **active** only
 `name`, `title`, `description`, `ends_at`, `total_cap` and `per_customer_cap` can: asking to change
 the deal (`code`, `kind`, `percent_bp`, `amount_usd_minor`, the limits, `scope`, `scope_ids`,
-`starts_at`, `qualification`, `max_discoveries`, `announce`)
+`starts_at`, `qualification`, `max_discoveries`, `send_email`)
 is `409 promotion_locked` and nothing changes. An ended or archived promotion cannot be edited.
 `total_cap` cannot go below the number already used.
 
@@ -199,8 +211,19 @@ A failed payment attempt leaves the order payable, so it keeps its offer. A refu
 offer back: otherwise a customer could buy, refund and reuse it.
 
 Caps are checked when the code is applied and again, under a lock on the promotion, at checkout, so
-concurrent checkouts cannot overshoot. An unpaid order holds its place until it is paid or
-cancelled; stale unpaid orders show in the admin review queue and cancelling one frees the offer.
+concurrent checkouts cannot overshoot.
+
+**Holds lapse.** An unpaid order keeps its place for `PROMOTION_HOLD_HOURS` (default 24, 1 to 168).
+After that the sweep gives the place back (`held` becomes `released`, the coupon returns to
+`available`), so abandoned checkouts cannot use up a small `total_cap`. Orders with a payment in
+flight keep theirs. The order itself is untouched and can still be paid:
+
+- When the customer pays (`POST /payments/orders/{id}/pay`) the place is taken again if one is free,
+  **before** any charge. If it is not (the promotion ended or ran out, or the coupon was used on
+  another order) the answer is `409 promotion_hold_lapsed` and nothing is charged: the client tells
+  the customer the offer is no longer available and offers to cancel the order and check out again.
+- If a payment lands anyway (a payment that was already in flight), the price the customer was
+  promised is honoured and the redemption becomes `consumed`.
 
 ## The customer's coupons
 
@@ -245,7 +268,7 @@ Cart and quote carry `promotion` and `discount_minor` (orders.md):
 | `action` | `target_type` | `meta` |
 |---|---|---|
 | `promotion_created` | promotion | `name`, `audience`, `kind`, `ends_at` |
-| `promotion_updated` | promotion | `changes` (`{field: [before, after]}`, including `qualification`, `max_discoveries` and `announce`); not written when nothing changed |
+| `promotion_updated` | promotion | `changes` (`{field: [before, after]}`, including `qualification`, `max_discoveries` and `send_email`); not written when nothing changed |
 | `promotion_activated` | promotion | |
 | `promotion_archived` | promotion | |
 | `promotion_granted` | promotion | `customer_id`, `grant_id`, `reason`, `expires_at` |
@@ -254,7 +277,8 @@ Cart and quote carry `promotion` and `discount_minor` (orders.md):
 ## Operations
 
 `PROMOTION_MAX_DAYS` (default 89, 1 to 89) is the longest a promotion may run. `REWARD_SETTLE_DAYS`
-(default 30, 0 to 365) is how long after delivery an order counts toward a reward. Every 15 minutes
+(default 30, 0 to 365) is how long after delivery an order counts toward a reward.
+`MIN_CHARGE_USD_MINOR` (50) and `PROMOTION_HOLD_HOURS` (24) are described under "The rules that always hold" and "Redemptions". Every 15 minutes
 a sweep (`sync.promotion_rewards`, mirror `POST /internal/sync/promotion-rewards`, ops.md) sends
 announcements, issues loyalty coupons, hands out hidden finds and sends reminders. It is bounded,
 idempotent and safe to run twice. A daily sweep
@@ -273,8 +297,18 @@ Code attempts are limited to 20 per minute per customer.
 
 ### 2026-10-20
 
-- New: `qualified`, `loyalty` and `egg` audiences; `qualification`, `max_discoveries` and `announce`
+- New: `qualified`, `loyalty` and `egg` audiences; `qualification`, `max_discoveries` and `send_email`
   on create and edit; `emailable`, `discovered` and `discoveries_left` on the audience numbers.
 - New: `birthday_month` on the customer profile (customers.md).
 - New: four promotional emails (notify.md) and the `sync.promotion_rewards` sweep.
 - Changed: `PATCH /admin/promotions/{id}` refuses unknown fields.
+
+### 2026-10-21
+
+- New: a minimum charge on discounted orders (`MIN_CHARGE_USD_MINOR`).
+- New: unpaid orders give their promotion place back after `PROMOTION_HOLD_HOURS`; paying takes it
+  again or answers `409 promotion_hold_lapsed` (payments.md). The rewards sweep reports `holds_released`.
+- Changed: the announcement goes out when a promotion is activated, not when it starts, and says when it starts.
+- Changed: the flag is named `send_email` (it was `announce`), a plain boolean tick on create (default `false`, no hidden
+  default per audience); reminders no longer wait for the announcement.
+- Changed: promotional email has one footer with the postal address, the reason and the way out.
