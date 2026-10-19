@@ -1,6 +1,7 @@
 # Build Plan: Analytics (read-only business insights)
 
-Status: planned (2026-10-19). Nothing built yet.
+Status: planned and ready to execute (2026-10-19). Nothing built yet. Build starts only on the owner's go-ahead.
+The fulfilled-then-shipped bug found while checking the event path is fixed separately in PR 17, not here.
 Branch: `indigo/festive-ramanujan-a1175v` (the branch this session is assigned).
 Governing rules: `.agents/references/principles.md`, the FastAPI skills in `.claude/skills/`, and the
 behavior contract in `docs/analytics/spec.md`. Where this plan and the spec disagree, the spec wins.
@@ -125,7 +126,7 @@ setting, no worker task, no outbound call, no change to any other domain.
     Method: read the `where` clauses and compare with `OrderStatus`.
 
 16. Verify what the order `FULFILLED` and delivered events mean
-    Check: the `FULFILLED` event is written when a fulfillment first reaches `FULFILLED` or `SHIPPED`, a repeat may write another, so "first" is taken as the earliest; the delivered note is an `ADJUSTMENT` event with `{"delivered": True}` and a repeated report may write another, so "first" is again the earliest, taken over the whole ledger and not only inside the requested range.
+    Check: the `FULFILLED` event is written when a fulfillment first reaches `FULFILLED` or `SHIPPED`, the order transition table (`FULFILLED` to `FULFILLED` is illegal) and the fulfillment table mean a repeat is not expected through the app, but a manual admin adjustment could add one, so "first" is still taken as the earliest; the delivered note is an `ADJUSTMENT` event with `{"delivered": True}` and a repeat is not expected (a delivered fulfillment has no way out) but "first" is again the earliest, taken over the whole ledger and not only inside the requested range.
     Method: read `orders/service.py: _transition`, `mark_fulfilled`, `record_adjustment` and the fulfillment status update that calls them.
 
 17. Verify nothing outside analytics was changed
