@@ -124,6 +124,9 @@ LIMITS = {
     "webhooks": "60/minute",
     # Trying discount codes, per customer: stops anyone guessing their way to a code.
     "promo": "20/minute",
+    # Writing a review (submit, edit): per customer, so a shared address does not throttle
+    # honest customers and one account cannot flood the moderation queue.
+    "review_write": "10/minute",
     "default": "200/minute",
 }
 
@@ -131,6 +134,7 @@ LIMITS = {
 _KEY_FUNCS: dict[str, Callable[[Request], str]] = {
     "card": _customer_or_ip,
     "promo": _customer_or_ip,
+    "review_write": _customer_or_ip,
 }
 
 _NEVER_REACHED = "1000000/minute"

@@ -170,3 +170,17 @@ async def process_pending(db: AsyncSession) -> dict:
     if len(rows) == BATCH and outcomes["ready"] + outcomes["rejected"]:
         await kick(db)  # more may be waiting
     return {"processed": len(rows), **outcomes}
+
+
+def thumbnail_url(renditions: list | None, original: str | None) -> str | None:
+    """The smallest resized copy of an image, else the original, else None.
+
+    For places where the picture is shown tiny (the weekly wishlist email): the smallest
+    rendition is a few kilobytes, which keeps the message light enough for mail providers that
+    penalise heavy or image-led mail. The original is only a fallback while renditions are
+    still being built.
+    """
+    sized = [r for r in renditions or [] if isinstance(r, dict) and r.get("url") and r.get("width")]
+    if sized:
+        return min(sized, key=lambda r: r["width"])["url"]
+    return original or None

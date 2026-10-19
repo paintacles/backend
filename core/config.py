@@ -333,6 +333,57 @@ def promotion_max_days() -> int:
     return _env_int("PROMOTION_MAX_DAYS", 89, 1, 89)
 
 
+def review_window_days() -> int:
+    """Days after delivery in which a customer may review what they bought."""
+    return _env_int("REVIEW_WINDOW_DAYS", 60, 1, 365)
+
+
+def review_edit_days() -> int:
+    """Days after submitting in which a customer may edit their review, once."""
+    return _env_int("REVIEW_EDIT_DAYS", 14, 1, 90)
+
+
+def review_request_delay_days() -> int:
+    """Days after delivery before the "how was it" email goes out."""
+    return _env_int("REVIEW_REQUEST_DELAY_DAYS", 7, 0, 60)
+
+
+def review_reminder_day() -> int:
+    """Days after delivery at which the one reminder goes out. Always inside the review window
+    and after the first request, or it would never be sent."""
+    day = _env_int("REVIEW_REMINDER_DAY", 30, 1, 90)
+    if day <= review_request_delay_days() or day >= review_window_days():
+        raise ConfigError("REVIEW_REMINDER_DAY must fall after the request and inside the window")
+    return day
+
+
+def review_filter_min_count() -> int:
+    """Approved reviews a product needs before its rating can be filtered or sorted on, so one
+    five-star review does not outrank a thousand good ones."""
+    return _env_int("REVIEW_FILTER_MIN_COUNT", 3, 1, 100)
+
+
+def wishlist_max_items() -> int:
+    """Most variants one customer may keep on their wishlist."""
+    return _env_int("WISHLIST_MAX_ITEMS", 100, 1, 500)
+
+
+def wishlist_digest_max_items() -> int:
+    """Items shown in the weekly availability email; the rest sit behind "see all"."""
+    return _env_int("WISHLIST_DIGEST_MAX_ITEMS", 6, 1, 20)
+
+
+def wishlist_digest_batch() -> int:
+    """Customers emailed per hourly digest run, so a large audience spreads over the window."""
+    return _env_int("WISHLIST_DIGEST_BATCH", 500, 10, 5000)
+
+
+def spec_token_minutes() -> int:
+    """How long a customer has to confirm the size and options before moving a saved item to
+    the cart."""
+    return _env_int("WISHLIST_SPEC_TOKEN_MINUTES", 30, 5, 120)
+
+
 def company_postal_address() -> str:
     """The sender's postal address, one line, for the footer of promotional email (the law
     requires one). Empty when unset; production with Brevo refuses to boot without it."""

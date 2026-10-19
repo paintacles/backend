@@ -218,7 +218,25 @@ async def test_marketing_is_read_from_the_customer_row(db):
     assert await service.customer_preferences(db, customer.id) == {
         ORDER_UPDATES: True,
         MARKETING: True,
+        "reviews": True,
+        "wishlist_alerts": True,
     }
+
+
+async def test_the_new_categories_start_on_and_a_default_choice_stores_no_row(db):
+    customer = await make_customer(db)
+    for category in ("reviews", "wishlist_alerts"):
+        assert await service.category_enabled(db, customer.id, category) is True
+        await service.set_category(db, customer.id, category, False)
+        assert await service.category_enabled(db, customer.id, category) is False
+        await service.set_category(db, customer.id, category, True)
+        assert await service.category_enabled(db, customer.id, category) is True
+    rows = await db.execute(
+        select(func.count())
+        .select_from(CustomerEmailPreference)
+        .where(CustomerEmailPreference.customer_id == customer.id)
+    )
+    assert rows.scalar_one() == 0
 
 
 # -- provider feedback -----------------------------------------------------------------------------

@@ -32,6 +32,8 @@ async def test_defaults_and_what_can_never_be_switched_off(client):
     assert r.json() == {
         "order_updates": True,
         "marketing": False,
+        "reviews": True,
+        "wishlist_alerts": True,
         "always_sent": ["order_money", "account_security"],
     }
 
@@ -112,6 +114,36 @@ async def test_the_link_switches_the_category_off_and_is_safe_to_repeat(client):
         r = await client.post(f"{UNSUB}?token={token}")  # no sign-in: a mail client posts this
         assert r.status_code == 200 and r.json() == {"unsubscribed": "order_updates"}
     assert (await client.get(PREFS, headers=h)).json()["order_updates"] is False
+
+
+async def test_the_wishlist_link_switches_off_wishlist_alerts_and_nothing_else(client):
+    h = await register(client)
+    await client.patch(PREFS, json={"marketing": True}, headers=h)
+    token = unsubscribe.make_token(await customer_id(client, h), "wishlist_alerts")
+    for _ in range(2):
+        r = await client.post(f"{UNSUB}?token={token}")
+        assert r.status_code == 200 and r.json() == {"unsubscribed": "wishlist_alerts"}
+    assert (await client.get(PREFS, headers=h)).json() == {
+        "order_updates": True,
+        "marketing": True,
+        "reviews": True,
+        "wishlist_alerts": False,
+        "always_sent": ["order_money", "account_security"],
+    }
+
+
+async def test_the_reviews_and_wishlist_switches_are_independent(client):
+    h = await register(client)
+    r = await client.patch(PREFS, json={"reviews": False}, headers=h)
+    assert r.json()["reviews"] is False and r.json()["wishlist_alerts"] is True
+    r = await client.patch(PREFS, json={"wishlist_alerts": False, "reviews": True}, headers=h)
+    assert r.json()["reviews"] is True and r.json()["wishlist_alerts"] is False
+
+
+async def test_a_compulsory_category_is_refused_not_ignored(client):
+    h = await register(client)
+    for body in ({"order_money": False}, {"account_security": False}, {"reviews_typo": True}):
+        assert (await client.patch(PREFS, json=body, headers=h)).status_code == 422
 
 
 async def test_the_link_can_stop_marketing_too(client):
@@ -286,7 +318,12 @@ async def test_the_data_export_includes_the_email_choices(client):
     await client.patch(PREFS, json={"order_updates": False, "marketing": True}, headers=h)
     r = await client.post(f"{C}/me/export", json={"password": "correct-horse-12"}, headers=h)
     assert r.status_code == 200
-    assert r.json()["email_preferences"] == {"order_updates": False, "marketing": True}
+    assert r.json()["email_preferences"] == {
+        "order_updates": False,
+        "marketing": True,
+        "reviews": True,
+        "wishlist_alerts": True,
+    }
 
 
 async def test_deleting_the_account_removes_its_stored_choices(client, db):
