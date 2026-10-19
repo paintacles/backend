@@ -176,3 +176,13 @@ Differences found while building:
 - A request with no browser description is classified `other/other`, as the spec says for an
   unclassifiable browser; only a recognized crawler is skipped.
 - The prune sweep deletes one day at a time and handles at most 400 days per run.
+
+## Verification results
+
+| Task | Result |
+|---|---|
+| 12 Nothing identifying reaches storage | `report_visit` passes only the UTC day, two enum values and a country code to `record_visit`. A test sends an address, cookie, referrer, token and a long agent and inspects the stored row |
+| 13 The caller cannot choose the country | `visitor_country` returns `unknown` unless `TRUSTED_PROXY_HEADER` is set, and accepts only exactly two letters other than `XX`, `T1`, `ZZ`. Tested directly and through the route |
+| 14 The beacon reveals nothing | The route returns `204` with an empty body on every path, and the service returns nothing. A test compares a crawler's and a browser's status, body and header names |
+| 15 The table holds nothing personal | Five columns, none free text; device and system are constrained by check constraints and country is at most seven characters. The migration matches the model (`alembic check` is clean) |
+| 16 Scope of the change | `domains/analytics/`, the migration, `main.py`, `core/config.py` (one accessor), `core/rate_limit.py` (the `visits` surface), the ops route, scheduler and sync task, `.env.example`, `alembic/env.py` and `tests/conftest.py` (model registration), the docs and the tests |

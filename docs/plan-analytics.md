@@ -193,3 +193,17 @@ Differences found while building, all in the direction of the spec:
 - The domain also has `domains/analytics/errors.py` (`InvalidRangeError`), kept out of the service so
   the router, not the service, picks the HTTP code, as the other domains do.
 - The tests reuse the seeding helpers in `tests/recommendation_support.py`.
+
+## Verification results
+
+Run after the build, by reading the code and by the tests in `tests/test_analytics.py`.
+
+| Task | Result |
+|---|---|
+| 12 No identifier or personal field | Every reader selects a group label, a moment and a count or day number. The address is read through the `country` key only. The response models forbid extra fields, and a test checks the exact keys and that a seeded name and street never appear |
+| 13 Admin only and audited | `current_admin` runs before the query. A test shows `401`, `403` and `422` refusals write no audit row and a good read writes exactly one |
+| 14 Minimum group size on all insights | Every reader's samples pass through `withhold_small`, which sums the records (orders behind a median, visits behind a tally) before showing a number |
+| 15 Paid excludes cancelled and refunded | All readers filter on `PAID_STATES` (paid, routed, fulfilled). A test seeds every status and counts only those three |
+| 16 Meaning of the fulfilled and delivered events | Read in `orders/service.py` and `fulfillment/service.py`. A repeat is not expected through the app, but the first event is still taken over the whole ledger, and tests break if that rule is removed. Reading it also found the fulfilled-then-shipped bug, fixed in this PR |
+| 17 Nothing outside analytics changed | The release 1 diff touched `domains/analytics/`, `main.py` (one import, one include), the docs and the tests. No model, migration or setting |
+| 25 No schema change | `alembic heads` showed one head and `alembic check` no drift before release 2 added its own table |
