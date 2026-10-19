@@ -1,6 +1,6 @@
 # Build Plan: Email Preferences, Wishlist, Reviews and Ratings
 
-Status: built and verified (2026-10-19). Gaps found in review were closed: sweep and serverless route tests, delivery hook failure test, rating write guard, preference export and deletion test, a PostgreSQL race test for the wishlist cap (which found and fixed a real overshoot), the thank-you email now has about twenty versions, and the blocked-terms list is a full list. Not done by choice: opening review windows for orders delivered before this release (only later deliveries open one), and a production boot test (not in production yet).
+Status: built and verified (2026-10-19). Gaps found in review were closed: sweep and serverless route tests, delivery hook failure test, rating write guard, preference export and deletion test, a PostgreSQL race test for the wishlist cap (which found and fixed a real overshoot), the thank-you email now has 22 versions (12 that affirm the purchase, 10 for critical reviews), and the blocked-terms list is a full list (about 300 entries). Not done by choice: opening review windows for orders delivered before this release (only later deliveries open one), and a production boot test (not in production yet).
 Branch: `indigo/wishlist-reviews-email-prefs` (from `indigo/festive-ramanujan-a1175v`).
 Governing rules: `.agents/references/principles.md`, and the FastAPI skills in `.claude/skills/`.
 
@@ -61,8 +61,8 @@ Each is a default that can be changed with a config value or one sentence from t
 
 Open items that need the owner (the build proceeds with the defaults above until answered):
 
-1. The factual lines in the review thank-you email (what is true about how items are made).
-2. A starter list for the blocked-terms file.
+1. Resolved: the thank-you email has 22 versions built on true facts about made to order items (`domains/reviews/thanks_copy.py`).
+2. Resolved: the blocked-terms file is a full list (`shared/data/blocked_terms.txt`).
 3. Real values for `API_BASE_URL` and `COMPANY_POSTAL_ADDRESS` in production (the settings exist already).
 
 ---
@@ -294,7 +294,7 @@ Open items that need the owner (the build proceeds with the defaults above until
 
 57. CREATE `shared/data/blocked_terms.txt`
     Need: the word list is owner-maintained data, not code.
-    Build: a short starter list supplied by the owner, one term per line, comment lines allowed.
+    Build: a list of one term or phrase per line, comment lines allowed.
     Touches: `shared/data/blocked_terms.txt`
 
 58. CREATE `domains/reviews/schemas.py`
