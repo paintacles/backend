@@ -1,149 +1,138 @@
-"""The wording of the review thank-you email: several versions, one picked per review, so people who
+"""The wording of the review thank-you email: many versions, one picked per review, so people who
 review often do not read the same message every time.
 
-Every version states something true about how this shop works (made to order, a person checks each
-review, the name shown, the one edit, what happens on account deletion). None offers a discount,
-recommends a product or praises the customer. A rating of 4 or 5 and a rating of 3 or lower each
-have extra versions of their own, so a critical review is never told "glad it worked out".
+Its job is to make a customer feel they chose well and that the shop is glad to have them, so that
+the next order feels natural, without ever selling. Nothing here offers a discount, names another
+product or praises the person. The comfort comes from true things about the purchase: it was made
+after they ordered it, nothing was left over or wasted, it was picked on purpose.
 
-Placeholders: {name}, {product}, {order}, {was} ("was" or "were"), {edit_days}.
+Two groups. Reviews averaging 3.5 stars or more get the "you chose well" versions. Anything lower
+gets versions that thank the customer for being candid and point to support, because telling
+someone who gave one star that they chose well would be tone deaf.
+
+Placeholders: {name}, {product}, {order}, {was} ("was" or "were").
 """
 
 import hashlib
 from dataclasses import dataclass
 from typing import Literal
 
-Tone = Literal["any", "positive", "critical"]
+Tone = Literal["positive", "critical"]
 
 
 @dataclass(frozen=True)
 class Copy:
     subject: str
     lines: tuple[str, ...]
-    tone: Tone = "any"
+    tone: Tone
 
 
 VERSIONS: tuple[Copy, ...] = (
     Copy(
-        "Thank you for reviewing {product}",
+        "Thank you for your review of {product}",
         (
-            "Hi {name}, your review of {product} reached us.",
-            "A person on our team reads each review before it goes on the product page, so it may take a short while to appear.",
-            "Everything here is made to order: {product} {was} printed after you placed order {order}.",
+            "Hi {name}, thank you for taking the time to review {product}.",
+            "{product} {was} printed after you ordered, made for you rather than taken off a shelf. That is a good way to get something, and we are glad you chose it here.",
+            "Your review will appear once a person has checked it.",
         ),
+        "positive",
     ),
     Copy(
-        "We received your review",
+        "Thank you, {name}",
         (
-            "Hi {name}, thank you for writing about {product} from order {order}.",
-            "Reviews in this shop come only from people whose order was delivered, and yours is now waiting for a check.",
-            "Once it is approved it shows your first name and the first letter of your last name, nothing more.",
+            "Hi {name}, your review of {product} is in, and we are grateful for it.",
+            "Nothing in this shop is made until somebody chooses it. {product} exists because you did, and it was a good choice.",
+            "It shows on the product page after a quick check.",
         ),
+        "positive",
+    ),
+    Copy(
+        "Thank you for being our customer",
+        (
+            "Hi {name}, thank you for reviewing {product}, and for being our customer.",
+            "Ordering something made just for you takes a little trust, because you cannot hold it first. It was a sound choice, and we are happy to have earned that trust.",
+            "Your review will be public after a quick check.",
+        ),
+        "positive",
     ),
     Copy(
         "Your review of {product}",
         (
             "Hi {name}, we have your review of {product}.",
-            "Because every item is printed only after it is ordered, what buyers write is the main way anyone can judge a size or a design beforehand.",
-            "Yours will be added once it has been checked.",
+            "You looked at the design, picked a size and a colour, and decided. That is how a good purchase is made, and it is a pleasure to be the place you made it.",
+            "A person checks each review before it goes up, so yours will appear shortly.",
         ),
+        "positive",
     ),
     Copy(
-        "Review received for order {order}",
+        "A note of thanks for order {order}",
         (
-            "Hi {name}, your review for order {order} is saved.",
-            "If you spot a typo or want to change the stars, you can edit it once, within {edit_days} days of writing it.",
-            "After that, contact support and we will help.",
+            "Hi {name}, thank you for the review that came with order {order}.",
+            "Because {product} {was} printed to order, nothing was left over and nothing was wasted making it. That is a small thing, and it is part of why choosing this way is worth feeling good about.",
+            "Once it has been checked, your review will show with your first name and last initial.",
         ),
+        "positive",
     ),
     Copy(
-        "Thanks for the feedback on {product}",
+        "Thank you for the review",
         (
-            "Hi {name}, thank you for the feedback on {product}.",
-            "A person checks every review before it shows, and the shop may add a public reply beneath yours.",
-            "There is nothing else you need to do.",
+            "Hi {name}, thank you for writing about {product}.",
+            "You chose something made for you and not for a crowd. We think that was a good choice, and your words will help the next person decide.",
+            "It will appear after a quick check.",
         ),
+        "positive",
+    ),
+    Copy(
+        "Review received, thank you",
+        (
+            "Hi {name}, your review of {product} has reached us. Thank you.",
+            "There is a lot of choice out there, and you picked a piece that is printed to order. That was a good choice, and customers like you are the reason we make things that way.",
+            "You will see it on the product page once it has been checked.",
+        ),
+        "positive",
     ),
     Copy(
         "Thank you, {name}",
         (
-            "Hi {name}, thank you for the time you spent on your review of {product}.",
-            "Writing it helps the next person choose between sizes without having to guess.",
-            "It will appear on the product page after a quick check.",
-        ),
-    ),
-    Copy(
-        "Your review is waiting for its check",
-        (
-            "Hi {name}, your review of {product} is waiting for its check.",
-            "We look for links, contact details and wording that does not belong in a review. A review about the product and your experience of it is exactly what the page is for.",
-            "You do not need to do anything else.",
-        ),
-    ),
-    Copy(
-        "About your review of {product}",
-        (
-            "Hi {name}, a short note to say your review of {product} arrived.",
-            "{product} {was} made for you after order {order} was placed. Nobody can try a made to order item in a shop first, which is why reviews of them matter.",
-            "Yours will be visible once it is checked.",
-        ),
-    ),
-    Copy(
-        "Your review is saved",
-        (
-            "Hi {name}, your review is saved.",
-            "It shows as pending in your account until a person has checked it, and you can see its status there at any time.",
-            "Thank you for taking the time.",
-        ),
-    ),
-    Copy(
-        "Thank you for reviewing {product}",
-        (
             "Hi {name}, thank you for reviewing {product}.",
-            "When it is approved it appears under your first name and last initial.",
-            "If you ever delete your account, the review stays and your name is replaced with Verified buyer.",
-        ),
-    ),
-    Copy(
-        "Received: your review of {product}",
-        (
-            "Hi {name}, we received your review of {product}.",
-            "The shop can add a public reply under a review. If we write one, it appears beneath yours.",
-            "Thank you for taking the time.",
-        ),
-    ),
-    Copy(
-        "Your review was submitted",
-        (
-            "Hi {name}, your review of {product} was submitted.",
-            "Only customers whose order was delivered can write one, which is why other buyers can rely on them.",
-            "We will show it after a quick check.",
-        ),
-    ),
-    Copy(
-        "Glad to hear how {product} turned out",
-        (
-            "Hi {name}, thank you for your review of {product}.",
-            "It is good to know the print and the delivery went the way they should.",
-            "It will appear on the product page after a quick check.",
+            "It is lovely to think of {product} out in the world with you. A piece made after you order it feels different from one that sat in a box for months, and we hope that shows. You made a good choice.",
+            "Your review goes up after a quick check.",
         ),
         "positive",
     ),
     Copy(
-        "Thank you for the detail on {product}",
+        "Glad {product} found you",
         (
-            "Hi {name}, thank you for your review of {product}.",
-            "Reviews that say what the item is like to use, wear or hang are the ones other buyers read most closely.",
-            "It will be public once a person has checked it.",
+            "Hi {name}, thank you for the review of {product}.",
+            "We are glad it found its way to you. Choosing a made to order piece was a good call, and the care that goes into printing it is the point of doing it this way.",
+            "It will be visible after a quick check.",
         ),
         "positive",
     ),
     Copy(
-        "Your review of {product} is in",
+        "Your review of {product} is saved",
         (
-            "Hi {name}, your review of {product} is in.",
-            "A good result with a made to order item is worth recording, because the next buyer cannot see it before ordering.",
-            "It appears after a quick check.",
+            "Hi {name}, your review is saved. Thank you for taking the time.",
+            "Each order here is a decision somebody made on purpose, with a design and a size in mind. Yours was a good one, and we are happy to be part of it.",
+            "It appears on the product page after a quick check, and you can see its status in your account.",
+        ),
+        "positive",
+    ),
+    Copy(
+        "Thank you from all of us",
+        (
+            "Hi {name}, thank you for your review of {product}.",
+            "Customers who take the time to write about what they ordered are what make a shop like this worth running. You chose well, and we are glad you let us know how it went.",
+            "A person checks every review before it shows, so it may take a short while.",
+        ),
+        "positive",
+    ),
+    Copy(
+        "Order {order}: thank you",
+        (
+            "Hi {name}, thank you for reviewing {product} from order {order}.",
+            "Waiting for something to be made takes patience, and you had it. We hope the result felt worth the wait, because choosing it was a good decision.",
+            "Your review will go up after a quick check.",
         ),
         "positive",
     ),
@@ -151,7 +140,7 @@ VERSIONS: tuple[Copy, ...] = (
         "We received your review of {product}",
         (
             "Hi {name}, thank you for telling us honestly how {product} turned out.",
-            "A review that is not all positive is kept and shown like any other, after the same check for things like links.",
+            "We would rather hear it than not. A review that is not all positive is kept and shown like any other, after the same check.",
             "If something was wrong with the item or its delivery, contact support and we will look into order {order}.",
         ),
         "critical",
@@ -174,21 +163,79 @@ VERSIONS: tuple[Copy, ...] = (
         ),
         "critical",
     ),
+    Copy(
+        "Thank you for being straight with us",
+        (
+            "Hi {name}, thank you for the honest review of {product}.",
+            "Being a customer here should mean that when something falls short, you can say so and be heard. A person will read yours.",
+            "If you want us to look into order {order}, contact support.",
+        ),
+        "critical",
+    ),
+    Copy(
+        "Your feedback on {product}",
+        (
+            "Hi {name}, we have your feedback on {product}.",
+            "We want every order to have been worth it, and a review like this shows us where one was not.",
+            "Contact support about order {order} if there is anything we can put right.",
+        ),
+        "critical",
+    ),
+    Copy(
+        "Review received",
+        (
+            "Hi {name}, your review of {product} is saved.",
+            "Thank you for taking the time even though it did not go the way you hoped. A candid review helps the next person too.",
+            "It will be shown after the usual check, and support can help with order {order}.",
+        ),
+        "critical",
+    ),
+    Copy(
+        "Thank you, {name}",
+        (
+            "Hi {name}, thank you for your review of {product}.",
+            "You trusted us with an order, and saying plainly that it fell short is part of how that trust is kept. It is shown as you wrote it, after a check for things like links.",
+            "If we can put anything right on order {order}, contact support.",
+        ),
+        "critical",
+    ),
+    Copy(
+        "Your review of {product} is with us",
+        (
+            "Hi {name}, your review of {product} is with us.",
+            "A person checks every review, and critical ones are kept, not removed. Your experience counts as much as anyone's.",
+            "If there is a problem with order {order}, support can help.",
+        ),
+        "critical",
+    ),
+    Copy(
+        "About your review of {product}",
+        (
+            "Hi {name}, thank you for reviewing {product}.",
+            "A made to order item should be right when it arrives. If it was not, we want to know, and a review is one way to tell us.",
+            "You can also contact support and we will look at order {order}.",
+        ),
+        "critical",
+    ),
+    Copy(
+        "Your review is in",
+        (
+            "Hi {name}, your review of {product} is in.",
+            "We appreciate you being a customer, and we appreciate you being candid. Both matter to us.",
+            "If there is a problem with order {order}, support can help.",
+        ),
+        "critical",
+    ),
 )
 
 
 def tone_for(ratings: list[int]) -> Tone:
-    """The extra versions that fit: 4 or more on average reads as positive, 3 or less as critical."""
-    average = sum(ratings) / len(ratings)
-    if average >= 4:
-        return "positive"
-    if average <= 3:
-        return "critical"
-    return "any"
+    """ "positive" from 3.5 stars on average (a bulk review of mixed products can land between)."""
+    return "positive" if sum(ratings) / len(ratings) >= 3.5 else "critical"
 
 
 def pool(tone: Tone) -> list[Copy]:
-    return [v for v in VERSIONS if v.tone in ("any", tone)]
+    return [v for v in VERSIONS if v.tone == tone]
 
 
 def _names(titles: list[str]) -> str:
@@ -206,7 +253,6 @@ def compose(
     titles: list[str],
     order_number: str,
     ratings: list[int],
-    edit_days: int,
 ) -> tuple[str, list[str]]:
     """(subject, paragraphs) for one thank-you. `seed` (the review's id) fixes the pick, so a
     retried send is the same email while different reviews get different ones."""
@@ -218,6 +264,5 @@ def compose(
         "product": _names(titles),
         "order": order_number,
         "was": "was" if len(titles) == 1 else "were",
-        "edit_days": edit_days,
     }
     return chosen.subject.format(**values), [line.format(**values) for line in chosen.lines]

@@ -84,7 +84,7 @@ sort by rating, but a product's rating counts for the filter only once it has at
 reviews, so one five-star review cannot top the list.
 
 **Emails.** Seven days after delivery, one email lists what is still unreviewed; if some remain, one
-reminder follows near the end of the window. A review is thanked once, with one of about twenty versions picked from the review's id (a rating of 4 or 5 and a rating of 3 or lower each add versions of their own, and a critical review is never told it is good that the item worked out); every version states only things that are true of this shop. The wording lives in `domains/reviews/thanks_copy.py`. None of them offers a discount,
+reminder follows near the end of the window. A review is thanked once, with one of 22 versions picked from the review's id. The thank-you is meant to make the customer feel they chose well and that the shop is glad to have them, using true things about the purchase (it was made after they ordered, nothing was left over). Reviews averaging 3.5 stars or more get the "you chose well" versions; lower ones get versions that thank the customer for being candid and point to support. The wording lives in `domains/reviews/thanks_copy.py`. None of them offers a discount,
 recommends a product or flatters. Customers can switch these off with the `reviews` email choice. The
 notice that staff recorded an emailed review is always sent.
 
