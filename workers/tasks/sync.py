@@ -467,6 +467,31 @@ async def run_review_aggregates_wrapper() -> dict:
 review_aggregates = broker.task(task_name="sync.review_aggregates")(run_review_aggregates_wrapper)
 
 
+async def run_prune_visits(db: AsyncSession) -> dict:
+    """Delete anonymous visit tallies older than the 26 month retention window."""
+    from domains.analytics import service as analytics_service
+
+    return await analytics_service.prune_visits(db)
+
+
+async def run_prune_visits_wrapper() -> dict:
+    async with async_session_factory() as session:
+        try:
+            report = await run_prune_visits(session)
+            await session.commit()
+            return report
+        except Exception as exc:
+            await session.rollback()
+            await ops_service.record_failure(
+                session, "sync.prune_visits", "sweep", f"{type(exc).__name__}: {exc}", {}
+            )
+            await session.commit()
+            raise
+
+
+prune_visits = broker.task(task_name="sync.prune_visits")(run_prune_visits_wrapper)
+
+
 async def run_wishlist_digest(db: AsyncSession) -> dict:
     """Queue this hour's "back in stock" emails for saved items. Does nothing outside Saturday
     10:00 to 15:59 UTC, so an hourly caller can run it every hour of the week. Bounded,

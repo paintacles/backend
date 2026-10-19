@@ -1,6 +1,6 @@
 # Build Plan: Analytics release 2 (anonymous visit context)
 
-Status: planned (2026-10-19). Nothing built yet. Build starts only on the owner's go-ahead.
+Status: built (2026-10-19) on branch `indigo/analytics-visits-build`; see "Build notes" at the end.
 Governing rules: `.agents/references/principles.md`, the FastAPI skills in `.claude/skills/`, and the
 "Visit context" section of `docs/analytics/spec.md`. Where this plan and the spec disagree, the spec wins.
 Builds on release 1 (`docs/plan-analytics.md`, merged first).
@@ -162,3 +162,17 @@ that needs a table, a migration, a public route and a scheduled job. No other do
 ---
 
 Total: 11 build tasks + 5 verifications + 8 validations = 24 tasks.
+
+---
+
+## Build notes
+
+Differences found while building:
+
+- The `country` column is `String(7)`, not 2 to 3 characters, because the stored label `unknown` is seven.
+- `Sample` gained a `weight` so a tally row stands for its visits; the minimum group size sums weights.
+- `classify.py` rejects the edge's non-country codes `XX`, `T1` and `ZZ` as well as anything that is
+  not exactly two letters.
+- A request with no browser description is classified `other/other`, as the spec says for an
+  unclassifiable browser; only a recognized crawler is skipped.
+- The prune sweep deletes one day at a time and handles at most 400 days per run.
