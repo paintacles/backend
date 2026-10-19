@@ -1,0 +1,10 @@
+{% set subject = (title ~ " ends on " ~ ends_on) if ending else (title ~ " is still waiting for you") %}
+{% set preheader = value ~ ". Use the code " ~ code ~ " before " ~ ends_on ~ "." %}
+Hi {{ name }}, you have not used {{ title }} yet: {{ value }}.
+
+Use the code {{ code }} at checkout. It ends on {{ ends_on }}.
+{% if link|safe_url %}
+
+{{ link|safe_url }}
+{% endif %}
+{% include "partials/marketing_footer.txt.j2" %}

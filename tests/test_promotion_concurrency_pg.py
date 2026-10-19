@@ -193,3 +193,27 @@ async def test_one_coupon_cannot_pay_for_two_orders_at_once(world):
             await s.execute(delete(PromotionRedemption))
             await s.execute(delete(Order).where(Order.id == second))
             await s.commit()
+
+
+async def _discover(factory, promotion_id, customer_id) -> bool:
+    from domains.promotions import rewards
+
+    async with factory() as s:
+        grant = await rewards.discover(s, promotion_id, customer_id)
+        await s.commit()
+        return grant is not None
+
+
+async def test_twelve_customers_cannot_find_more_places_of_an_egg_than_it_has(world):
+    factory, promotion, customer_with_order = world
+    promotion_id = await promotion(audience="egg", max_discoveries=3)
+    finders = [(await customer_with_order())[0] for _ in range(12)]
+    results = await asyncio.gather(*(_discover(factory, promotion_id, c) for c in finders))
+    assert results.count(True) == 3
+    async with factory() as s:
+        held = await s.scalar(
+            select(func.count())
+            .select_from(PromotionGrant)
+            .where(PromotionGrant.promotion_id == promotion_id)
+        )
+    assert held == 3

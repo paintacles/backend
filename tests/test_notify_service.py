@@ -174,6 +174,8 @@ async def test_a_customers_choice_only_ever_changes_optional_templates(db, templ
     meta = TEMPLATE_META[template]
     if meta.category == ORDER_UPDATES:
         assert reason == "preference:order_updates"
+    elif meta.category == MARKETING:
+        assert reason == "preference:marketing"  # opt-in: this customer never agreed
     else:
         assert reason is None
 

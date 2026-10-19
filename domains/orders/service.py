@@ -72,11 +72,12 @@ from domains.orders.schemas import (
     CheckoutRequest,
 )
 from domains.promotions import repository as promotions_repo
+from domains.promotions import rewards
 from domains.promotions import service as promotions_service
 from domains.promotions.errors import CodeInvalidError
 from domains.promotions.rules import LIMITED_NOTICE
 from domains.promotions.schemas import AppliedPromotion
-from shared.fx import FxRate
+from shared.fx import FxRate, to_usd_minor
 from shared.providers import FulfillmentLine, Recipient
 
 # Internal transitions live here; routers expose only cancel. Payments and
@@ -506,6 +507,10 @@ async def apply_promotion(
     if cart.status != CartStatus.ACTIVE:
         raise CartConvertedError(cart_id)
     promotion = await promotions_service.find_by_code(db, code)
+    if promotion.audience == "egg":
+        # Entering an egg's code can be how it is found (if the customer may have it and a
+        # place is left). Whether or not it was, the answer below is the same.
+        await rewards.discover(db, promotion.id, customer_id)
     judged, rate = await _unavailable_reasons(db, [i.variant_id for i in cart.items], currency)
     inputs = [
         promotions_service.LineInput(
@@ -520,6 +525,7 @@ async def apply_promotion(
     ]
     evaluation = await promotions_service.evaluate(db, promotion, customer_id, inputs, rate)
     promotions_service.require_applicable(evaluation)
+    await promotions_service.claim(db, promotion, customer_id)
     cart.promotion_id = promotion.id
     _touch(cart)
     await repository.save(db, cart)
@@ -877,6 +883,7 @@ async def checkout(
         status=OrderStatus.PENDING_PAYMENT,
         idempotency_key=idempotency_key,
         total_minor=breakdown.total_minor,
+        total_usd_minor=to_usd_minor(breakdown.total_minor, quote.rate),
         currency=currency,
         provider=breakdown.provider,
         shipping_address=dest.snapshot(),

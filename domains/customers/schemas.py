@@ -93,8 +93,19 @@ class OnboardingStatus(BaseModel):
     complete: bool
 
 
+BIRTHDAY_NOTICE = (
+    "We use your birthday month only to give you a reward in that month. "
+    "We never ask for the day or the year."
+)
+
+
 class CustomerProfileResponse(CustomerResponse):
     onboarding: OnboardingStatus
+    # Month only. `birthday_can_change_after` is when it may next be changed (null: now).
+    birthday_month: int | None = None
+    birthday_can_change_after: datetime | None = None
+    # Show this next to the field, as is: it is the only thing the month is used for.
+    birthday_notice: str = BIRTHDAY_NOTICE
 
 
 class TokenResponse(BaseModel):
@@ -158,6 +169,9 @@ class CustomerUpdate(BaseModel):
 class PreferencesUpdate(BaseModel):
     preferred_currency: str | None = Field(None, min_length=3, max_length=3)
     marketing_emails: bool | None = None
+    # 1 to 12. Sending null clears it; leaving it out changes nothing. Once set it can be
+    # changed once a year (409 `birthday_locked`), clearing is always allowed.
+    birthday_month: int | None = Field(None, ge=1, le=12)
 
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
 

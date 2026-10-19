@@ -14,6 +14,7 @@ import uuid
 from datetime import datetime
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -22,6 +23,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    Uuid,
     func,
     text,
 )
@@ -141,6 +143,14 @@ class Promotion(IdMixin, TimestampMixin, Base):
     # Admin only, never returned to a customer. What a customer must have done to qualify.
     qualification: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     max_discoveries: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # The admin's tick: email the customers it applies to when it goes live (and remind them
+    # halfway and 48 hours before the end). The sweep sends the announcement in batches:
+    # `announce_cursor` is the last customer reached, `announced_at` is when it finished.
+    send_email: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    announce_cursor: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    announced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_by: Mapped[str] = mapped_column(String(255), nullable=False)
 
 
@@ -204,3 +214,27 @@ class PromotionRedemption(IdMixin, Base):
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
     settled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class PromotionNotice(IdMixin, Base):
+    """That a customer was told about a promotion at a given stage. One row per
+    (promotion, customer, stage), so a sweep that runs twice never writes twice, and it knows
+    whom it has already reached. Written whether or not the customer accepts promotional mail
+    (the mail itself is gated); it is a record of the sweep's progress, not of delivery."""
+
+    __tablename__ = "promotion_notices"
+    __table_args__ = (
+        UniqueConstraint("promotion_id", "customer_id", "stage", name="uq_notice_stage"),
+        CheckConstraint("stage IN ('announce', 'issued', 'half', 'expiry')", name="stage_known"),
+    )
+
+    promotion_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("promotions.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    customer_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("customers.id", ondelete="RESTRICT"), nullable=False
+    )
+    stage: Mapped[str] = mapped_column(String(16), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )

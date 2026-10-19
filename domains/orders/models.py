@@ -79,6 +79,10 @@ class Cart(IdMixin, TimestampMixin, Base):
         ForeignKey("promotions.id", ondelete="SET NULL"), nullable=True
     )
 
+    # When the customer was last reminded about this cart. A cart is reminded once each time it
+    # goes idle: touching it again starts a new idle period.
+    reminded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
     items: Mapped[list[CartItem]] = relationship(
         back_populates="cart", cascade="all, delete-orphan", order_by="CartItem.created_at"
     )
@@ -125,6 +129,11 @@ class Order(IdMixin, TimestampMixin, Base):
     idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False)
     total_minor: Mapped[int] = mapped_column(Integer, nullable=False)
     currency: Mapped[str] = mapped_column(String(3), nullable=False, default="USD")
+    # The total in USD at the rate the order was priced with, rounded down: what loyalty
+    # rewards measure spend in, so an order in another currency counts the same as in USD.
+    total_usd_minor: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
     provider: Mapped[str] = mapped_column(String(32), nullable=False)
     shipping_address: Mapped[dict] = mapped_column(JSONB, nullable=False)
     price_breakdown: Mapped[dict] = mapped_column(JSONB, nullable=False)
