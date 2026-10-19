@@ -55,7 +55,8 @@ async def test_an_unsubscribed_address_still_gets_mandatory_mail(db, fixed_rende
 @pytest.mark.parametrize("template", TEMPLATES)
 async def test_an_address_nobody_flagged_gets_every_template(db, fixed_render, template):
     await dispatch._send(db, f"k:{template}", template, "fine@example.com", "A", {})
-    assert len(await queued(db)) == 1
+    # Promotional mail needs the customer's consent, and there is no customer here.
+    assert len(await queued(db)) == (0 if TEMPLATE_META[template].category == "marketing" else 1)
 
 
 async def test_every_path_to_the_outbox_goes_through_the_gate(db, fixed_render):

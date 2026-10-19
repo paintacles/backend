@@ -23,6 +23,7 @@ from domains.orders.models import Order, OrderStatus
 from domains.payments import repository as payments_repo
 from domains.payments.models import PaymentReviewKind, PaymentReviewStatus, RefundRequestStatus
 from domains.webhooks import repository as webhooks_repo
+from shared.fx import snapshot_to_usd_minor
 
 STALE_UNPAID_HOURS = 24
 
@@ -265,6 +266,9 @@ async def override_total(
         raise OverrideNotAllowedError(order_id, order.status.value)
     old_total = order.total_minor
     order.total_minor = new_total_minor
+    order.total_usd_minor = snapshot_to_usd_minor(
+        new_total_minor, order.currency, (order.price_breakdown or {}).get("fx")
+    )
     from domains.orders import repository as orders_repo
 
     await orders_repo.save(db, order)

@@ -1,0 +1,10 @@
+{% extends "layouts/message.html.j2" %}
+{% import "macros/ui.html.j2" as ui with context %}
+{% set eyebrow = "A hidden reward" %}
+{% set heading = "You found a hidden reward" %}
+{% set action_label = "Use my reward" %}
+{% set action_url = link|safe_url %}
+{% block body %}
+{% call ui.paragraph() %}Hi {{ name }}, you just discovered a hidden reward{% if place %} in {{ place }}{% endif %}: {{ title }}, {{ value }}.{% endcall %}
+{% call ui.paragraph() %}Only a few people ever find this one. It is saved in your account, only for you. Use the code <strong>{{ code }}</strong> at checkout before {{ ends_on }}.{% endcall %}
+{% endblock %}

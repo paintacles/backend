@@ -59,6 +59,16 @@ class PromotionNotApplicableError(Exception):
         self.min_subtotal_minor = min_subtotal_minor
 
 
+class PromotionHoldLapsedError(Exception):
+    """An unpaid order's place in its promotion was given back and is not available any more
+    (the promotion ended, ran out, or the coupon was spent elsewhere). The order cannot be paid
+    at the discounted price: cancel it and check out again."""
+
+    def __init__(self, order_id: UUID) -> None:
+        super().__init__(f"the offer on order {order_id} is no longer available")
+        self.order_id = order_id
+
+
 class GrantExistsError(Exception):
     def __init__(self, promotion_id: UUID, customer_id: UUID) -> None:
         super().__init__("this customer already holds a coupon from this promotion")
