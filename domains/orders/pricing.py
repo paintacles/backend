@@ -56,6 +56,11 @@ class PriceBreakdown(BaseModel):
     currency: str = "USD"
     # The rate the amounts above were derived with (None for USD): an order explains its price.
     fx: dict | None = None
+    # The promotion that produced `discount_minor`: {id, code, title, discount_by_sku}.
+    promotion: dict | None = None
+    # True when the cost floor held the discount back; the customer sees a fixed notice and
+    # never the floor itself.
+    discount_limited: bool = False
     # Internal only (stripped from customer views): where the shipping price came from.
     shipping_quote: dict | None = None
 

@@ -62,6 +62,7 @@ from domains.orders.models import (
 )
 from domains.orders.pricing import PriceBreakdown, PricedLine, choose_provider, price
 from domains.orders.schemas import (
+    CartChange,
     CartItemAdd,
     CartItemResponse,
     CartLine,
@@ -70,7 +71,13 @@ from domains.orders.schemas import (
     CartResponse,
     CheckoutRequest,
 )
-from shared.fx import FxRate
+from domains.promotions import repository as promotions_repo
+from domains.promotions import rewards
+from domains.promotions import service as promotions_service
+from domains.promotions.errors import CodeInvalidError
+from domains.promotions.rules import LIMITED_NOTICE
+from domains.promotions.schemas import AppliedPromotion
+from shared.fx import FxRate, to_usd_minor
 from shared.providers import FulfillmentLine, Recipient
 
 # Internal transitions live here; routers expose only cancel. Payments and
@@ -95,17 +102,32 @@ async def _generate_order_number(db: AsyncSession) -> str:
     raise RuntimeError("order number collision — retry checkout")
 
 
+def _touch(cart: Cart) -> None:
+    """Record that the customer just did something with the cart. Item rows change without the
+    cart row changing, so the abandoned-cart sweep relies on this and not on `onupdate`."""
+    cart.updated_at = datetime.now(UTC)
+
+
 async def create_cart(db: AsyncSession, customer_id: UUID) -> Cart:
-    """The customer's active cart, created if they have none. Never a second one."""
+    """The customer's active cart, created if they have none. Never a second one. A cart the
+    sweep marked abandoned comes back with its items rather than leaving them stranded."""
     existing = await repository.get_active_cart(db, customer_id)
     if existing is not None:
         return existing
+    revived = await repository.get_latest_abandoned_cart(db, customer_id)
     try:
         async with db.begin_nested():
-            cart = Cart(customer_id=customer_id)
+            if revived is not None:
+                revived.status = CartStatus.ACTIVE
+                _touch(revived)
+                cart = revived
+            else:
+                cart = Cart(customer_id=customer_id)
             await repository.save(db, cart)
     except IntegrityError:
         # Lost a race with another request: the unique index guarantees the winner exists.
+        if revived is not None:
+            await db.refresh(revived)
         winner = await repository.get_active_cart(db, customer_id)
         if winner is None:
             raise
@@ -157,20 +179,32 @@ async def add_item(
     found = (await catalog_repo.get_variants_with_status(db, [data.variant_id])).get(
         data.variant_id
     )
+    rate = await _rate_for(db, currency)
     reason = (
         "retired"
         if found is None
-        else rules.unavailable_reason(
-            found[0], found[1], await _rate_for(db, currency), currency=currency
-        )
+        else rules.unavailable_reason(found[0], found[1], rate, currency=currency)
     )
-    if reason is not None:
-        raise VariantUnavailableError(data.variant_id, reason)
+    if found is None or reason is not None:
+        raise VariantUnavailableError(data.variant_id, reason or "retired")
+    unit = rules.price_for(found[0], rate)
     existing = await repository.get_cart_item(db, cart.id, data.variant_id)
     if existing is None:
-        db.add(CartItem(cart_id=cart.id, variant_id=data.variant_id, quantity=data.quantity))
+        db.add(
+            CartItem(
+                cart_id=cart.id,
+                variant_id=data.variant_id,
+                quantity=data.quantity,
+                seen_unit_minor=unit,
+                seen_currency=currency,
+                seen_available=True,
+            )
+        )
     else:
         existing.quantity = min(existing.quantity + data.quantity, 99)
+        if existing.seen_unit_minor is None:  # a line from before baselines: give it one
+            existing.seen_unit_minor, existing.seen_currency = unit, currency
+    _touch(cart)
     await repository.save(db, cart)
     await db.refresh(cart, attribute_names=["items"])
     return cart
@@ -212,7 +246,7 @@ async def merge_items(
     changes nothing. Lines that cannot be bought are skipped and reported, not added."""
     cart = await create_cart(db, customer_id)
     wanted = _combine(lines)
-    judged, _ = await _unavailable_reasons(db, list(wanted), currency)
+    judged, rate = await _unavailable_reasons(db, list(wanted), currency)
     skipped: list[tuple[UUID, str]] = []
     have = {item.variant_id: item for item in cart.items}
     for vid, quantity in wanted.items():
@@ -222,7 +256,17 @@ async def merge_items(
         elif vid in have:
             have[vid].quantity = max(have[vid].quantity, quantity)
         else:
-            db.add(CartItem(cart_id=cart.id, variant_id=vid, quantity=quantity))
+            db.add(
+                CartItem(
+                    cart_id=cart.id,
+                    variant_id=vid,
+                    quantity=quantity,
+                    seen_unit_minor=rules.price_for(judged[vid][0], rate),
+                    seen_currency=currency,
+                    seen_available=True,
+                )
+            )
+    _touch(cart)
     await repository.save(db, cart)
     await db.refresh(cart, attribute_names=["items"])
     return cart, skipped
@@ -298,6 +342,7 @@ async def set_item_quantity(
         if reason is not None:
             raise VariantUnavailableError(item.variant_id, reason)
     item.quantity = quantity
+    _touch(cart)
     await repository.save(db, cart)
     await db.refresh(cart, attribute_names=["items"])
     return cart
@@ -313,18 +358,85 @@ async def remove_item(db: AsyncSession, customer_id: UUID, cart_id: UUID, item_i
     if item is None:
         raise CartItemNotFoundError(item_id)
     await db.delete(item)
+    _touch(cart)
     await db.flush()
     await db.refresh(cart, attribute_names=["items"])
     return cart
 
 
+async def _promotion_for_cart(
+    db: AsyncSession,
+    cart: Cart,
+    inputs: list[promotions_service.LineInput],
+    rate: FxRate | None,
+) -> tuple[promotions_service.Evaluation | None, AppliedPromotion | None]:
+    """The cart's promotion judged now: (the evaluation to price with, how to show it). A
+    promotion that no longer works is not an error here, it just stops discounting and says why,
+    so reading a cart never fails because an offer ended."""
+    if cart.promotion_id is None or cart.status != CartStatus.ACTIVE:
+        return None, None
+    promotion = await promotions_repo.get(db, cart.promotion_id)
+    if promotion is None:
+        return None, None
+    try:
+        evaluation = await promotions_service.evaluate(
+            db, promotion, cart.customer_id, inputs, rate
+        )
+    except CodeInvalidError:
+        return None, AppliedPromotion(
+            code=promotion.code, title=promotion.title, applied=False, issue="code_invalid"
+        )
+    result = evaluation.discount
+    if result.reason is not None:
+        return None, AppliedPromotion(
+            code=promotion.code,
+            title=promotion.title,
+            applied=False,
+            issue=result.reason,
+            min_subtotal_minor=result.min_subtotal_minor,
+        )
+    return evaluation, AppliedPromotion(
+        code=promotion.code,
+        title=promotion.title,
+        discount_minor=result.total_minor,
+        discount_limited=result.limited,
+        notice=LIMITED_NOTICE if result.limited else None,
+    )
+
+
+def _change_for(
+    item: CartItem, *, available: bool, unit: int | None, currency: str
+) -> CartChange | None:
+    """What differs between what the customer last saw on this line and what is true now.
+    Availability is reported first: a line that cannot be bought has no price worth comparing.
+    Prices are compared only in the currency they were seen in."""
+    base = {"item_id": item.id, "variant_id": item.variant_id}
+    if item.seen_available and not available:
+        return CartChange(kind="unavailable", was_minor=item.seen_unit_minor, **base)
+    if not item.seen_available and available:
+        return CartChange(kind="back_available", now_minor=unit, **base)
+    if (
+        available
+        and unit is not None
+        and item.seen_unit_minor is not None
+        and item.seen_currency == currency
+        and unit != item.seen_unit_minor
+    ):
+        kind = "price_up" if unit > item.seen_unit_minor else "price_down"
+        return CartChange(kind=kind, was_minor=item.seen_unit_minor, now_minor=unit, **base)
+    return None
+
+
 async def cart_view(db: AsyncSession, cart: Cart, currency: str) -> CartResponse:
     """The cart as the customer should see it: each line priced and judged by the same
-    rules checkout applies, in the chosen currency, so nothing surprising waits at checkout."""
+    rules checkout applies, in the chosen currency, so nothing surprising waits at checkout.
+    `changes` lists what moved since the customer last saw it (see `acknowledge_cart`)."""
     rate = await _rate_for(db, currency)
     now = datetime.now(UTC)
     variants = await catalog_repo.get_variants_with_status(db, [i.variant_id for i in cart.items])
     items: list[CartItemResponse] = []
+    changes: list[CartChange] = []
+    inputs: list[promotions_service.LineInput] = []
     subtotal = 0
     for item in cart.items:
         found = variants.get(item.variant_id)
@@ -333,6 +445,9 @@ async def cart_view(db: AsyncSession, cart: Cart, currency: str) -> CartResponse
             items.append(
                 base.model_copy(update={"available": False, "unavailable_reason": "retired"})
             )
+            change = _change_for(item, available=False, unit=None, currency=currency)
+            if change is not None:
+                changes.append(change)
             continue
         variant, status = found
         reason = rules.unavailable_reason(variant, status, rate, currency=currency, now=now)
@@ -340,6 +455,18 @@ async def cart_view(db: AsyncSession, cart: Cart, currency: str) -> CartResponse
         line = unit * item.quantity if unit is not None else None
         if reason is None and line is not None:
             subtotal += line
+            inputs.append(
+                promotions_service.LineInput(
+                    key=str(item.variant_id),
+                    product_id=variant.product_id,
+                    quantity=item.quantity,
+                    unit_minor=unit,
+                    cost_usd_minor=rules.cost_minor(variant),
+                )
+            )
+        change = _change_for(item, available=reason is None, unit=unit, currency=currency)
+        if change is not None:
+            changes.append(change)
         items.append(
             base.model_copy(
                 update={
@@ -352,6 +479,7 @@ async def cart_view(db: AsyncSession, cart: Cart, currency: str) -> CartResponse
                 }
             )
         )
+    evaluation, applied = await _promotion_for_cart(db, cart, inputs, rate)
     return CartResponse(
         id=cart.id,
         customer_id=cart.customer_id,
@@ -360,9 +488,93 @@ async def cart_view(db: AsyncSession, cart: Cart, currency: str) -> CartResponse
         items=items,
         has_unavailable=any(not i.available for i in items),
         subtotal_minor=subtotal,
+        promotion=applied,
+        discount_minor=evaluation.discount.total_minor if evaluation else 0,
+        changes=changes,
         created_at=cart.created_at,
         updated_at=cart.updated_at,
     )
+
+
+async def apply_promotion(
+    db: AsyncSession, customer_id: UUID, cart_id: UUID, code: str, currency: str
+) -> Cart:
+    """Put a code on the cart. A code this customer cannot use is `CodeInvalidError` whatever
+    the reason; a code that is theirs but takes nothing off this cart is refused with why."""
+    cart = await repository.get_cart(db, customer_id, cart_id)
+    if cart is None:
+        raise CartNotFoundError(cart_id)
+    if cart.status != CartStatus.ACTIVE:
+        raise CartConvertedError(cart_id)
+    promotion = await promotions_service.find_by_code(db, code)
+    if promotion.audience == "egg":
+        # Entering an egg's code can be how it is found (if the customer may have it and a
+        # place is left). Whether or not it was, the answer below is the same.
+        await rewards.discover(db, promotion.id, customer_id)
+    judged, rate = await _unavailable_reasons(db, [i.variant_id for i in cart.items], currency)
+    inputs = [
+        promotions_service.LineInput(
+            key=str(item.variant_id),
+            product_id=judged[item.variant_id][0].product_id,
+            quantity=item.quantity,
+            unit_minor=rules.price_for(judged[item.variant_id][0], rate),
+            cost_usd_minor=rules.cost_minor(judged[item.variant_id][0]),
+        )
+        for item in cart.items
+        if judged[item.variant_id][1] is None
+    ]
+    evaluation = await promotions_service.evaluate(db, promotion, customer_id, inputs, rate)
+    promotions_service.require_applicable(evaluation)
+    await promotions_service.claim(db, promotion, customer_id)
+    cart.promotion_id = promotion.id
+    _touch(cart)
+    await repository.save(db, cart)
+    await db.refresh(cart, attribute_names=["items"])
+    return cart
+
+
+async def remove_promotion(db: AsyncSession, customer_id: UUID, cart_id: UUID) -> Cart:
+    cart = await repository.get_cart(db, customer_id, cart_id)
+    if cart is None:
+        raise CartNotFoundError(cart_id)
+    if cart.status != CartStatus.ACTIVE:
+        raise CartConvertedError(cart_id)
+    cart.promotion_id = None
+    _touch(cart)
+    await repository.save(db, cart)
+    await db.refresh(cart, attribute_names=["items"])
+    return cart
+
+
+async def acknowledge_cart(
+    db: AsyncSession, customer_id: UUID, cart_id: UUID, currency: str
+) -> Cart:
+    """The customer has seen the cart as it stands: remember each line's current price and
+    availability as the new baseline, which clears `changes`. This never changes what checkout
+    charges (always the live price); it only stops the same change being reported again."""
+    cart = await repository.get_cart(db, customer_id, cart_id)
+    if cart is None:
+        raise CartNotFoundError(cart_id)
+    if cart.status != CartStatus.ACTIVE:
+        raise CartConvertedError(cart_id)
+    rate = await _rate_for(db, currency)
+    now = datetime.now(UTC)
+    variants = await catalog_repo.get_variants_with_status(db, [i.variant_id for i in cart.items])
+    for item in cart.items:
+        found = variants.get(item.variant_id)
+        if found is None:
+            item.seen_available = False
+            continue
+        variant, status = found
+        reason = rules.unavailable_reason(variant, status, rate, currency=currency, now=now)
+        item.seen_available = reason is None
+        if reason != "currency_unavailable":
+            item.seen_unit_minor = rules.price_for(variant, rate)
+            item.seen_currency = currency
+    _touch(cart)
+    await repository.save(db, cart)
+    await db.refresh(cart, attribute_names=["items"])
+    return cart
 
 
 # -- destination, quote, checkout -----------------------------------------------------------
@@ -420,6 +632,11 @@ class Quote:
     lines: list[tuple[UUID, str, str, int, int, int | None]] = field(default_factory=list)
     unavailable: list[tuple[UUID, str]] = field(default_factory=list)
     production_days: int | None = None
+    # The promotion that priced this quote (None when there is none or it no longer works),
+    # how to show it, and what it took off each line (by variant id).
+    evaluation: promotions_service.Evaluation | None = None
+    applied: AppliedPromotion | None = None
+    discount_by_variant: dict[str, int] = field(default_factory=dict)
 
 
 def customer_shipping_usd(provider_usd_minor: int) -> int:
@@ -445,6 +662,7 @@ async def build_quote(
     variants = await catalog_repo.get_variants_with_status(db, [i.variant_id for i in cart.items])
     quote_lines: list[tuple[UUID, str, str, int, int, int | None]] = []
     priced: list[PricedLine] = []
+    inputs: list[promotions_service.LineInput] = []
     unavailable: list[tuple[UUID, str]] = []
     for item in cart.items:
         found = variants.get(item.variant_id)
@@ -473,6 +691,15 @@ async def build_quote(
                 rules.cost_minor(variant),
             )
         )
+        inputs.append(
+            promotions_service.LineInput(
+                key=str(variant.id),
+                product_id=variant.product_id,
+                quantity=item.quantity,
+                unit_minor=rules.price_for(variant, rate),
+                cost_usd_minor=rules.cost_minor(variant),
+            )
+        )
 
     availability: dict[str, dict[str, int]] = {}
     for _, sku, _, _, _, _ in quote_lines:
@@ -486,14 +713,33 @@ async def build_quote(
         shipping = await _shipping_for(db, provider, quote_lines, dest, now)
         shipping_usd = customer_shipping_usd(shipping.usd_minor)
 
+    evaluation, applied = await _promotion_for_cart(db, cart, inputs, rate)
+    discount_by_variant = dict(evaluation.discount.by_key) if evaluation else {}
     breakdown = price(
         priced,
         dest.country,
         availability,
         shipping_usd,
         rate,
+        discount_minor=evaluation.discount.total_minor if evaluation else 0,
+        discount_reason=f"promotion {evaluation.promotion.code}" if evaluation else None,
         shipping_rule=f"Standard shipping to {dest.country}",
     )
+    if evaluation is not None:
+        sku_of = {str(vid): sku for vid, sku, *_ in quote_lines}
+        breakdown = breakdown.model_copy(
+            update={
+                "discount_limited": evaluation.discount.limited,
+                "promotion": {
+                    "id": str(evaluation.promotion.id),
+                    "code": evaluation.promotion.code,
+                    "title": evaluation.promotion.title,
+                    "discount_by_sku": {
+                        sku_of[key]: amount for key, amount in discount_by_variant.items()
+                    },
+                },
+            }
+        )
     if shipping is not None:
         breakdown = breakdown.model_copy(
             update={
@@ -515,6 +761,9 @@ async def build_quote(
         lines=quote_lines,
         unavailable=unavailable,
         production_days=shipping.production_days if shipping else None,
+        evaluation=evaluation,
+        applied=applied,
+        discount_by_variant=discount_by_variant,
     )
 
 
@@ -619,10 +868,14 @@ async def checkout(
         raise CartEmptyError(cart.id)
 
     dest = await _destination(db, customer, data)
+    if cart.promotion_id is not None:
+        # One checkout of this promotion at a time: its caps are judged and the redemption
+        # recorded under the same lock, so concurrent checkouts cannot overshoot them.
+        await promotions_service.lock(db, cart.promotion_id)
     quote = await build_quote(db, cart, dest, currency, strict=True)
     breakdown = quote.breakdown
-    if data.expected_total_minor is not None and data.expected_total_minor != breakdown.total_minor:
-        raise PriceChangedError(breakdown.total_minor, currency)
+    if data.expected_total_minor != breakdown.total_minor:
+        raise PriceChangedError(breakdown.total_minor, currency, quote)
 
     order = Order(
         order_number=await _generate_order_number(db),
@@ -630,6 +883,7 @@ async def checkout(
         status=OrderStatus.PENDING_PAYMENT,
         idempotency_key=idempotency_key,
         total_minor=breakdown.total_minor,
+        total_usd_minor=to_usd_minor(breakdown.total_minor, quote.rate),
         currency=currency,
         provider=breakdown.provider,
         shipping_address=dest.snapshot(),
@@ -643,6 +897,7 @@ async def checkout(
                 unit_minor=unit,
                 cost_minor=cost,
                 cost_currency="USD" if cost is not None else None,
+                discount_minor=quote.discount_by_variant.get(str(vid), 0),
             )
             for vid, sku, title, qty, unit, cost in quote.lines
         ],
@@ -650,6 +905,20 @@ async def checkout(
     cart.status = CartStatus.CONVERTED
     await repository.save(db, order, cart)
     await repository.record_event(db, order, OrderEventKind.CREATED, actor)
+    if quote.evaluation is not None:
+        await promotions_service.hold(db, quote.evaluation, customer_id, order.id, currency)
+        await repository.record_event(
+            db,
+            order,
+            OrderEventKind.ADJUSTMENT,
+            actor,
+            meta={
+                "promotion_applied": {
+                    "code": quote.evaluation.promotion.code,
+                    "discount_minor": quote.evaluation.discount.total_minor,
+                }
+            },
+        )
     from domains.fulfillment import repository as fulfillment_repo
 
     await db.refresh(order, attribute_names=["items"])
@@ -720,6 +989,7 @@ async def mark_paid(db: AsyncSession, order_id: UUID, actor: str, amount: int) -
     so a rolled-back payment schedules nothing.
     """
     order = await _transition(db, order_id, OrderStatus.PAID, actor, amount)
+    await promotions_service.consume_for_order(db, order.id)
     release_at = datetime.now(UTC) + timedelta(minutes=order_hold_minutes())
     order.fulfillment_release_at = release_at
     await repository.save(db, order)
@@ -786,6 +1056,10 @@ async def cancel(db: AsyncSession, customer_id: UUID, order_id: UUID, actor: str
         raise OrderInProductionError(order.id, order.status.value)
     was_paid = order.status == OrderStatus.PAID
     cancelled = await _transition(db, order.id, OrderStatus.CANCELLED, actor)
+    if not was_paid:
+        # Never paid, so the offer it held goes back (a paid order's offer stays used, even
+        # when the payment is refunded: that is what stops buy, refund, reuse).
+        await promotions_service.release_for_order(db, cancelled.id)
     if was_paid:
         # Nothing was produced (status was PAID under the lock): refund automatically.
         # Lazy import keeps the orders -> payments edge out of module load.

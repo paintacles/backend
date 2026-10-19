@@ -1,0 +1,13 @@
+{% set subject = title ~ ": " ~ value %}
+{% set preheader = "Use the code " ~ code ~ " at checkout. " ~ (("It starts on " ~ starts_on ~ ".") if starts_on else ("It ends on " ~ ends_on ~ ".")) %}
+Hi {{ name }}, here is {{ title }}: {{ value }}.
+{% if description %}
+{{ description }}
+{% endif %}
+
+Use the code {{ code }} at checkout.{% if starts_on %} It starts on {{ starts_on }} and ends on {{ ends_on }}.{% else %} It ends on {{ ends_on }}.{% endif %}
+{% if link|safe_url %}
+
+{{ link|safe_url }}
+{% endif %}
+{% include "partials/marketing_footer.txt.j2" %}

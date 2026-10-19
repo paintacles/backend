@@ -8,7 +8,7 @@ from sqlalchemy import func, select, update
 from domains.catalog.models import Variant
 from domains.fulfillment.adapters.test_adapter import TestAdapter
 from domains.orders.models import Cart, Order
-from tests.support import map_variant, pay_body, register
+from tests.support import expected_total, map_variant, pay_body, register
 
 O = "/api/v1/orders"
 P = "/api/v1/catalog"
@@ -74,9 +74,10 @@ async def _address(client, h, **over):
 
 async def _checkout(client, h, cart_id, **body):
     key = body.pop("key", uuid.uuid4().hex)
-    return await client.post(
-        f"{O}/checkout", json={"cart_id": cart_id, **body}, headers={**h, "Idempotency-Key": key}
-    )
+    sent = {"cart_id": cart_id, **body}
+    if "expected_total_minor" not in sent:
+        sent["expected_total_minor"] = await expected_total(client, h, sent)
+    return await client.post(f"{O}/checkout", json=sent, headers={**h, "Idempotency-Key": key})
 
 
 # -- cart ----------------------------------------------------------------------------------
@@ -235,7 +236,9 @@ async def test_expected_total_is_a_guard_not_an_input(client, db, admin_headers)
         client, h, cart_id, address_id=addr, expected_total_minor=q["total_minor"] - 1
     )
     assert stale.status_code == 409 and stale.json()["error"]["code"] == "price_changed"
-    assert stale.json()["error"]["meta"] == {"total_minor": q["total_minor"], "currency": "USD"}
+    meta = stale.json()["error"]["meta"]
+    assert (meta["total_minor"], meta["currency"]) == (q["total_minor"], "USD")
+    assert meta["quote"]["total_minor"] == q["total_minor"]
     assert (await db.scalar(select(func.count()).select_from(Order))) == 0
     assert (await client.get(f"{O}/carts/{cart_id}", headers=h)).json()["status"] == "active"
     ok = await _checkout(client, h, cart_id, address_id=addr, expected_total_minor=q["total_minor"])

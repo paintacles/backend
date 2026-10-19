@@ -9,6 +9,7 @@ Mutating checkout/payment routes require `Idempotency-Key` semantics (see orders
 | catalog | [catalog.md](catalog.md) — products, variants, images, artwork, collections, search, recommendations |
 | customers | [customers.md](customers.md) — register/login, profile, addresses |
 | orders | [orders.md](orders.md) — carts, idempotent checkout, tracking, cancel |
+| promotions | [promotions.md](promotions.md): discount codes, the coupons customers hold, the cost floor, admin CRUD, qualified rewards, hidden finds |
 | payments | [payments.md](payments.md) — card pay (3DS/PIN/OTP), async refunds with reasons, ledger |
 | billing | [billing.md](billing.md) — saved cards, invoices, credit notes |
 | inventory | [inventory.md](inventory.md) — provider locations, levels, availability |
@@ -32,8 +33,14 @@ bounds the saved-rates fallback; `SHIPPING_QUOTE_TIMEOUT_SECONDS` (3) and
 The app calls `api.printify.com` at quote and checkout time. Run the crons in ops.md, and in
 serverless mode hit `/internal/tasks/pull` at least every minute.
 
+**Promotions.** `PROMOTION_MAX_DAYS` (89; 1 to 89) is the longest any promotion may run: every promotion
+needs an end date inside it. `CART_ABANDON_DAYS` (30) is how long a cart can sit untouched before the
+daily sweep marks it abandoned. `REWARD_SETTLE_DAYS` (30; 0 to 365) is how long after delivery an order
+counts toward a reward. `MIN_CHARGE_USD_MINOR` (50) is the least a discounted order's items may come to; `PROMOTION_HOLD_HOURS` (24; 1 to 168) is how long an unpaid order keeps its promotion place; `COMPANY_POSTAL_ADDRESS` is the one-line postal address in promotional email (required in production with Brevo). `CART_REMINDER_HOURS` (48; 1 to 720, always less than `CART_ABANDON_DAYS` in hours) is how long a
+cart sits before its owner (if opted in) gets one reminder email. The sweeps are in ops.md.
+
 **Accounts.** `FRONTEND_BASE_URL` is where emailed links point (required, https, outside local and
-test; boot fails without it): the storefront must serve `/verify-email` and `/reset-password`, each reading
+test; boot fails without it): the storefront must serve `/verify-email`, `/reset-password` and `/cart` (the cart reminder), the first two each reading
 a `token` query parameter. `CUSTOMER_ACCESS_MINUTES` (15), `REFRESH_TOKEN_DAYS` (30),
 `EMAIL_VERIFY_HOURS` (24) and `PASSWORD_RESET_MINUTES` (60) set the lifetimes.
 `REQUIRE_VERIFIED_EMAIL` (default true) makes checkout wait for a confirmed email. The emails go through

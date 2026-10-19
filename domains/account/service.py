@@ -33,6 +33,7 @@ from domains.orders import service as orders_service
 from domains.orders.models import Cart, Order, OrderStatus
 from domains.orders.schemas import FulfillmentSummary, customer_view
 from domains.payments.models import Payment, RefundRequest, RefundRequestStatus
+from domains.promotions import service as promotions_service
 from workers import dispatch
 
 DEFECT_WINDOW = timedelta(days=30)
@@ -141,6 +142,7 @@ async def export_data(db: AsyncSession, customer_id: UUID, password: str) -> dic
             "preferred_currency": customer.preferred_currency,
             "marketing_emails": customer.marketing_emails,
             "marketing_consent_at": _iso(customer.marketing_consent_at),
+            "birthday_month": customer.birthday_month,
             "created_at": _iso(customer.created_at),
         },
         "email_preferences": email_preferences,
@@ -195,6 +197,10 @@ async def export_data(db: AsyncSession, customer_id: UUID, password: str) -> dic
         "saved_cards": [
             {"last4": c.last4, "expiry_month": c.expiry_month, "expiry_year": c.expiry_year}
             for c in cards
+        ],
+        "coupons": [
+            coupon.model_dump(mode="json", exclude={"id"})
+            for coupon in (await promotions_service.wallet(db, customer.id, None, 10_000, 0))[0]
         ],
         "signed_in_devices": [
             {
@@ -310,6 +316,8 @@ async def delete_account(db: AsyncSession, customer_id: UUID, password: str) -> 
 
     customer.email = f"deleted-{customer.id.hex}@deleted.invalid"
     customer.password_hash = "!"  # matches no password
+    customer.birthday_month = None
+    customer.birthday_set_at = None
     customer.first_name = None
     customer.last_name = None
     customer.phone = "-"
