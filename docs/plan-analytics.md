@@ -1,6 +1,6 @@
 # Build Plan: Analytics (read-only business insights)
 
-Status: planned and ready to execute (2026-10-19). Nothing built yet. Build starts only on the owner's go-ahead.
+Status: built (2026-10-19) on branch `indigo/analytics-build`; see "Build notes" at the end for where the build differs from the text below.
 The fulfilled-then-shipped bug found while checking the event path is fixed separately in PR 17, not here.
 Branch: `indigo/festive-ramanujan-a1175v` (the branch this session is assigned).
 Governing rules: `.agents/references/principles.md`, the FastAPI skills in `.claude/skills/`, and the
@@ -178,3 +178,18 @@ setting, no worker task, no outbound call, no change to any other domain.
 ---
 
 Total: 11 build tasks + 6 verifications + 8 validations = 25 tasks.
+
+---
+
+## Build notes
+
+Differences found while building, all in the direction of the spec:
+
+- Collection membership is not only `CollectionMember`. A collection can be smart (a rule, less
+  exclusions, plus pinned products). `sales_by_collection` reuses `catalog.service.membership_clause`,
+  the definition the storefront reads use, so a smart collection counts what a shopper sees in it.
+- The collection group label is the collection handle (`<slug>-<uid>`), not the slug: slugs are not
+  unique, so two collections could otherwise merge into one row.
+- The domain also has `domains/analytics/errors.py` (`InvalidRangeError`), kept out of the service so
+  the router, not the service, picks the HTTP code, as the other domains do.
+- The tests reuse the seeding helpers in `tests/recommendation_support.py`.
