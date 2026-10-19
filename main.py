@@ -43,6 +43,8 @@ from domains.ops.router import router as ops_router
 from domains.orders.router import router as orders_router
 from domains.payments.admin_router import router as payments_admin_router
 from domains.payments.router import router as payments_router
+from domains.promotions.router import admin_router as promotions_admin_router
+from domains.promotions.router import customer_router as promotions_customer_router
 from domains.webhooks.router import router as webhooks_router
 
 configure_logging(os.getenv("LOG_LEVEL", "INFO"))
@@ -126,6 +128,8 @@ app.include_router(admin_team_router, prefix="/api/v1")
 app.include_router(admin_console_router, prefix="/api/v1")
 app.include_router(admin_router, prefix="/api/v1")
 app.include_router(customers_router, prefix="/api/v1")
+app.include_router(promotions_customer_router, prefix="/api/v1")
+app.include_router(promotions_admin_router, prefix="/api/v1")
 app.include_router(notify_router, prefix="/api/v1")
 app.include_router(account_router, prefix="/api/v1")
 app.include_router(meta_router, prefix="/api/v1")

@@ -1,0 +1,17 @@
+{% set subject = "You left something in your cart" %}
+{% set preheader = "Your cart is saved: " ~ subtotal ~ " for the items below." %}
+Hi {{ name }}, your cart is saved if you want to come back to it.
+
+{% for line in lines %}
+{{ line.title }} x{{ line.qty }}  {{ line.line_total }}
+{% endfor %}
+{% if more|int > 0 %}
+and {{ more }} more
+{% endif %}
+
+Total {{ subtotal }}, before shipping and tax. Prices are as they are today.
+{% if link|safe_url %}
+
+{{ link|safe_url }}
+{% endif %}
+{% include "partials/marketing_footer.txt.j2" %}

@@ -218,7 +218,7 @@ def test_limit_picks_the_shared_limiter_only_for_sensitive_surfaces(monkeypatch)
 
     monkeypatch.setattr(rate_limit, "limiter", Recorder("local"))
     monkeypatch.setattr(rate_limit, "shared_limiter", Recorder("shared"))
-    for surface in ("auth", "checkout", "card", "card_ip", "webhooks", "default"):
+    for surface in ("auth", "checkout", "card", "card_ip", "webhooks", "promo", "default"):
         rate_limit.limit(surface)
     assert chosen == [
         "shared:10/minute",
@@ -226,6 +226,7 @@ def test_limit_picks_the_shared_limiter_only_for_sensitive_surfaces(monkeypatch)
         "shared:10/minute@card",
         "shared:30/minute@card_ip",
         "shared:60/minute",
+        "shared:20/minute@promo",
         "local:200/minute",
     ]
 

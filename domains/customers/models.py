@@ -7,7 +7,17 @@ so one customer can never observe another's rows — unknown ids read as 404.
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, func
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    SmallInteger,
+    String,
+    func,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from core.base import Base, IdMixin, TimestampMixin
@@ -16,6 +26,9 @@ from core.encrypted import EncryptedText
 
 class Customer(IdMixin, TimestampMixin, Base):
     __tablename__ = "customers"
+    __table_args__ = (
+        CheckConstraint("birthday_month BETWEEN 1 AND 12", name="birthday_month_valid"),
+    )
 
     email: Mapped[str] = mapped_column(String(320), unique=True, nullable=False, index=True)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
@@ -48,6 +61,11 @@ class Customer(IdMixin, TimestampMixin, Base):
     # Set when the customer deleted the account: the row stays (orders and invoices must keep
     # their owner) but holds no personal data. See data_service.delete_account.
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # The month only (never a day or a year), used for nothing but a reward in that month. It
+    # may be changed once a year: `birthday_set_at` is when it was last set, so setting it
+    # again to catch this month's reward is refused. Clearing it is always allowed.
+    birthday_month: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    birthday_set_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     addresses: Mapped[list[Address]] = relationship(
         back_populates="customer", cascade="all, delete-orphan", order_by="Address.created_at"
