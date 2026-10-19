@@ -440,7 +440,11 @@ async def apply_update(
     fulfillment.status = target
     await repository.save(db, fulfillment)
     if target == FulfillmentStatus.FULFILLED or target == FulfillmentStatus.SHIPPED:
-        await orders_service.mark_fulfilled(db, fulfillment.order_id, actor)
+        # A provider may report fulfilled and then shipped: the order is already fulfilled
+        # by the first report, and a second transition would be illegal.
+        order = await _load_order(db, fulfillment.order_id)
+        if order.status != OrderStatus.FULFILLED:
+            await orders_service.mark_fulfilled(db, fulfillment.order_id, actor)
         if target == FulfillmentStatus.SHIPPED and previous != FulfillmentStatus.SHIPPED:
             await _email_customer(db, fulfillment, "shipped")
     elif target == FulfillmentStatus.DELIVERED:
