@@ -9,6 +9,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from domains.customers.schemas import AddressCreate
+from domains.promotions.schemas import AppliedPromotion
 from shared import geo
 from shared.validation import field_error
 
@@ -72,6 +73,9 @@ class CartResponse(BaseModel):
     items: list[CartItemResponse] = Field(default_factory=list)
     has_unavailable: bool = False
     subtotal_minor: int = 0
+    # The promotion on the cart, and what it takes off (`subtotal_minor` is before it).
+    promotion: AppliedPromotion | None = None
+    discount_minor: int = 0
     # What moved since the customer last saw the cart; empty once they acknowledge it.
     changes: list[CartChange] = Field(default_factory=list)
     created_at: datetime
@@ -176,6 +180,7 @@ class QuoteLineResponse(BaseModel):
     quantity: int
     unit_minor: int
     line_total_minor: int
+    discount_minor: int = 0
 
 
 class UnavailableLine(BaseModel):
@@ -190,6 +195,8 @@ class QuoteResponse(BaseModel):
     currency: str
     lines: list[QuoteLineResponse]
     subtotal_minor: int
+    promotion: AppliedPromotion | None = None
+    discount_minor: int = 0
     shipping_minor: int
     shipping_label: str
     tax_minor: int
@@ -214,6 +221,7 @@ class OrderItemResponse(BaseModel):
     title: str
     quantity: int
     unit_minor: int
+    discount_minor: int = 0
 
     model_config = ConfigDict(from_attributes=True)
 

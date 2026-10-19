@@ -390,6 +390,85 @@ async def run_abandon_carts_wrapper() -> dict:
 abandon_carts = broker.task(task_name="sync.abandon_carts")(run_abandon_carts_wrapper)
 
 
+async def run_cart_reminders(db: AsyncSession) -> dict:
+    """Queue the one reminder for each cart left alone for `CART_REMINDER_HOURS`. Bounded,
+    idempotent, flushes only; the caller owns the commit."""
+    from domains.orders import reminders
+
+    return await reminders.run(db, datetime.now(UTC))
+
+
+async def run_cart_reminders_wrapper() -> dict:
+    async with async_session_factory() as session:
+        try:
+            report = await run_cart_reminders(session)
+            await session.commit()
+            return report
+        except Exception as exc:
+            await session.rollback()
+            await ops_service.record_failure(
+                session, "sync.cart_reminders", "sweep", f"{type(exc).__name__}: {exc}", {}
+            )
+            await session.commit()
+            raise
+
+
+cart_reminders = broker.task(task_name="sync.cart_reminders")(run_cart_reminders_wrapper)
+
+
+async def run_expire_promotions(db: AsyncSession) -> dict:
+    """Mark ended promotions and unused coupons past their expiry `expired`. Status only:
+    nothing is deleted, and customers already see these as archived without waiting for it.
+    Flushes only; the caller owns the commit."""
+    from domains.promotions import service as promotions_service
+
+    return await promotions_service.expire_due(db)
+
+
+async def run_expire_promotions_wrapper() -> dict:
+    async with async_session_factory() as session:
+        try:
+            report = await run_expire_promotions(session)
+            await session.commit()
+            return report
+        except Exception as exc:
+            await session.rollback()
+            await ops_service.record_failure(
+                session, "sync.expire_promotions", "sweep", f"{type(exc).__name__}: {exc}", {}
+            )
+            await session.commit()
+            raise
+
+
+expire_promotions = broker.task(task_name="sync.expire_promotions")(run_expire_promotions_wrapper)
+
+
+async def run_promotion_rewards(db: AsyncSession) -> dict:
+    """One pass of everything that finds customers for promotions: announcements, loyalty
+    coupons, hidden finds and reminders. Bounded, idempotent, flushes only."""
+    from domains.promotions import rewards
+
+    return await rewards.run(db)
+
+
+async def run_promotion_rewards_wrapper() -> dict:
+    async with async_session_factory() as session:
+        try:
+            report = await run_promotion_rewards(session)
+            await session.commit()
+            return report
+        except Exception as exc:
+            await session.rollback()
+            await ops_service.record_failure(
+                session, "sync.promotion_rewards", "sweep", f"{type(exc).__name__}: {exc}", {}
+            )
+            await session.commit()
+            raise
+
+
+promotion_rewards = broker.task(task_name="sync.promotion_rewards")(run_promotion_rewards_wrapper)
+
+
 async def run_notify_health(db: AsyncSession) -> dict:
     """Raise an error-level alert when emails keep failing. Failures are individually
     dead-lettered; this is what notices when they pile up (a revoked key, no credits left).

@@ -66,6 +66,7 @@ async def _schema():
     import domains.ops.models
     import domains.orders.models
     import domains.payments.models
+    import domains.promotions.models
     import domains.webhooks.models  # noqa: F401
     from core.base import Base
 

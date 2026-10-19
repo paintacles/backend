@@ -5,7 +5,7 @@ both ways); email changes re-check uniqueness excluding self; the default
 address switch clears siblings in the same unit as the write.
 """
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from sqlalchemy.exc import IntegrityError
@@ -17,6 +17,7 @@ from domains.customers.errors import (
     AccountLockedError,
     AddressInvalidError,
     AddressNotFoundError,
+    BirthdayLockedError,
     EmailTakenError,
     InvalidCredentialsError,
 )
@@ -138,8 +139,40 @@ async def update_preferences(
         customer.preferred_currency = data.preferred_currency
     if data.marketing_emails is not None:
         _set_marketing(customer, data.marketing_emails)
+    if "birthday_month" in data.model_fields_set:
+        _set_birthday(customer, data.birthday_month)
     await repository.save(db, customer)
     return customer
+
+
+BIRTHDAY_LOCK = timedelta(days=365)
+
+
+def birthday_can_change_after(customer: Customer) -> datetime | None:
+    """When the birthday month may next be changed, or None if it can be now."""
+    if customer.birthday_set_at is None:
+        return None
+    unlocked = _aware(customer.birthday_set_at) + BIRTHDAY_LOCK
+    return unlocked if unlocked > datetime.now(UTC) else None
+
+
+def _aware(moment: datetime) -> datetime:
+    return moment.replace(tzinfo=UTC) if moment.tzinfo is None else moment
+
+
+def _set_birthday(customer: Customer, month: int | None) -> None:
+    """Clearing is always allowed and keeps the time it was last set, so clearing and setting
+    again does not get around the once-a-year limit. Setting the same month is a no-op."""
+    if month is None:
+        customer.birthday_month = None
+        return
+    if month == customer.birthday_month:
+        return
+    locked_until = birthday_can_change_after(customer)
+    if locked_until is not None:
+        raise BirthdayLockedError(locked_until)
+    customer.birthday_month = month
+    customer.birthday_set_at = datetime.now(UTC)
 
 
 def _set_marketing(customer: Customer, enabled: bool) -> None:

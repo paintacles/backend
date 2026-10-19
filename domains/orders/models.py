@@ -73,6 +73,15 @@ class Cart(IdMixin, TimestampMixin, Base):
     status: Mapped[CartStatus] = mapped_column(
         Enum(CartStatus, name="cart_status"), nullable=False, default=CartStatus.ACTIVE
     )
+    # The promotion the customer applied. Kept even if it later stops working (the cart then
+    # shows why); a promotion is never deleted, so the reference cannot dangle.
+    promotion_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("promotions.id", ondelete="SET NULL"), nullable=True
+    )
+
+    # When the customer was last reminded about this cart. A cart is reminded once each time it
+    # goes idle: touching it again starts a new idle period.
+    reminded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     items: Mapped[list[CartItem]] = relationship(
         back_populates="cart", cascade="all, delete-orphan", order_by="CartItem.created_at"
@@ -120,6 +129,11 @@ class Order(IdMixin, TimestampMixin, Base):
     idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False)
     total_minor: Mapped[int] = mapped_column(Integer, nullable=False)
     currency: Mapped[str] = mapped_column(String(3), nullable=False, default="USD")
+    # The total in USD at the rate the order was priced with, rounded down: what loyalty
+    # rewards measure spend in, so an order in another currency counts the same as in USD.
+    total_usd_minor: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
     provider: Mapped[str] = mapped_column(String(32), nullable=False)
     shipping_address: Mapped[dict] = mapped_column(JSONB, nullable=False)
     price_breakdown: Mapped[dict] = mapped_column(JSONB, nullable=False)
@@ -154,6 +168,11 @@ class OrderItem(IdMixin, TimestampMixin, Base):
     # reported later without trusting a catalog that may have changed.
     cost_minor: Mapped[int | None] = mapped_column(Integer, nullable=True)
     cost_currency: Mapped[str | None] = mapped_column(String(3), nullable=True)
+    # What an applied promotion took off this line (order currency), so a refund or return of
+    # one line can be worked out exactly.
+    discount_minor: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
 
     order: Mapped[Order] = relationship(back_populates="items")
 

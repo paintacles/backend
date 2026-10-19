@@ -81,6 +81,7 @@ from domains.payments.providers import (
     RefundResult,
     RefundSnapshot,
 )
+from domains.promotions import service as promotions_service
 from shared.money import format_money
 from shared.providers import ProviderError, ProviderNotFound, ProviderRequestRejected
 
@@ -227,6 +228,10 @@ async def initiate(
                 return payment
     if order.status != OrderStatus.PENDING_PAYMENT:
         raise OrderNotPayableError(order.id, order.status.value)
+    # An order that sat unpaid gave its promotion place back: take it again before charging the
+    # discounted price, or refuse (PromotionHoldLapsedError) so no one is charged a price we
+    # cannot honour.
+    await promotions_service.reclaim_for_order(db, order.id, customer_id)
 
     # Resolve the instrument before mutating anything (a bad card id changes nothing).
     payment_method_id: str | None = None

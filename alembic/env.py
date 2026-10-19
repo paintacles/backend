@@ -36,6 +36,7 @@ MODELS_MODULES: tuple[str, ...] = (
     "domains.notify.models",
     "domains.ops.models",
     "domains.orders.models",
+    "domains.promotions.models",  # after orders: grants and redemptions FK orders
     "domains.payments.models",
     "domains.billing.models",  # after payments: credit_notes FK payment_transactions
     "domains.fulfillment.models",
