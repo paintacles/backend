@@ -23,7 +23,9 @@ setting, no worker task, no outbound call, no change to any other domain.
 | Paid time | `OrderEvent` of kind `PAID` (append-only ledger, indexed on `kind, created_at, id`) | Start of both elapsed-day measures |
 | Shipped time | `orders/service.py: mark_fulfilled` runs when a fulfillment reaches `FULFILLED` or `SHIPPED` and writes an order `FULFILLED` event | The first `FULFILLED` event is "the provider reported it fulfilled or shipped" |
 | Delivered time | `fulfillment/service.py` on `DELIVERED` calls `record_adjustment(..., {"delivered": True})`, an `ADJUSTMENT` event with that meta | The earliest `ADJUSTMENT` event whose meta has `delivered` true is the first delivery report. No column is needed. The ledger never changes, so the answer is stable |
-| Refund reasons | `domains/payments/models.py: RefundReason` | Group refunds by that enum |
+| Refund reasons | `domains/payments/models.py: RefundRequest` (`status`, `decided_at`, `reason` as a plain `String(32)`) and the `RefundReason` enum | Count `APPROVED` requests by `decided_at`, grouped by `reason`. A stored reason outside the four enum values is left out of the result |
+| Partial refunds | `payments/service.py` moves the order to `REFUNDED` only when the refunded total reaches the payment amount | A partially refunded order stays `paid`, `routed` or `fulfilled`, so it still counts as a sale and also appears in `refunds_by_reason` |
+| Collection link | `OrderItem.variant_id` is nullable and `ON DELETE SET NULL`; the join runs item, variant, product, `CollectionMember` | Items whose variant was deleted cannot reach a collection and are not counted in `sales_by_collection` (an accepted undercount, recorded in the spec) |
 | Collections | `domains/catalog/models.py: Collection`, `CollectionMember` | Sales by collection joins order items to members |
 | Admin reads | `domains/admin/console_router.py`, `current_admin`, `domains/admin/audit.py: record()` | The insights route follows the same pattern |
 | Errors, limits | `core/errors.py` envelope, `core/rate_limit.py: limit()` | Reuse. The route uses the `default` surface |
@@ -37,7 +39,9 @@ setting, no worker task, no outbound call, no change to any other domain.
 | D3 | Revenue | Not reported. Counts and days only |
 | D4 | Where the insight SQL lives | One `domains/analytics/repository.py` that only reads other domains' models |
 | D5 | Route | One `GET /api/v1/admin/analytics/insights/{name}` for all five insights |
-| D6 | Elapsed days | Whole days, reported as a median |
+| D6 | Elapsed days | Each order's elapsed time is the number of complete 24-hour blocks between two events (floor of the time difference). The median of an even count is the mean of the two middle values, rounded half up to a whole day |
+| D9 | Month of a day insight | The UTC month of the shipped or delivered event, not of the paid event |
+| D10 | First event | Found across the whole ledger for each order, then kept only if it falls in the range. Never the first event inside the range |
 | D7 | Delivery moment | Read from the existing ledger, filtered in Python on `meta["delivered"] is True` over the bounded range, so it behaves the same on SQLite and PostgreSQL |
 | D8 | Promises | None. No promised date, no transit estimate |
 
@@ -52,7 +56,7 @@ setting, no worker task, no outbound call, no change to any other domain.
 
 2. Add `sales_by_collection()` in `domains/analytics/repository.py`
    Need: seasonal demand per collection.
-   Build: read-only query counting distinct paid orders (`paid`, `routed`, `fulfilled`) in the range that contain an item whose product is a member of the collection, grouped by collection slug and UTC month of the `PAID` event. Inspect the order item and `CollectionMember` models first and use their real columns.
+   Build: read-only query counting distinct paid orders (`paid`, `routed`, `fulfilled`) in the range that contain an item whose variant's product is a member of the collection, grouped by collection slug and UTC month of the `PAID` event. Join item, variant, product, `CollectionMember`. Items with a null `variant_id` are skipped (accepted undercount). An order in two collections is counted once in each.
    Touches: `domains/analytics/repository.py`
 
 3. Add `orders_by_country()` in `domains/analytics/repository.py`
@@ -62,17 +66,17 @@ setting, no worker task, no outbound call, no change to any other domain.
 
 4. Add `refunds_by_reason()` in `domains/analytics/repository.py`
    Need: how often and why money goes back.
-   Build: count of approved refunds grouped by `RefundReason` and UTC month of the decision within the range.
+   Build: count of `RefundRequest` rows with status `APPROVED`, grouped by `reason` (one of the four `RefundReason` values; any other stored value is excluded) and UTC month of `decided_at` within the range. A refund of an order that was later refunded in full still counts here.
    Touches: `domains/analytics/repository.py`
 
 5. Add `ship_days_by_country()` in `domains/analytics/repository.py`
    Need: how long before the provider reports an order fulfilled or shipped.
-   Build: for paid orders whose first `FULFILLED` event falls in the range, the median whole days between the `PAID` event and that first `FULFILLED` event per shipping country and UTC month, plus the number of orders behind each median. Compute the median in Python from a bounded list of day differences so SQLite and PostgreSQL agree.
+   Build: take each paid order's earliest `FULFILLED` event over the whole ledger (not only inside the range), keep the orders whose earliest event falls in the range, and compute the median (D6) of the days between the `PAID` event and that event per shipping country and UTC month of that event (D9), plus the number of orders behind each median. The paid event may fall before the range. Compute the median in Python from a bounded list of day differences so SQLite and PostgreSQL agree.
    Touches: `domains/analytics/repository.py`
 
 6. Add `delivery_days_by_country()` in `domains/analytics/repository.py`
    Need: how long delivery takes end to end.
-   Build: read `ADJUSTMENT` events in the range (index `kind, created_at, id`), keep those whose `meta.get("delivered") is True`, take the earliest per order, and compute the same median as task 5 between the `PAID` event and that moment, per shipping country and UTC month. Orders with no delivered event are absent.
+   Build: read `ADJUSTMENT` events (index `kind, created_at, id`), keep those whose `meta.get("delivered") is True`, take the earliest per order over the whole ledger, keep the orders whose earliest delivered event falls in the range, and compute the same median as task 5 between the `PAID` event and that moment, per shipping country and UTC month of the delivered event. Reading earlier events than the range start is required: a first report before the range must not be replaced by a repeat inside it. Orders with no delivered event are absent. Row volume is bounded by orders delivered in the range plus the earlier delivered notes of those same orders.
    Touches: `domains/analytics/repository.py`
 
 7. Add `compute()` and `withhold_small()` in `domains/analytics/service.py`
@@ -90,7 +94,12 @@ setting, no worker task, no outbound call, no change to any other domain.
    Build: import `router as analytics_router` from `domains.analytics.router` and include it beside the admin routers with the `/api/v1` prefix. This is the only edit to existing code.
    Touches: `main.py`
 
-10. Write `docs/api/analytics.md` and add its row to `docs/api/README.md`
+10. Add the analytics tests in `tests/test_analytics.py` and `tests/analytics_support.py`
+    Need: validation tasks 17 to 22 need real seed data and assertions, and no other task writes them.
+    Build: seeding helpers in `tests/analytics_support.py` (orders in each status with `PAID`, `FULFILLED` and delivered `ADJUSTMENT` events at chosen times, collections with members, approved, requested and rejected `RefundRequest` rows, admin and customer tokens), following the existing `*_support.py` pattern. `tests/test_analytics.py` holds one test per validation task 17 to 22, plus a case where the first delivered or fulfilled event is before the range start and a repeat is inside it (the order must be measured to the first event or be absent from the range), and a case with a deleted variant.
+    Touches: `tests/test_analytics.py`, `tests/analytics_support.py`
+
+11. Write `docs/api/analytics.md` and add its row to `docs/api/README.md`
     Need: every domain has a contract doc and a README row.
     Build: the route, parameters, the five insight names with their group and unit, the `withheld` rule, error codes (`401`, `403`, `422`), an example response, and the note that orders never reported fulfilled or delivered are absent from the matching day insight.
     Touches: `docs/api/analytics.md`, `docs/api/README.md`
@@ -99,72 +108,72 @@ setting, no worker task, no outbound call, no change to any other domain.
 
 ## Verification tasks (read the code, trace the flow)
 
-11. Verify no insight can return an identifier or personal field
+12. Verify no insight can return an identifier or personal field
     Check: every repository function selects only a group label, a month and counts or day numbers; no customer, order, address, email or amount column appears in a `select` or in a returned row.
     Method: read each function in `repository.py` and the `InsightRow` model for extra fields.
 
-12. Verify the route is admin only and audited
+13. Verify the route is admin only and audited
     Check: an unauthenticated call fails before any query, a customer token fails, and exactly one audit record is written per successful read.
     Method: read `router.py` and `domains/admin/deps.py: current_admin`, then trace `audit.record`.
 
-13. Verify the minimum group size covers all five insights
+14. Verify the minimum group size covers all five insights
     Check: every row from every repository function passes through `withhold_small()` and no path returns a count below 10.
     Method: trace `service.compute` for each `InsightName`, including the order counts behind the two medians.
 
-14. Verify "paid" excludes cancelled and refunded orders everywhere
+15. Verify "paid" excludes cancelled and refunded orders everywhere
     Check: the status filter in tasks 2, 3, 5 and 6 is `paid`, `routed`, `fulfilled` and nothing else.
     Method: read the `where` clauses and compare with `OrderStatus`.
 
-15. Verify what the order `FULFILLED` and delivered events mean
-    Check: the `FULFILLED` event is written when a fulfillment first reaches `FULFILLED` or `SHIPPED`, a repeat may write another, so "first" is taken as the earliest; the delivered note is an `ADJUSTMENT` event with `{"delivered": True}` and a repeated report may write another, so "first" is again the earliest.
+16. Verify what the order `FULFILLED` and delivered events mean
+    Check: the `FULFILLED` event is written when a fulfillment first reaches `FULFILLED` or `SHIPPED`, a repeat may write another, so "first" is taken as the earliest; the delivered note is an `ADJUSTMENT` event with `{"delivered": True}` and a repeated report may write another, so "first" is again the earliest, taken over the whole ledger and not only inside the requested range.
     Method: read `orders/service.py: _transition`, `mark_fulfilled`, `record_adjustment` and the fulfillment status update that calls them.
 
-16. Verify nothing outside analytics was changed
+17. Verify nothing outside analytics was changed
     Check: the diff touches only `domains/analytics/`, `main.py` (one import and one include), `docs/api/analytics.md`, `docs/api/README.md` and the tests; no model, migration, setting or other domain file changed.
     Method: `git diff --stat` against the branch base.
 
 ## Validation tasks (execute)
 
-17. Seed 9 and then 10 paid orders in one collection and month and call `sales_by_collection`
+18. Seed 9 and then 10 paid orders in one collection and month and call `sales_by_collection`
     Input: the same collection and month with 9 orders, then 10; an admin token.
     Expected: 9 gives `withheld: true` and `count: null`; 10 gives `count: 10` and `withheld: false`.
-    Validates: 2, 7, 13
+    Validates: 2, 7, 14
 
-18. Seed mixed order states and call `sales_by_collection` and `orders_by_country`
+19. Seed mixed order states and call `sales_by_collection` and `orders_by_country`
     Input: orders in `pending_payment`, `paid`, `routed`, `fulfilled`, `cancelled`, `refunded` for one collection and country, at least 10 in the counted states.
     Expected: only the `paid`, `routed` and `fulfilled` orders are counted.
-    Validates: 2, 3, 14
+    Validates: 2, 3, 15
 
-19. Seed refunds of every reason and call `refunds_by_reason`
+20. Seed refunds of every reason and call `refunds_by_reason`
     Input: at least 10 approved refunds of each `RefundReason` plus a pending and a rejected refund.
     Expected: four groups, counts equal the approved refunds only.
     Validates: 4, 7
 
-20. Seed shipped orders with known times and call `ship_days_by_country`
-    Input: 10 orders to one country with 2, 3, 3, 3, 4, 4, 4, 5, 6, 7 days between the paid and first fulfilled events, one of them with a second later `FULFILLED` event; 3 orders to another country.
-    Expected: the first country returns a median of 4 days (the repeat does not move it); the second is withheld.
-    Validates: 5, 7, 15
+21. Seed shipped orders with known times and call `ship_days_by_country`
+    Input: 10 orders to one country with 2, 3, 3, 3, 4, 4, 4, 5, 6, 7 days between the paid and first fulfilled events, one of them with a second later `FULFILLED` event; one more order whose first `FULFILLED` event is before the range start with a repeat inside it; 3 orders to another country.
+    Expected: the first country returns a median of 4 days (the repeat does not move it); the order whose first event is before the range is not counted; the second is withheld.
+    Validates: 5, 7, 16
 
-21. Seed delivered orders with known times and call `delivery_days_by_country`
-    Input: 10 orders to one country with 4, 5, 5, 5, 6, 6, 6, 7, 8, 9 days between paid and the first delivered note, one of them with a repeated delivered note and some unrelated `ADJUSTMENT` events; 3 shipped orders with no delivered note; 3 orders to another country.
-    Expected: the first country returns a median of 6 days from the 10 delivered orders only; the undelivered orders are absent; the second country is withheld.
-    Validates: 6, 7, 15
+22. Seed delivered orders with known times and call `delivery_days_by_country`
+    Input: 10 orders to one country with 4, 5, 5, 5, 6, 6, 6, 7, 8, 9 days between paid and the first delivered note, one of them with a repeated delivered note and some unrelated `ADJUSTMENT` events; one order whose first delivered note is before the range start with a repeat inside it; 3 shipped orders with no delivered note; 3 orders to another country.
+    Expected: the first country returns a median of 6 days from the 10 delivered orders only; the undelivered orders and the order first delivered before the range are absent; the second country is withheld.
+    Validates: 6, 7, 16
 
-22. Call the insights route with every refusal case
+23. Call the insights route with every refusal case
     Input: no token; a customer token; an unknown name; a range of 400 days; an end before its start.
     Expected: `401`, `403`, `422`, `422`, `422` in the standard error envelope; no audit record for refused calls; one audit record for a successful call.
-    Validates: 7, 8, 12
+    Validates: 7, 8, 13
 
-23. Run the insight tests on PostgreSQL and run the full checks
+24. Run the insight tests on PostgreSQL and run the full checks
     Input: the new tests under `PAINT_TEST_DB_URL` pointing at PostgreSQL, then `ruff check`, `ruff format --check` and the whole suite on the default database.
     Expected: the same results on both databases, clean lint and format, and every existing test still passing.
-    Validates: 1 to 10
+    Validates: 1 to 11
 
-24. Confirm there is no schema change
+25. Confirm there is no schema change
     Input: `alembic heads` and `alembic check` before and after the build.
     Expected: the same single head, and no drift reported.
-    Validates: 16
+    Validates: 17
 
 ---
 
-Total: 10 build tasks + 6 verifications + 8 validations = 24 tasks.
+Total: 11 build tasks + 6 verifications + 8 validations = 25 tasks.
