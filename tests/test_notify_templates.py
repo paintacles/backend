@@ -80,7 +80,12 @@ def test_money_emails_are_mandatory():
 
 
 def test_marketing_is_opt_in_and_order_updates_are_opt_out():
-    assert CATEGORY_DEFAULTS == {"order_updates": True, "marketing": False}
+    assert CATEGORY_DEFAULTS == {
+        "order_updates": True,
+        "marketing": False,
+        "reviews": True,
+        "wishlist_alerts": True,
+    }
 
 
 def test_an_unknown_template_is_refused():

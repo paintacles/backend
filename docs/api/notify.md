@@ -71,11 +71,11 @@ Arial otherwise).
 
 | Method | Path | Auth | Body | Success | Errors |
 |---|---|---|---|---|---|
-| GET | `/customers/me/email-preferences` | customer | none | 200 `{order_updates, marketing, always_sent}` | 401 |
-| PATCH | `/customers/me/email-preferences` | customer | `{order_updates?, marketing?}` | 200 same shape | 401, 422 |
+| GET | `/customers/me/email-preferences` | customer | none | 200 `{order_updates, marketing, reviews, wishlist_alerts, always_sent}` | 401 |
+| PATCH | `/customers/me/email-preferences` | customer | `{order_updates?, marketing?, reviews?, wishlist_alerts?}` | 200 same shape | 401, 422 |
 | POST | `/email/unsubscribe?token=` | none (signed token) | none | 200 `{unsubscribed: "<category>"}` | 400 `invalid_unsubscribe_link` |
 
-- Defaults: `order_updates` on, `marketing` off. `always_sent` lists the categories that cannot be
+- Defaults: `order_updates`, `reviews` and `wishlist_alerts` on, `marketing` off. `always_sent` lists the categories that cannot be
   switched (`order_money`, `account_security`).
 - The body is strict: naming anything else (`order_money`, `receipts`, a typo) is a `422`, never a
   silent no-op, so a screen cannot show a switch that does nothing.
@@ -170,6 +170,18 @@ the send ledger. A successful send clears the email's dead letter.
 6. Send a test message to a mailbox you control and check the headers.
 
 ## Changelog
+
+### 2026-10-22 NON-BREAKING
+
+**Added**
+- `GET/PATCH /customers/me/email-preferences`: two optional switches, `reviews` and `wishlist_alerts`, both on by default. The GET response carries both; the PATCH body accepts both (still strict: any other key is a `422`).
+- `POST /email/unsubscribe`: tokens for the two new categories; each switches off its own category and nothing else.
+
+**Frontend Migration**
+- Show two more switches on the email preferences screen and send them in the same PATCH.
+- The data export's `email_preferences` object now lists the two new keys.
+
+---
 
 ### 2026-10-21
 
