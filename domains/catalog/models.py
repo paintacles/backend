@@ -14,10 +14,12 @@ from typing import ClassVar
 
 from sqlalchemy import (
     CheckConstraint,
+    Computed,
     Date,
     DateTime,
     Enum,
     ForeignKey,
+    Index,
     Integer,
     Numeric,
     String,
@@ -43,6 +45,15 @@ class ProductStatus(str, enum.Enum):
 
 class Product(IdMixin, TimestampMixin, Base):
     __tablename__ = "products"
+    __table_args__ = (
+        CheckConstraint(
+            "rating_1_count >= 0 AND rating_2_count >= 0 AND rating_3_count >= 0"
+            " AND rating_4_count >= 0 AND rating_5_count >= 0",
+            name="rating_counts_not_negative",
+        ),
+        # "At least N stars" over live products, and the rating sort.
+        Index("ix_products_status_rating_avg", "status", "rating_avg"),
+    )
 
     # Words for people and search engines; free to change and not unique. The uid is the
     # identity (see shared/handles.py): minted once, never edited.
@@ -58,6 +69,43 @@ class Product(IdMixin, TimestampMixin, Base):
         default=ProductStatus.DRAFT,
     )
     metafields: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default="{}")
+
+    # Approved-review tallies, one counter per star. Only domains.reviews.repository.bump_rating
+    # changes them (and the nightly reconcile repairs drift); `rating_count` and `rating_avg` are
+    # computed by the database from them, so the average can never disagree with its counters and
+    # can be filtered and sorted on in SQL. Both are null/zero until a review is approved.
+    rating_1_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    rating_2_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    rating_3_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    rating_4_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    rating_5_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    rating_count: Mapped[int] = mapped_column(
+        Integer,
+        Computed(
+            "rating_1_count + rating_2_count + rating_3_count + rating_4_count + rating_5_count",
+            persisted=True,
+        ),
+    )
+    rating_avg: Mapped[float | None] = mapped_column(
+        Numeric(3, 2, asdecimal=False),
+        Computed(
+            "ROUND(1.0 * (rating_1_count + 2 * rating_2_count + 3 * rating_3_count"
+            " + 4 * rating_4_count + 5 * rating_5_count)"
+            " / NULLIF(rating_1_count + rating_2_count + rating_3_count"
+            " + rating_4_count + rating_5_count, 0), 2)",
+            persisted=True,
+        ),
+    )
 
     @property
     def handle(self) -> str:

@@ -15,6 +15,9 @@ crons 1:1 — same run functions, inline execution.
 | `sync.abandon_carts` daily | `POST /internal/sync/abandon-carts` | `30 4 * * *` |
 | `sync.expire_promotions` daily | `POST /internal/sync/expire-promotions` | `45 4 * * *` |
 | `sync.cart_reminders` every 30 min | `POST /internal/sync/cart-reminders` | `10,40 * * * *` |
+| `sync.wishlist_digest` hourly, acts only Saturday 10:00 to 15:59 UTC | `POST /internal/sync/wishlist-digest` (call hourly) | `20 10-15 * * 6` |
+| `sync.review_requests` daily | `POST /internal/sync/review-requests` | `30 9 * * *` |
+| `sync.review_aggregates` daily | `POST /internal/sync/review-aggregates` | `15 4 * * *` |
 | `sync.promotion_rewards` every 15 min | `POST /internal/sync/promotion-rewards` | `3,18,33,48 * * * *` |
 | `sync.notify_health` hourly | `POST /internal/sync/notify-health` | `5 * * * *` |
 | `catalog.image_renditions` every 10 min (backstop) | `POST /internal/sync/image-renditions` | `*/10 * * * *` |
@@ -31,6 +34,16 @@ Responses are the sweep reports (`{swept, flags_changed, levels_written,
 failed, warnings}` / `{swept, advanced, failed}`). `warnings` lists the products the availability sweep took off the
 store highlights because they could no longer be bought (each is also saved to the sync warnings log, admin.md). Per-item failures dead-letter to
 `dead_letters`; rows never 500-loop the cron.
+
+## Review emails and rating repair
+
+`POST /internal/sync/review-requests` sends the one request email for orders delivered at least
+`REVIEW_REQUEST_DELAY_DAYS` (7) ago and the one reminder at `REVIEW_REMINDER_DAY` (30), only for products
+still unreviewed and inside their window. Each order is decided once, whether or not an email went out
+(opted out, deleted account, everything reviewed). Report: `{review_requests, review_reminders, skipped}`.
+`POST /internal/sync/review-aggregates` compares every product's rating counters with its approved
+reviews and rewrites any that differ. Report: `{checked, repaired}`; anything above 0 repaired is worth a look.
+Both are safe to run twice.
 
 ## Abandoned carts
 

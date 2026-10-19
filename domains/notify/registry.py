@@ -17,6 +17,8 @@ ORDER_MONEY = "order_money"
 ACCOUNT_SECURITY = "account_security"
 ADMIN = "admin"
 MARKETING = "marketing"
+REVIEWS = "reviews"
+WISHLIST_ALERTS = "wishlist_alerts"
 
 CUSTOMER = "customer"
 STAFF = "staff"
@@ -78,6 +80,20 @@ TEMPLATE_META: dict[str, TemplateMeta] = {
     ),
     "reward_issued": TemplateMeta(CUSTOMER, MARKETING, False, {**_NAME, **_PROMO}),
     "egg_discovered": TemplateMeta(CUSTOMER, MARKETING, False, {**_NAME, **_PROMO, "place": ""}),
+    # Mail about something the customer set in motion: optional, never marketing, and each has
+    # its own category so its unsubscribe link switches off that mail alone.
+    "wishlist_digest": TemplateMeta(
+        CUSTOMER, WISHLIST_ALERTS, False, {**_NAME, "more_count": 0, "unsubscribe_url": ""}
+    ),
+    "review_request": TemplateMeta(
+        CUSTOMER, REVIEWS, False, {**_NAME, "link": "", "unsubscribe_url": ""}
+    ),
+    "review_reminder": TemplateMeta(
+        CUSTOMER, REVIEWS, False, {**_NAME, "link": "", "unsubscribe_url": ""}
+    ),
+    "review_thanks": TemplateMeta(CUSTOMER, REVIEWS, False, {"unsubscribe_url": ""}),
+    # Recorded on the customer's behalf by an admin: a notice about their account, so mandatory.
+    "review_added": TemplateMeta(CUSTOMER, ACCOUNT_SECURITY, True, _NAME),
     "admin_invite": TemplateMeta(STAFF, ADMIN, True, {**_NAME, **_LINK, "invited_by": ""}),
     "admin_mfa_reset": TemplateMeta(STAFF, ADMIN, True, {**_NAME, **_LINK}),
     "admin_password_reset": TemplateMeta(STAFF, ADMIN, True, {**_NAME, **_LINK}),
@@ -90,4 +106,11 @@ TEMPLATES = tuple(TEMPLATE_META)
 # The categories a customer can switch, and whether each is on until they say otherwise.
 # Marketing is opt-in and lives on the customer row (marketing_emails), not in the preference
 # table, so there is one source of truth for the consent and its timestamp.
-CATEGORY_DEFAULTS: dict[str, bool] = {ORDER_UPDATES: True, MARKETING: False}
+CATEGORY_DEFAULTS: dict[str, bool] = {
+    ORDER_UPDATES: True,
+    MARKETING: False,
+    # Mail the customer set in motion themselves (a review of something they bought, a saved item
+    # coming back), so it starts on; each has its own switch and its own unsubscribe link.
+    REVIEWS: True,
+    WISHLIST_ALERTS: True,
+}

@@ -34,7 +34,14 @@ from domains.customers.schemas import (
     RegisterRequest,
 )
 from domains.notify import service as notify_service
-from domains.notify.registry import ACCOUNT_SECURITY, MARKETING, ORDER_MONEY, ORDER_UPDATES
+from domains.notify.registry import (
+    ACCOUNT_SECURITY,
+    MARKETING,
+    ORDER_MONEY,
+    ORDER_UPDATES,
+    REVIEWS,
+    WISHLIST_ALERTS,
+)
 from shared import geo
 
 # What a customer cannot switch off, for the preferences screen to say so.
@@ -199,8 +206,10 @@ async def update_email_preferences(
     if data.marketing is not None:
         _set_marketing(customer, data.marketing)
         await repository.save(db, customer)
-    if data.order_updates is not None:
-        await notify_service.set_category(db, customer_id, ORDER_UPDATES, data.order_updates)
+    for category in (ORDER_UPDATES, REVIEWS, WISHLIST_ALERTS):
+        choice = getattr(data, category)
+        if choice is not None:
+            await notify_service.set_category(db, customer_id, category, choice)
     return await _email_preferences(db, customer_id)
 
 

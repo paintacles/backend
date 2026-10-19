@@ -416,6 +416,84 @@ async def run_cart_reminders_wrapper() -> dict:
 cart_reminders = broker.task(task_name="sync.cart_reminders")(run_cart_reminders_wrapper)
 
 
+async def run_review_requests(db: AsyncSession) -> dict:
+    """Queue the review request and reminder emails that are due. Bounded, idempotent, flushes
+    only; the caller owns the commit."""
+    from domains.reviews import sweeps
+
+    return await sweeps.run_requests(db, datetime.now(UTC))
+
+
+async def run_review_requests_wrapper() -> dict:
+    async with async_session_factory() as session:
+        try:
+            report = await run_review_requests(session)
+            await session.commit()
+            return report
+        except Exception as exc:
+            await session.rollback()
+            await ops_service.record_failure(
+                session, "sync.review_requests", "sweep", f"{type(exc).__name__}: {exc}", {}
+            )
+            await session.commit()
+            raise
+
+
+review_requests = broker.task(task_name="sync.review_requests")(run_review_requests_wrapper)
+
+
+async def run_review_aggregates(db: AsyncSession) -> dict:
+    """Check every product's rating counters against its approved reviews and repair drift."""
+    from domains.reviews import sweeps
+
+    return await sweeps.run_reconcile(db)
+
+
+async def run_review_aggregates_wrapper() -> dict:
+    async with async_session_factory() as session:
+        try:
+            report = await run_review_aggregates(session)
+            await session.commit()
+            return report
+        except Exception as exc:
+            await session.rollback()
+            await ops_service.record_failure(
+                session, "sync.review_aggregates", "sweep", f"{type(exc).__name__}: {exc}", {}
+            )
+            await session.commit()
+            raise
+
+
+review_aggregates = broker.task(task_name="sync.review_aggregates")(run_review_aggregates_wrapper)
+
+
+async def run_wishlist_digest(db: AsyncSession) -> dict:
+    """Queue this hour's "back in stock" emails for saved items. Does nothing outside Saturday
+    10:00 to 15:59 UTC, so an hourly caller can run it every hour of the week. Bounded,
+    idempotent, flushes only; the caller owns the commit."""
+    from domains.wishlist import digest
+
+    return await digest.run(db, datetime.now(UTC))
+
+
+async def run_wishlist_digest_wrapper() -> dict:
+    async with async_session_factory() as session:
+        try:
+            report = await run_wishlist_digest(session)
+            await session.commit()
+            return report
+        except Exception as exc:
+            await session.rollback()
+            await ops_service.record_failure(
+                session, "sync.wishlist_digest", "sweep", f"{type(exc).__name__}: {exc}", {}
+            )
+            await session.commit()
+            raise
+
+
+wishlist_digest = broker.task(task_name="sync.wishlist_digest")(run_wishlist_digest_wrapper)
+
+
 async def run_expire_promotions(db: AsyncSession) -> dict:
     """Mark ended promotions and unused coupons past their expiry `expired`. Status only:
     nothing is deleted, and customers already see these as archived without waiting for it.

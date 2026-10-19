@@ -1,0 +1,9 @@
+{% set subject = subject_line %}
+{% set preheader = paragraphs[1] %}
+{% for line in paragraphs %}
+{{ line }}
+
+{% endfor %}
+{% if unsubscribe_url|safe_url %}
+Stop review emails: {{ unsubscribe_url|safe_url }}
+{% endif %}

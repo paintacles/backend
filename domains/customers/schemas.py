@@ -184,6 +184,8 @@ class EmailPreferencesUpdate(BaseModel):
 
     order_updates: bool | None = None
     marketing: bool | None = None
+    reviews: bool | None = None
+    wishlist_alerts: bool | None = None
 
     model_config = ConfigDict(extra="forbid")
 
@@ -191,6 +193,8 @@ class EmailPreferencesUpdate(BaseModel):
 class EmailPreferencesResponse(BaseModel):
     order_updates: bool
     marketing: bool
+    reviews: bool
+    wishlist_alerts: bool
     # Categories that cannot be switched off (receipts and refunds; sign-in and password mail).
     always_sent: list[str]
 

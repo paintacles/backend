@@ -18,6 +18,7 @@ from domains.notify.registry import (
     STAFF,
     TEMPLATE_META,
     TEMPLATES,
+    WISHLIST_ALERTS,
 )
 from domains.notify.rendering import BRAND, TEMPLATE_DIR, render
 from domains.notify.samples import SAMPLE_CONTEXTS
@@ -25,8 +26,8 @@ from domains.notify.samples import SAMPLE_CONTEXTS
 # -- the registry ---------------------------------------------------------------------------------
 
 
-def test_there_are_twenty_nine_templates_and_each_is_described():
-    assert len(TEMPLATES) == 29
+def test_there_are_thirty_four_templates_and_each_is_described():
+    assert len(TEMPLATES) == 34
     assert set(TEMPLATES) == set(TEMPLATE_META) == set(SAMPLE_CONTEXTS)
 
 
@@ -36,7 +37,7 @@ def test_every_email_is_a_pair_of_files_and_nothing_else_is_left_over():
     assert names == expected
 
 
-def test_the_only_optional_emails_are_shipping_updates_and_promotions():
+def test_the_only_optional_emails_are_shipping_updates_promotions_and_saved_item_alerts():
     """Receipts, refunds, cancellations and everything about the account are not a choice.
     Making one optional is a product decision: change this test with it."""
     optional = {name for name, meta in TEMPLATE_META.items() if not meta.mandatory}
@@ -47,9 +48,18 @@ def test_the_only_optional_emails_are_shipping_updates_and_promotions():
         "reward_issued",
         "egg_discovered",
     }
-    assert optional == {"order_shipped", "order_delivered"} | promotional
+    reviewing = {"review_request", "review_reminder", "review_thanks"}
+    assert (
+        optional
+        == {"order_shipped", "order_delivered", "wishlist_digest"} | reviewing | promotional
+    )
+    assert {TEMPLATE_META[name].category for name in reviewing} == {"reviews"}
+    assert TEMPLATE_META["review_added"].mandatory
     assert {TEMPLATE_META[name].category for name in promotional} == {MARKETING}
-    assert {TEMPLATE_META[name].category for name in optional - promotional} == {ORDER_UPDATES}
+    assert TEMPLATE_META["wishlist_digest"].category == WISHLIST_ALERTS
+    assert {TEMPLATE_META[name].category for name in ("order_shipped", "order_delivered")} == {
+        ORDER_UPDATES
+    }
 
 
 def test_who_receives_what_follows_the_template_name():
@@ -80,7 +90,12 @@ def test_money_emails_are_mandatory():
 
 
 def test_marketing_is_opt_in_and_order_updates_are_opt_out():
-    assert CATEGORY_DEFAULTS == {"order_updates": True, "marketing": False}
+    assert CATEGORY_DEFAULTS == {
+        "order_updates": True,
+        "marketing": False,
+        "reviews": True,
+        "wishlist_alerts": True,
+    }
 
 
 def test_an_unknown_template_is_refused():
@@ -101,6 +116,11 @@ SUBJECTS = {
     "refund_declined": "Update on your refund request for order PT-10042",
     "charge_returned": "We are returning a charge of $99.50 for order PT-10042",
     "cart_reminder": "You left something in your cart",
+    "wishlist_digest": "Back in stock: 5 items you saved",
+    "review_request": "How did order PT-10042 turn out?",
+    "review_reminder": "You can still review order PT-10042",
+    "review_thanks": "Thank you for reviewing Harbour at Dusk, A2 poster",
+    "review_added": "We added your review of Harbour at Dusk, A2 poster",
     "promotion_announcement": "Autumn sale: 10% off",
     "promotion_reminder": "Autumn sale ends on 30 November 2026",
     "reward_issued": "A reward for you: 15% off",
@@ -168,7 +188,7 @@ def test_a_blank_name_reads_as_there_not_as_a_gap():
 # -- escaping -------------------------------------------------------------------------------------
 
 HOSTILE = "<script>alert(1)</script>\"&'"
-URL_KEYS = {"link", "tracking_url", "unsubscribe_url"}
+URL_KEYS = {"link", "tracking_url", "unsubscribe_url", "image_url"}
 
 
 def hostile_context(template):
@@ -178,8 +198,17 @@ def hostile_context(template):
             context[key] = value
         else:
             context[key] = HOSTILE
+    if "items" in context:
+        context["items"] = [{"title": HOSTILE} for _ in SAMPLE_CONTEXTS[template]["items"]]
+    if "products" in context:
+        context["products"] = [HOSTILE]
+    if "paragraphs" in context:
+        context["paragraphs"] = [HOSTILE for _ in SAMPLE_CONTEXTS[template]["paragraphs"]]
     if "lines" in context:
-        context["lines"] = [{"title": HOSTILE, "qty": HOSTILE, "line_total": HOSTILE}]
+        context["lines"] = [
+            {k: (v if k in URL_KEYS else HOSTILE) for k, v in line.items()}
+            for line in SAMPLE_CONTEXTS[template]["lines"]
+        ]
     return context
 
 

@@ -48,6 +48,17 @@ async def main() -> None:
     # One reminder email for each cart left alone for CART_REMINDER_HOURS (promotional opt-in
     # only, no offer). Serverless mirror: POST /internal/sync/cart-reminders.
     await sync.cart_reminders.schedule_by_cron(source, "10,40 * * * *")
+    # Review request emails (a week after delivery) and the one reminder. Daily is enough: the
+    # window is 60 days. Serverless mirror: POST /internal/sync/review-requests.
+    await sync.review_requests.schedule_by_cron(source, "30 9 * * *")
+    # Rating counters are checked against the approved reviews and repaired if they drifted.
+    # Serverless mirror: POST /internal/sync/review-aggregates.
+    await sync.review_aggregates.schedule_by_cron(source, "15 4 * * *")
+    # Weekly "back in stock" email for wishlists: hourly through Saturday morning and early
+    # afternoon UTC, a bounded batch each hour, so a large audience is spread over six hours.
+    # Serverless mirror: POST /internal/sync/wishlist-digest (call it hourly; it is a no-op
+    # outside the window).
+    await sync.wishlist_digest.schedule_by_cron(source, "20 10-15 * * 6")
     # Loyalty coupons, hidden finds, promotion announcements and reminders. Bounded batches, so
     # a large audience is reached over several runs. Serverless mirror:
     # POST /internal/sync/promotion-rewards.

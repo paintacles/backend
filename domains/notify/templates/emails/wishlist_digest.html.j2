@@ -1,0 +1,34 @@
+{% extends "layouts/message.html.j2" %}
+{% import "macros/ui.html.j2" as ui with context %}
+{% set eyebrow = "Your wishlist" %}
+{% set heading = "Back in stock" %}
+{% if more_count|int > 0 %}
+{% set action_label = "See all " ~ (lines|length + more_count|int) ~ " items" %}
+{% else %}
+{% set action_label = "Open your wishlist" %}
+{% endif %}
+{% set action_url = link|safe_url %}
+{% block body %}
+{% call ui.paragraph() %}Hi {{ name }}, these items on your wishlist can be bought again.{% endcall %}
+{{ ui.spacer(8) }}
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+{% for line in lines %}
+<tr>
+{% if line.image_url|safe_url %}
+<td width="72" valign="top" style="padding:12px 12px 12px 0; border-bottom:1px solid {{ brand.hairline }};" class="dark-border"><img src="{{ line.image_url|safe_url }}" width="64" height="64" alt="{{ line.title }}" style="display:block; width:64px; height:64px; border-radius:8px; border:0; object-fit:cover;"></td>
+{% endif %}
+<td valign="top" style="padding:12px 0; border-bottom:1px solid {{ brand.hairline }}; font-family:{{ brand.sans }}; font-size:15px; line-height:21px; color:{{ brand.ink }};" class="dark-text dark-border">
+{% if line.link|safe_url %}<a href="{{ line.link|safe_url }}" target="_blank" style="color:{{ brand.navy }}; font-weight:bold; text-decoration:none;" class="dark-link">{{ line.title }}</a>{% else %}<strong>{{ line.title }}</strong>{% endif %}
+{% if line.options %}<br><span style="font-size:13px; color:{{ brand.muted }};" class="dark-muted">{{ line.options }}</span>{% endif %}
+</td>
+</tr>
+{% endfor %}
+</table>
+{% if more_count|int > 0 %}
+{% call ui.meta() %}and {{ more_count }} more{% endcall %}
+{% endif %}
+{% endblock %}
+{% block after_action %}
+{{ ui.spacer(28) }}
+{% call ui.meta() %}You get this about once a week, only when something you saved is back.{% if postal_address %}<br>{{ postal_address }}{% endif %}{% if unsubscribe_url|safe_url %}<br>Do not want these? {% call ui.link(unsubscribe_url|safe_url) %}Stop these emails{% endcall %}.{% endif %}{% endcall %}
+{% endblock %}
