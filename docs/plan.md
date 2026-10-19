@@ -259,3 +259,7 @@ Validation = run it.
 
 ---
 Total: 25 builds + 11 verifications + 11 validations = 47 tasks
+
+## Later domains
+
+Built after this plan, each with its own plan and spec: wishlist ([spec](wishlist/spec.md)), reviews and ratings ([spec](reviews/spec.md)), and the email preference switches they added (build plan: [plan-wishlist-reviews-email-prefs.md](plan-wishlist-reviews-email-prefs.md); contract: [api/notify.md](api/notify.md)).

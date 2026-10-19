@@ -295,7 +295,7 @@ The moderation queue: pending reviews first (oldest waiting at the top), then th
 | `page`, `page_size` | integer | |
 
 **Response**: a page of `{id, product_id, product_title, customer_id, order_id, order_number, author_name, rating, title, body, status, source, bulk_checkout, flag_reasons, submitted_at, edit_count, moderated_at, moderated_by, store_reply, store_reply_at, store_reply_by, anonymized}`.
-`flag_reasons` holds `contains_link` and/or `blocked_term`; flags only help the moderator and never decide.
+`flag_reasons` holds any of `contains_link`, `contains_contact_info`, `blocked_term`, `repeated_characters`, `shouting`; flags only help the moderator and never decide.
 `anonymized` is true after the customer deleted their account (the name reads "Verified buyer").
 
 **Status Codes**: `200`, `401`, `403`, `422`.

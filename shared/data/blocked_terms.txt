@@ -1,17 +1,331 @@
-# Words and phrases that send a review to a person for a closer look (they never reject it).
-# One per line, matched as whole words ignoring case and accents. Lines starting with # are
-# comments. This is a starter list of spam and scam wording: the owner extends it.
+# Words and phrases that send a review to a person for a closer look. They never reject a review:
+# a flagged review waits in the queue like any other, with the reason "blocked_term" beside it.
+#
+# One entry per line, matched as a whole word or phrase (so "sex" does not match "Essex" and "weed"
+# does not match "tweed"), ignoring case, accents and invisible characters. Lines starting with #
+# are comments. Plain links, email addresses and phone numbers are caught separately by patterns,
+# so they are not listed here.
+#
+# Keep entries that are rarely written by honest buyers. A word an honest review might use ("scam"
+# after a delivery problem, "sex" in a product name) only costs a moderator a quick look, which is
+# the point of flagging instead of rejecting. Add or remove lines freely; the file is read once per
+# process, so restart after editing.
+
+# Spam and scams
+click here
+click the link
+click my profile
+check my profile
+visit my profile
+link in bio
+link in my bio
+use my code
+use my referral
+referral code
+promo code
+discount code
+coupon code
+free gift card
+gift card giveaway
+free giveaway
+you have won
+you won
+claim your prize
+claim your reward
+limited time offer
+act now
+risk free
+100% free
+no credit card
+make money fast
+earn money fast
+earn money online
+earn cash
+easy money
+passive income
+work from home
+financial freedom
+get rich
+double your money
+guaranteed income
+investment opportunity
+crypto giveaway
+crypto investment
+bitcoin investment
+forex signals
+binary options
+trading signals
+nft giveaway
+airdrop
+wallet address
+seed phrase
+send me money
+wire transfer
+western union
+moneygram
+cash app
+paypal me
+venmo me
+
+# Asking the reader to leave the shop
+whatsapp me
+whatsapp number
+message me on whatsapp
+telegram me
+telegram channel
+dm me
+pm me
+email me
+contact me at
+reach me at
+add me on
+follow for follow
+sub for sub
+subscribe to my channel
+check out my channel
+check out my website
+check out my shop
+check out my store
+visit my website
+visit my site
+visit my store
+my instagram
+my tiktok
+my youtube
+my onlyfans
+my discord
+join my discord
+join my group
+join our group
+
+# Selling something else
+buy followers
+buy likes
+buy views
+buy subscribers
+buy reviews
+buy traffic
+buy backlinks
+free followers
+free likes
+free views
+cheap followers
+cheap replicas
+replica watches
+replica bags
+fake id
+fake passport
+fake documents
+counterfeit
+knockoff
+seo services
+seo agency
+backlinks
+guest post
+web design services
+digital marketing services
+marketing agency
+lead generation
+essay writing service
+buy essays
+loan offer
+payday loan
+credit repair
+debt relief
+weight loss pills
+diet pills
+male enhancement
+penis enlargement
+miracle cure
+anti aging
+cbd oil
+
+# Reviews for sale
+paid review
+paid to review
+paid for this review
+sponsored review
+in exchange for a review
+in exchange for my review
+review in exchange
+free product in exchange
+free item in exchange
+received this for free
+received it for free
+got this for free
+i was given this
+gifted this
+affiliate link
+affiliate code
+write reviews for you
+we write reviews
+fake review
+fake reviews
+five star review
+5 star review service
+review swap
+review exchange
+
+# Gambling, drugs, adult
+casino
+online casino
+slot machine
+slots online
+sportsbook
+sports betting
+betting tips
+bet365
+jackpot
+poker online
+lottery
 viagra
 cialis
-casino
+levitra
+kamagra
+tramadol
+xanax
+oxycodone
+adderall
+steroids
+anabolic
+cocaine
+heroin
+meth
+weed for sale
+buy weed
+buy drugs
 porn
+porno
+pornography
+xxx
+nsfw
+sex
+sexting
 escort
-crypto giveaway
-free followers
-click here
-whatsapp me
-telegram me
-dm me
-buy followers
-earn money fast
-work from home
+escorts
+call girl
+hookup
+hook up
+adult dating
+dating site
+onlyfans
+camgirl
+cam girl
+webcam show
+milf
+hentai
+fetish
+
+# Profanity
+fuck
+fucking
+fucked
+fucker
+fuckers
+motherfucker
+mother fucker
+fuk
+fuking
+fck
+f*ck
+f**k
+f*cking
+shit
+shitty
+shite
+bullshit
+sh*t
+s**t
+bitch
+bitches
+b*tch
+bastard
+asshole
+assholes
+arsehole
+dickhead
+cunt
+c*nt
+twat
+wanker
+bollocks
+whore
+slut
+douchebag
+jackass
+dumbass
+
+# Hateful and abusive wording
+nigger
+nigga
+faggot
+fag
+tranny
+retard
+retarded
+spastic
+kike
+chink
+gook
+spic
+wetback
+towelhead
+paki
+raghead
+coon
+dyke
+shemale
+kill yourself
+kys
+go die
+die in a fire
+i will kill
+i will find you
+i know where you live
+rape
+rapist
+terrorist
+nazi
+heil hitler
+white power
+
+# Impersonation and pressure
+i am the owner
+i am the seller
+i work for
+i work at
+official response
+official reply
+admin here
+support team here
+refund me or
+or i will sue
+i will sue
+i will report you
+i will leave bad reviews
+chargeback
+scam
+scammer
+scammers
+this is a scam
+rip off
+ripoff
+stole my money
+stolen my money
+
+# Text in other forms
+http
+https
+www
+dot com
+dot net
+dot org
+dot co
+at gmail
+at yahoo
+at hotmail
+at outlook
+at proton
+gmail com
+yahoo com
+hotmail com
