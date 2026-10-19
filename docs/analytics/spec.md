@@ -4,8 +4,9 @@
 
 Analytics gives the shop's administrators a few honest counts about the business, so the shop can
 serve families better: what sells in each season, where orders go, how often refunds happen and why,
-and how long orders actually take to ship and arrive. It exists because these answers sit in the
-orders, payments and fulfillment data the platform already owns, and without a place to ask for them
+how long orders actually take to ship and arrive, and whether our emails are welcome. It exists
+because these answers sit in the orders, payments, fulfillment and notification data the platform
+already owns, and without a place to ask for them
 the only signal is a complaint. It describes groups of orders, never a person. It sits beside the other
 domains as a reader: it asks them for data and never changes anything.
 
@@ -51,6 +52,7 @@ The analytics domain owns no table.
 - The refund insight reads refunds and their stated reason.
 - The shipping and delivery insights read when an order was paid, when the provider reported it
   fulfilled or shipped, and when it was reported delivered.
+- The email insight reads the email choices customers have made in the notification domain.
 
 ### The insights
 
@@ -61,6 +63,7 @@ The analytics domain owns no table.
 | `refunds_by_reason` | How often and why money goes back | `defect`, `lost`, `preference`, `cancel_pre_production` | refunds per month |
 | `ship_days_by_country` | How long before an order leaves the provider | shipping country | median days from paid until the provider reported the order fulfilled or shipped, per month |
 | `delivery_days_by_country` | How long delivery takes | shipping country | median days from paid until reported delivered, per month |
+| `email_unsubscribes_by_category` | Whether our emails are welcome | `order_updates`, `reviews`, `wishlist_alerts` | customers who unsubscribed from the category, per month |
 
 An order counts as paid when it has reached the paid state or any later state except cancelled and
 refunded. A cancelled or fully refunded order is not a sale.
@@ -88,6 +91,13 @@ use no estimation and no sampling.
 delivered. A later repeat of the same report never changes it. Orders delivered before this date
 existed have none and are not counted in `delivery_days_by_country`.
 
+**Email unsubscribes.** The email insight counts customers who are currently unsubscribed from a
+category, by the month they unsubscribed. A customer who unsubscribes and later turns the category
+back on is no longer counted, because the notification domain keeps no record of the earlier choice.
+The insight covers the three categories that are on by default. Marketing email is on only when a
+customer asks for it, and turning it off keeps no date, so marketing is not part of this insight.
+Order money and account security emails cannot be turned off and are never counted.
+
 **Statelessness.** The analytics domain has no stateful entity, so it has no state machine. Each answer
 is computed when asked and forgotten.
 
@@ -104,6 +114,11 @@ judgment from the evidence.
 **Spotting a slow country or provider step.** If shipping days are fine but delivery days are long for
 one country, the delay is in transit. If shipping days are long, it is at the provider. The two
 insights together point at where to look.
+
+**Noticing that a message is not welcome.** After changing a reminder or alert email, an administrator
+compares unsubscribes for that category with the previous months. A rise means the change is not
+serving customers, whatever it does for sales. This is the check that keeps the shop from becoming
+pushy.
 
 **Understanding refunds.** A rise in `preference` refunds suggests customers are surprised by what
 arrives, which points at product pages or previews. A rise in `defect` points at a provider or a
@@ -172,7 +187,8 @@ orders already ship there.
   billing.
 - No delivery promises, predicted dates or transit estimates. Printify handles shipping and the shop
   does not forecast it.
-- No email or notification statistics.
+- No email delivery statistics (sent, bounced, opened or clicked). No tracking pixels or tracked
+  links. Only the count of people who have unsubscribed from a category.
 
 ## Side Effects
 
@@ -202,6 +218,9 @@ the orders domain's own delivery step, not an action of analytics.
 
 **Delivered date**: The moment the order was first reported delivered.
 
+**Unsubscribed**: A customer who has turned off one of the default-on email categories and has not
+turned it back on.
+
 ## Changelog
 
 ### 2026-10-19
@@ -210,8 +229,10 @@ the orders domain's own delivery step, not an action of analytics.
 - Scope reduced to read-only business insights. The earlier draft in this branch described a gateway
   for storefront events, server-raised events and forwarding to an outside tool. All of that is
   removed. Visitor behavior measurement is the storefront's concern and is not part of this backend.
-- Insights are five: sales by collection, orders by country, refunds by reason, ship days by country
-  and delivery days by country. No email statistics are included.
+- Insights are six: sales by collection, orders by country, refunds by reason, ship days by country,
+  delivery days by country and email unsubscribes by category. The email insight was removed in an
+  earlier revision of this change by mistake and is restored. It measures whether emails are welcome
+  and has nothing to do with tracking.
 - A draft that stored promised delivery dates and transit-day settings was withdrawn before being
   built. The shop does not predict or promise shipping time; Printify handles shipping.
 
