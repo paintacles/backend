@@ -60,7 +60,9 @@ The analytics domain owns no table and adds nothing to any other domain's tables
 | `delivery_days_by_country` | How long delivery takes | shipping country | median days from paid until first reported delivered, per month |
 
 An order counts as paid when it has reached the paid state or any later state except cancelled and
-refunded. A cancelled or fully refunded order is not a sale.
+refunded. A cancelled or fully refunded order is not a sale. A partially refunded order is still a
+sale, and it also appears in the refund insight, so the two insights can both include the same order.
+A refund counts when an administrator approved it, under the month of that decision.
 
 ## Behaviors
 
@@ -82,7 +84,13 @@ default.
 use no estimation and no sampling.
 
 **First occurrence.** Shipping and delivery are measured to the first time the order's history records
-them. A repeated report from the provider never moves the measurement.
+them, looking at the whole history and not only the requested range. A repeated report from the
+provider never moves the measurement. An order is included in a range when that first report falls in
+the range, and it is counted under the month of that report.
+
+**How days are counted.** An order's elapsed time is the number of complete 24-hour blocks between two
+events in its history. The figure for a group is the median of those numbers; with an even number of
+orders it is the mean of the two middle values, rounded half up to a whole day.
 
 **Orders without a measurement.** An order that was never reported fulfilled, shipped or delivered is
 simply absent from the matching day insight. It is not counted as zero days.
@@ -123,12 +131,16 @@ orders already ship there.
 - Decision: Analytics only reads. It adds no column, table, setting or behavior to any other domain.
 - Why: The other domains are finished and verified. A reader can be added or removed without risk to
   checkout, payments or fulfillment.
-- Tradeoff: Analytics can only measure what those domains already record.
+- Tradeoff: Analytics can only measure what those domains already record. For example, an order line
+  whose product variant was later deleted no longer links to a collection, so `sales_by_collection`
+  can undercount.
 
 **Counts with a minimum group size, never rows**
 - Decision: Nothing in an insight is about one order or one customer, and small groups are withheld.
 - Why: The shop wants to understand groups, and a small enough group is a person.
-- Tradeoff: Small countries and rare reasons often show as withheld.
+- Tradeoff: Small countries and rare reasons often show as withheld. The rule protects each row, not a
+  series of requests: an administrator who shifts the range by a day can sometimes work out the size of
+  a small group. Reads are admin only and audited, which is the accepted control for this.
 
 **Business questions only**
 - Decision: The backend answers questions about what the business did, and nothing about what
@@ -198,10 +210,11 @@ domain is changed or notified.
 
 **Paid order**: An order that reached the paid state or a later one, and is not cancelled or refunded.
 
-**Ship days**: Whole days from an order being paid until the provider first reported it fulfilled or
-shipped.
+**Ship days**: Complete 24-hour blocks from an order being paid until the provider first reported it
+fulfilled or shipped, counted under the month of that report.
 
-**Delivery days**: Whole days from an order being paid until it was first reported delivered.
+**Delivery days**: Complete 24-hour blocks from an order being paid until it was first reported
+delivered, counted under the month of that report.
 
 ## Changelog
 
@@ -211,6 +224,13 @@ shipped.
 - First version of the Analytics specification: purpose, the five insights, withholding of small
   groups, admin-only audited reads, and the rule that analytics reads the platform and changes nothing
   in it.
+
+**Clarified**
+- Day insights look at the whole history for the first report and are grouped by the month of that
+  report; how elapsed days and even-count medians are rounded.
+- Partially refunded orders count as sales; refunds count by decision month.
+- Known undercount in `sales_by_collection` when a variant was deleted, and the range-shifting limit of
+  the minimum group size.
 
 **Impact**
 - The backend gains one read-only domain. It has no outbound calls, no worker task, no settings, no
