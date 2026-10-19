@@ -15,7 +15,7 @@ from domains.fulfillment.models import Fulfillment
 from domains.inventory import service as inventory_service
 from domains.inventory.schemas import LevelSnapshot
 from domains.ops.models import DeadLetter, TaskOutbox
-from domains.orders.models import Order
+from domains.orders.models import Order, OrderEvent
 from domains.payments.models import PaymentTransaction
 from shared.providers import ProviderRateLimited
 from tests.support import ADMIN_ACTOR, make_order, map_variant, register
@@ -425,3 +425,32 @@ async def test_shipped_and_delivered_emails_go_out_once_and_tracking_shows_on_th
     assert got["fulfillment"]["tracking_number"] == "TRK1"
     listing = (await client.get("/api/v1/orders", headers=h)).json()["items"]
     assert listing[0]["fulfillment"]["carrier"] == "DHL"
+
+
+async def test_a_shipped_report_after_a_fulfilled_one_moves_the_fulfillment_not_the_order_twice(
+    client, db, admin_headers, scripted
+):
+    h = await register(client)
+    order, _ = await _paid(client, db, h, admin_headers)
+    due = _aware((await _row(db, order["id"])).fulfillment_release_at)
+    await fulfillment_service.release_order(db, UUID(order["id"]), due + timedelta(minutes=1))
+    fulfillment = (await db.execute(select(Fulfillment))).scalar_one()
+
+    for status in ("fulfilled", "shipped"):
+        await fulfillment_service.apply_update(
+            db,
+            fulfillment.provider,
+            fulfillment.provider_order_id,
+            status,
+            actor="provider:test",
+        )
+
+    assert fulfillment.status.value == "shipped"
+    assert (await _row(db, order["id"])).status.value == "fulfilled"
+    kinds = [
+        e.kind.value
+        for e in (
+            await db.execute(select(OrderEvent).where(OrderEvent.order_id == UUID(order["id"])))
+        ).scalars()
+    ]
+    assert kinds.count("fulfilled") == 1
