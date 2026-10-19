@@ -8,7 +8,7 @@ the product. `restocked_at` is stamped by the availability sync when the variant
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, Index, UniqueConstraint, func
+from sqlalchemy import DateTime, ForeignKey, Index, UniqueConstraint, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from core.base import Base, IdMixin
@@ -22,8 +22,8 @@ class WishlistItem(IdMixin, Base):
         Index(
             "ix_wishlist_items_restocked",
             "restocked_at",
-            postgresql_where="restocked_at IS NOT NULL",
-            sqlite_where="restocked_at IS NOT NULL",
+            postgresql_where=text("restocked_at IS NOT NULL"),
+            sqlite_where=text("restocked_at IS NOT NULL"),
         ),
     )
 

@@ -45,14 +45,18 @@ def spec_hash(title: str, options: dict, price_minor: int | None, currency: str)
     return hashlib.sha256(canonical.encode()).hexdigest()[:32]
 
 
-def issue(customer_id: uuid.UUID, variant_id: uuid.UUID, digest: str, now: float | None = None) -> str:
+def issue(
+    customer_id: uuid.UUID, variant_id: uuid.UUID, digest: str, now: float | None = None
+) -> str:
     expires = int((time.time() if now is None else now) + spec_token_minutes() * 60)
     body = json.dumps({"c": str(customer_id), "v": str(variant_id), "h": digest, "e": expires})
     raw = body.encode()
     return f"{_b64(raw)}.{_b64(hmac.new(_key(), raw, hashlib.sha256).digest())}"
 
 
-def read(token: str, customer_id: uuid.UUID, variant_id: uuid.UUID, now: float | None = None) -> str | None:
+def read(
+    token: str, customer_id: uuid.UUID, variant_id: uuid.UUID, now: float | None = None
+) -> str | None:
     """The spec hash the token vouches for, or None when it is forged, expired, or was issued
     for another customer or variant."""
     try:
@@ -66,5 +70,5 @@ def read(token: str, customer_id: uuid.UUID, variant_id: uuid.UUID, now: float |
         if claims["e"] < (time.time() if now is None else now):
             return None
         return str(claims["h"])
-    except (ValueError, KeyError, TypeError):
+    except ValueError, KeyError, TypeError:
         return None

@@ -21,6 +21,10 @@ Each template has a **category**. Mandatory categories are never affected by a c
 | `account_verify_email`, `account_password_reset`, `account_password_changed`, `account_confirm_email_change`, `account_email_change_requested`, `account_email_changed`, `account_locked`, `account_data_exported`, `account_deleted` | `account_security` | yes | The matching account event |
 | `admin_invite`, `admin_mfa_reset`, `admin_password_reset`, `admin_password_changed`, `admin_new_signin`, `admin_backup_code_used` | `admin` | yes (staff only) | The matching admin event |
 
+| `wishlist_digest` | `wishlist_alerts` | **no** | Saturdays, when saved items are back in stock (wishlist.md) |
+| `review_request`, `review_reminder` | `reviews` | **no** | 7 days after delivery, and one reminder at day 30 if products are still unreviewed (reviews.md); they offer nothing |
+| `review_thanks` | `reviews` | **no** | A review is submitted (reviews.md) |
+| `review_added` | `account_security` | yes | Staff recorded a review the customer sent by email (reviews.md) |
 | `cart_reminder` | `marketing` | **no** | A cart has been left alone for 48 hours (orders.md); offers nothing |
 | `promotion_announcement`, `promotion_reminder`, `reward_issued`, `egg_discovered` | `marketing` | **no** | A promotion goes live, is halfway or 48 hours from its end, or a reward or hidden find is issued (promotions.md) |
 
@@ -56,7 +60,7 @@ They are rendered by `domains/notify/rendering.py` with Jinja2:
 inputs, escaping, that text and HTML carry the same values, Outlook-safe structure, brand colours only,
 and contrast.
 
-**Previewing:** `python scripts/preview_emails.py` writes all 29 emails (HTML and text) and an index
+**Previewing:** `python scripts/preview_emails.py` writes all 34 emails (HTML and text) and an index
 page to `./email-previews`. Open them in a browser; switch the system to dark mode for the dark layout.
 
 **Logo:** set `EMAIL_LOGO_URL` and `EMAIL_LOGO_DARK_URL` (https, 336 x 80 px, shown at 168 x 40; the
@@ -170,6 +174,16 @@ the send ledger. A successful send clears the email's dead letter.
 6. Send a test message to a mailbox you control and check the headers.
 
 ## Changelog
+
+### 2026-10-22 NON-BREAKING (review emails)
+
+**Added**
+- Templates `review_request`, `review_reminder`, `review_thanks` (switch `reviews`, each with its own unsubscribe link) and `review_added` (always sent, no link).
+
+**Frontend Migration**
+- None: the `reviews` switch already exists. Label it "Review requests and thank-yous".
+
+---
 
 ### 2026-10-22 NON-BREAKING
 

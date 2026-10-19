@@ -22,6 +22,7 @@ import html as _html
 import json
 import re
 from datetime import UTC, datetime
+from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -395,6 +396,8 @@ def present_public(product: Product, rate: FxRate | None = None, currency: str =
         "title": product.title,
         "description": product.description,
         "status": product.status.value,
+        "rating_avg": None if product.rating_avg is None else float(product.rating_avg),
+        "rating_count": product.rating_count or 0,
         "options": options,
         "size_guide": size_guide,
         "currency": currency,
@@ -937,12 +940,21 @@ async def apply_availability_sync(db: AsyncSession, product: Product, raw: dict)
     live = {} if norm["is_deleted"] else {v["provider_variant_id"]: v for v in norm["variants"]}
     by_pid = _variant_by_provider_id(product)
     flags_changed = 0
+    restocked: list[UUID] = []
     snapshot: list[LevelSnapshot] = []
     for pid, variant in by_pid.items():
         v = live.get(pid)
         enabled = bool(v and v["is_enabled"])
         available = bool(v and v["is_available"])
         attrs = dict(variant.attributes or {})
+        # Back in stock: it could not be bought and now can. A variant never synced before has no
+        # flags, so it reads as buyable and a first sync never counts as a restock.
+        if (
+            not (attrs.get("provider_enabled", True) and attrs.get("provider_available", True))
+            and enabled
+            and available
+        ):
+            restocked.append(variant.id)
         if (
             attrs.get("provider_enabled", True) != enabled
             or attrs.get("provider_available") != available
@@ -962,6 +974,11 @@ async def apply_availability_sync(db: AsyncSession, product: Product, raw: dict)
             )
     if flags_changed:
         await catalog_repo.save(db, product)
+    if restocked:
+        # Saved copies of these variants are noted for the weekly wishlist email.
+        from domains.wishlist import repository as wishlist_repository
+
+        await wishlist_repository.mark_restocked(db, restocked, datetime.now(UTC))
     levels_written = (
         await inventory_service.sync_levels(db, "printify", snapshot) if snapshot else 0
     )

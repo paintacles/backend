@@ -1,0 +1,15 @@
+{% set subject = "You can still review order " ~ order_number %}
+{% set preheader = "You can review these until " ~ closes_on ~ "." %}
+Hi {{ name }}, a quick note that order {{ order_number }} can still be reviewed until {{ closes_on }}. This is the only reminder.
+
+{% for item in items %}
+{{ item.title }}
+{% endfor %}
+{% if link|safe_url %}
+
+Write your review: {{ link|safe_url }}
+{% endif %}
+{% if unsubscribe_url|safe_url %}
+
+Stop review emails: {{ unsubscribe_url|safe_url }}
+{% endif %}

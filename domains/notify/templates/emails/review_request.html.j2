@@ -1,0 +1,19 @@
+{% extends "layouts/message.html.j2" %}
+{% import "macros/ui.html.j2" as ui with context %}
+{% set eyebrow = "Your order" %}
+{% set heading = "How did it turn out?" %}
+{% set action_label = "Write your review" %}
+{% set action_url = link|safe_url %}
+{% block body %}
+{% call ui.paragraph() %}Hi {{ name }}, order {{ order_number }} was delivered a little while ago. If you have a minute, tell us how it turned out. Reviews are one per product.{% endcall %}
+{{ ui.spacer(8) }}
+{% for item in items %}
+{% call ui.meta() %}{{ item.title }}{% endcall %}
+{% endfor %}
+{% endblock %}
+{% block after_action %}
+{% if unsubscribe_url|safe_url %}
+{{ ui.spacer(28) }}
+{% call ui.meta() %}Do not want review emails? {% call ui.link(unsubscribe_url|safe_url) %}Stop these emails{% endcall %}.{% endcall %}
+{% endif %}
+{% endblock %}

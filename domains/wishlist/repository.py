@@ -16,7 +16,9 @@ from domains.wishlist.models import WishlistItem
 async def count(db: AsyncSession, customer_id: UUID) -> int:
     return (
         await db.execute(
-            select(func.count()).select_from(WishlistItem).where(WishlistItem.customer_id == customer_id)
+            select(func.count())
+            .select_from(WishlistItem)
+            .where(WishlistItem.customer_id == customer_id)
         )
     ).scalar_one()
 
@@ -61,7 +63,9 @@ async def list_page(
     return [(i, v, p) for i, v, p in rows.all()]
 
 
-async def images_for(db: AsyncSession, product_ids: Sequence[UUID]) -> dict[UUID, list[ProductImage]]:
+async def images_for(
+    db: AsyncSession, product_ids: Sequence[UUID]
+) -> dict[UUID, list[ProductImage]]:
     """Images of the given products, in display order."""
     if not product_ids:
         return {}
@@ -82,7 +86,9 @@ async def images_for(db: AsyncSession, product_ids: Sequence[UUID]) -> dict[UUID
     return out
 
 
-async def variant_with_product(db: AsyncSession, variant_id: UUID) -> tuple[Variant, Product] | None:
+async def variant_with_product(
+    db: AsyncSession, variant_id: UUID
+) -> tuple[Variant, Product] | None:
     row = (
         await db.execute(
             select(Variant, Product)
@@ -102,7 +108,9 @@ async def mark_restocked(db: AsyncSession, variant_ids: Sequence[UUID], now: dat
     if not variant_ids:
         return 0
     result = await db.execute(
-        update(WishlistItem).where(WishlistItem.variant_id.in_(list(variant_ids))).values(restocked_at=now)
+        update(WishlistItem)
+        .where(WishlistItem.variant_id.in_(list(variant_ids)))
+        .values(restocked_at=now)
     )
     return result.rowcount or 0
 
@@ -115,8 +123,9 @@ def _waiting():
 
 async def customers_waiting(db: AsyncSession, limit: int) -> list[Customer]:
     """Customers with at least one back-in-stock item they have not been told about: a live,
-    verified account, oldest waiting first. Not locked: marking the items notified in the same
-    transaction is what keeps a second run from picking them again."""
+    verified account, oldest waiting first. The rows are locked and locked ones skipped, so two
+    runs in flight at once (a slow scheduler tick and a mirror call) take different customers
+    instead of both emailing the same one."""
     since = func.min(WishlistItem.restocked_at)
     ids = (
         select(WishlistItem.customer_id)
@@ -133,6 +142,7 @@ async def customers_waiting(db: AsyncSession, limit: int) -> list[Customer]:
             Customer.email_verified_at.is_not(None),
         )
         .order_by(Customer.id)
+        .with_for_update(skip_locked=True, of=Customer)
     )
     return list(rows.scalars().all())
 

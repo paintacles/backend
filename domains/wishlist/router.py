@@ -198,7 +198,9 @@ async def move_to_cart(
     except ItemUnavailableError as exc:
         raise AppError(
             status.HTTP_409_CONFLICT,
-            "currency_unavailable" if exc.reason == "currency_unavailable" else "variant_unavailable",
+            "currency_unavailable"
+            if exc.reason == "currency_unavailable"
+            else "variant_unavailable",
             str(exc),
             meta={"variant_id": str(exc.variant_id), "reason": exc.reason},
         ) from exc
