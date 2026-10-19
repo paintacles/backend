@@ -1,7 +1,7 @@
 # Build Plan: Email Preferences, Wishlist, Reviews and Ratings
 
-Status: planned, nothing built yet.
-Branch: `indigo/festive-ramanujan-a1175v`.
+Status: reconciled with the merged code (2026-10-19); building.
+Branch: `indigo/wishlist-reviews-email-prefs` (from `indigo/festive-ramanujan-a1175v`).
 Governing rules: `.agents/references/principles.md`, and the FastAPI skills in `.claude/skills/`.
 
 This is a build plan, not a fix plan. The plan-creator task format is kept (numbered, atomic, file and
@@ -9,12 +9,32 @@ function named) with `Need / Build / Touches` in place of `Problem / Fix / Touch
 
 Three vertical slices, built in this order because each depends on the one before:
 
-1. Unified email preferences (A and B). Wishlist alerts and review emails both need it.
+1. Email preferences (A and B): extend the system that already exists. Wishlist alerts and review emails need it.
 2. Wishlist (C).
 3. Reviews and ratings (D, E, F), then account integration (G) and docs (H).
 
 Every slice is finished (model, migration, repository, service, router, schemas, emails, tests, docs)
 before the next starts.
+
+---
+
+## Reconciliation with the merged code
+
+The first draft was written against an old checkout. The branch already ships most of the preference
+plumbing, so Phase A and B shrink to extending it. Task numbers are kept stable; dropped tasks say why.
+
+| Draft assumed | What exists | Consequence |
+|---|---|---|
+| New `domains/preferences` domain, `email_preferences` table | `domains/notify`: `CustomerEmailPreference` (sparse, unique `(customer_id, category)`), `registry.CATEGORY_DEFAULTS`, `notify_service.category_enabled / set_category / skip_reason`, `GET/PATCH /customers/me/email-preferences`, `POST /email/unsubscribe?token=` | Extend, do not rebuild. No preference migration is needed (`category` is a free `String(32)`) |
+| Move marketing consent into the new table (D3) | `marketing_emails` stays on the customer row by design (one consent and timestamp, `_set_marketing`) | D3 is withdrawn. Marketing is untouched |
+| Scoped unsubscribe token to build | `domains/notify/unsubscribe.py`: HMAC token naming one customer and one category, one-click header via `link_for_one_click` | The wishlist-only unsubscribe is a category in that token. Nothing new to build |
+| `shared/notify_templates.py` python templates | Jinja pairs in `domains/notify/templates/emails/`, `TEMPLATE_META`, `SAMPLE_CONTEXTS`, `tests/test_notify_templates.py` | New emails are `.txt.j2` + `.html.j2` pairs, registered in `registry.py` and `samples.py` |
+| `_send` gate to build | `workers/dispatch.py: _send` already gates, adds footer link and one-click header for any non-mandatory template with a `customer_id` | New emails only need an `enqueue_*` function that passes `customer_id` |
+| Search filter in `list_products` | `catalog/search_repository.py` (`SearchFilters`, `_where`, `_order`), `search_service.search`, `GET /catalog/search` | `min_rating` and rating sort go into the search layer |
+| Brevo headers, `API_BASE_URL`, `COMPANY_POSTAL_ADDRESS`, boot checks | All exist (`api_base_url`, `company_postal_address`, promotional footer) | Dropped |
+| Sweeps | `cart_reminders` pattern: `orders/reminders.py`, `workers/tasks/sync.py`, cron in `workers/scheduler.py`, mirror in `domains/ops/router.py` | Wishlist digest and review sweeps copy it |
+| Migration head `k4c2b1d30f2a` | Head is `v5d4c3b2e1f0` | New revisions `w6e5d4c3f2a1_wishlist.py` and `x7f6e5d4a3b2_reviews.py` |
+| Opt-out recheck at send time | Gate runs at enqueue; the outbox is relayed within a minute | Not added. A choice made inside that minute is honoured on the next email |
 
 ---
 
@@ -24,10 +44,10 @@ Each is a default that can be changed with a config value or one sentence from t
 
 | # | Decision | Default |
 |---|---|---|
-| D1 | Email categories | `account` (compulsory), `order_updates` (compulsory), `reviews` (optional, on), `wishlist_alerts` (optional, on), `marketing` (optional, off, reserved for later) |
-| D2 | Admin team emails (`admin_*` templates) | Not customer mail. They skip the preference system entirely |
-| D3 | Preference storage | One sparse table `email_preferences`: a row exists only when a customer differs from the default. `customers.marketing_emails` and `marketing_consent_at` are migrated into it and dropped (one source of truth). The API field `marketing_emails` stays as a facade, so no contract break |
-| D4 | Unsubscribe | Signed token scoped to one customer and one optional category. One-click `POST` flips only that category. Compulsory categories never get a token |
+| D1 | Email categories | Existing: `order_money`, `account_security` (compulsory), `order_updates` (optional, on), `marketing` (optional, off), `admin` (staff). New optional: `reviews` (on), `wishlist_alerts` (on) |
+| D2 | Admin team emails (`admin_*`) | Not customer mail. They skip the preference system |
+| D3 | Preference storage | Withdrawn: stays as merged. Non-marketing choices in `customer_email_preferences`, marketing on the customer row |
+| D4 | Unsubscribe | The existing signed per-category token. The digest link flips `wishlist_alerts` only |
 | D5 | Review window | 60 days after delivery. The deadline is stored when delivery happens |
 | D6 | Review edit | Once, within 14 days of submission, any non-hidden status. Anything else returns an error telling the customer to contact support. Admin can edit any time |
 | D7 | Moderation | Every review starts `pending`. Automatic filters only add `flag_reasons` for the moderator. No auto-approve |
@@ -37,12 +57,13 @@ Each is a default that can be changed with a config value or one sentence from t
 | D11 | Wishlist | Variant based, 100 item cap, move-to-cart is single use (the row is locked and deleted in the same transaction) |
 | D12 | Digest | Saturdays, hourly runs 10:00 to 15:00 UTC, 500 customers per run, 6 items per email plus a "see all" link |
 | D13 | Review request email | 7 days after delivery, one email per order listing every item, one reminder at day 30 |
+| D14 | `review_added` (admin injection notice) | Mandatory, category `account_security`: it is a record of something done in the customer's name |
 
 Open items that need the owner (the build proceeds with the defaults above until answered):
 
 1. The factual lines in the review thank-you email (what is true about how items are made).
 2. A starter list for the blocked-terms file.
-3. The real values for `API_PUBLIC_URL` and `COMPANY_POSTAL_ADDRESS`.
+3. Real values for `API_BASE_URL` and `COMPANY_POSTAL_ADDRESS` in production (the settings exist already).
 
 ---
 
@@ -50,127 +71,62 @@ Open items that need the owner (the build proceeds with the defaults above until
 
 ### Phase A. Shared plumbing
 
-1. ADD review, wishlist and unsubscribe settings in `core/config.py`
+1. ADD review and wishlist settings in `core/config.py`
    Need: windows, caps and batch sizes are tunable, not constants.
-   Build: add `review_window_days` (60, 1-365), `review_edit_days` (14, 1-90), `review_request_delay_days` (7, 0-60), `review_reminder_day` (30, 1-90), `review_filter_min_count` (3, 1-100), `wishlist_max_items` (100, 1-500), `wishlist_digest_max_items` (6, 1-20), `wishlist_digest_batch` (500, 10-5000), `unsubscribe_token_days` (400, 30-800), `spec_token_minutes` (30, 5-120), all through `_env_int`.
+   Build: add `review_window_days` (60, 1-365), `review_edit_days` (14, 1-90), `review_request_delay_days` (7, 0-60), `review_reminder_day` (30, 1-90), `review_filter_min_count` (3, 1-100), `wishlist_max_items` (100, 1-500), `wishlist_digest_max_items` (6, 1-20), `wishlist_digest_batch` (500, 10-5000), `spec_token_minutes` (30, 5-120), all through `_env_int`.
    Touches: `core/config.py`
 
-2. ADD `api_base_url()` and `company_postal_address()` in `core/config.py`
-   Need: one-click unsubscribe links and the email footer need the public API host and a postal address.
-   Build: mirror `frontend_base_url()` (https enforced in production, no trailing slash); the address is a plain string setting.
-   Touches: `core/config.py`
+2. DROPPED. `api_base_url()` and `company_postal_address()` already exist in `core/config.py`.
 
-3. ADD `assert_email_footer_safe()` in `core/config.py` and call it in `main.py` beside `assert_frontend_url_safe()`
-   Need: optional-category mail without a working unsubscribe host or address must not run in production.
-   Build: raise at boot in production when either value is unset; no-op outside production.
-   Touches: `core/config.py`, `main.py`
+3. DROPPED. The boot checks for the footer address and API host already exist.
 
-4. ADD an optional `headers` dict to `EmailMessage` in `shared/notify.py` and send it in `BrevoNotifier.send_email`
-   Need: `List-Unsubscribe` and `List-Unsubscribe-Post` headers cannot be sent today.
-   Build: new constructor argument defaulting to `None`; include `"headers"` in the Brevo JSON only when set; keep it on the messages `TestNotifier` records.
-   Touches: `shared/notify.py`
+4. DROPPED. `EmailMessage` already carries `unsubscribe_url` and the one-click header.
 
-5. ADD a `headers` parameter to `send_email` in `domains/notify/service.py`
-   Need: the ledgered send path must carry headers through.
-   Build: default `None`, passed into `EmailMessage`; dedupe logic untouched.
-   Touches: `domains/notify/service.py`
+5. DROPPED. `notify/service.py: send_email` already passes it through.
 
-6. ADD `headers`, `category` and `customer_id` optional parameters to `run_send_email` in `workers/tasks/notify.py`
-   Need: a customer may opt out between enqueue and send; queued rows written before this change must still work.
-   Build: all new parameters default `None`; when `category` is optional, re-read the preference with `preferences_service.is_enabled` and return `{"skipped": "opted_out"}` without sending or writing a ledger row.
-   Touches: `workers/tasks/notify.py`
+6. DROPPED. See "Opt-out recheck" in the reconciliation table.
 
-7. ADD `issue_scoped_token` and `verify_scoped_token` in `core/security.py`
-   Need: signed unsubscribe and move-to-cart tokens that can never be used as login tokens.
-   Build: HS256 with the existing `_secret_key()`, a required `purpose` claim, an `exp`, no `role` claim; `verify_scoped_token(token, purpose)` rejects a wrong purpose or expiry with `InvalidTokenError`.
-   Touches: `core/security.py`
+7. DROPPED for unsubscribe (exists in `domains/notify/unsubscribe.py`). The wishlist spec-confirmation token is built in task 31.
 
 8. ADD `LIMITS["review_write"] = "10/minute"` keyed by `_customer_or_ip` in `core/rate_limit.py`
    Need: review writes need a per-customer limit that survives shared IPs.
    Build: add the surface to `LIMITS` and `_KEY_FUNCS`.
    Touches: `core/rate_limit.py`
 
-### Phase B. Unified email preferences
+### Phase B. Email preferences (extend the merged system)
 
-9. CREATE `shared/email_categories.py`
-   Need: one registry that says which category every template belongs to and whether it is compulsory.
-   Build: a frozen `Category(key, label, description, compulsory, default_enabled)` for the five categories in D1; `TEMPLATE_CATEGORY` mapping every name in `shared/notify_templates.py: TEMPLATES` (all `account_*` to `account`; `order_confirmation`, `order_shipped`, `order_delivered`, `order_cancelled`, `order_receipt`, `credit_note_issued`, `refund_approved`, `refund_declined`, `charge_returned` to `order_updates`; `admin_*` to `ADMIN`), plus the new `review_request`, `review_reminder`, `review_thanks` (reviews), `review_added` (account), `wishlist_digest` (wishlist_alerts); helpers `category_for(template)` and `is_compulsory(category)`.
-   Touches: `shared/email_categories.py`
+9. ADD categories `reviews` and `wishlist_alerts` to `domains/notify/registry.py`
+   Need: both new optional kinds of mail need a switch the customer can see and a token that can name them.
+   Build: constants `REVIEWS`, `WISHLIST_ALERTS`; `CATEGORY_DEFAULTS` gets both as `True`; the module comment above it is updated (it still says only marketing lives on the customer row, which stays true).
+   Touches: `domains/notify/registry.py`
 
-10. CREATE `EmailPreference` in `domains/preferences/models.py`
-    Need: sparse per-customer, per-category overrides with a consent record.
-    Build: `id`, `customer_id` FK `customers.id` ON DELETE CASCADE, `category` String(32), `enabled` Boolean, `changed_at` timestamptz, `source` String(24) (`account_settings`, `email_link`, `signup`, `migration`); `UniqueConstraint(customer_id, category)`; index on `customer_id`.
-    Touches: `domains/preferences/__init__.py`, `domains/preferences/models.py`
+10. DROPPED. No new preference model: `CustomerEmailPreference` already stores any category.
 
-11. REGISTER `domains.preferences.models` in `alembic/env.py: MODELS_MODULES` after `domains.customers.models` and import it in `tests/conftest.py: _schema`
-    Need: model registration order is a repo constraint; an unregistered model silently drops out of autogenerate and tests.
-    Build: add the module string and the import line.
-    Touches: `alembic/env.py`, `tests/conftest.py`
+11. DROPPED. No new model module to register.
 
-12. CREATE Alembic revision `l5d3c2e41a0b_email_preferences.py` (down_revision `k4c2b1d30f2a`)
-    Need: create the table, move existing consent into it, drop the old columns.
-    Build: `upgrade` creates `email_preferences`, inserts a `marketing` row (`enabled = true`, `changed_at = marketing_consent_at`, `source = 'migration'`) for every customer where `marketing_emails` is true, then drops `customers.marketing_emails` and `customers.marketing_consent_at`; `downgrade` re-adds both columns and restores them from the `marketing` rows.
-    Touches: `alembic/versions/l5d3c2e41a0b_email_preferences.py`
+12. DROPPED. No migration: `customer_email_preferences.category` is a free string.
 
-13. CREATE `domains/preferences/repository.py`
-    Need: all preference SQL in one layer.
-    Build: `overrides_for(db, customer_id)`, `get(db, customer_id, category)`, `upsert(db, customer_id, category, enabled, source, now)` using a dialect-safe insert-or-update, `delete_for_customer(db, customer_id)`.
-    Touches: `domains/preferences/repository.py`
+13. DROPPED. `notify_service.set_category / category_enabled` are the repository functions.
 
-14. CREATE `domains/preferences/errors.py` and `schemas.py`
-    Need: stable error codes and an explicit contract.
-    Build: errors `EmailCategoryUnknownError` (422 `email_category_unknown`), `EmailCategoryCompulsoryError` (422 `email_category_compulsory`), `UnsubscribeTokenInvalidError` (400 `unsubscribe_token_invalid`); schemas `EmailPreferenceItem(key, label, description, compulsory, enabled)`, `EmailPreferencesResponse(categories)`, `EmailPreferencesUpdate(changes: dict[str, bool])` with `extra="forbid"` and at most 10 keys, `UnsubscribeResponse(category, enabled)`.
-    Touches: `domains/preferences/errors.py`, `domains/preferences/schemas.py`
+14. ADD `reviews` and `wishlist_alerts` to `EmailPreferencesUpdate` and `EmailPreferencesResponse` in `domains/customers/schemas.py`
+    Need: the screen must be able to read and write the new switches, and the body stays strict (`extra="forbid"`).
+    Build: two optional booleans on the update, two required booleans on the response.
+    Touches: `domains/customers/schemas.py`
 
-15. CREATE `domains/preferences/service.py`
-    Need: the single place that answers "may we send this category to this customer".
-    Build: `is_enabled(db, customer_id, category)` (compulsory always true; else override or category default); `view(db, customer_id)`; `set_many(db, customer_id, changes, source)` rejecting unknown and compulsory keys before any write; `sign_unsubscribe_token(customer_id, category)` (refuses compulsory categories; uses `issue_scoped_token`, purpose `email_unsub`, lifetime `unsubscribe_token_days`); `unsubscribe(db, token)` (verifies, sets `enabled = false`, `source = 'email_link'`, idempotent).
-    Touches: `domains/preferences/service.py`
-
-16. CREATE `domains/preferences/router.py` with prefix `/email-preferences`
-    Need: customers manage preferences; mail providers and the unsubscribe page can unsubscribe without a login.
-    Build: `GET ""` and `PATCH ""` (customer auth via `require_customer`, `@limit("default")`); `POST "/unsubscribe"` public, reads `token` from the query string (RFC 8058 one-click sends a form post with the token already in the URL), accepts and ignores any body, `@limit("default")`, returns `UnsubscribeResponse`; invalid token returns 400.
-    Touches: `domains/preferences/router.py`
-
-17. MOUNT `preferences_router` in `main.py`
-    Need: the routes must be served under `/api/v1`.
-    Build: import and `include_router` the same way as the other domains.
-    Touches: `main.py`
-
-18. REMOVE `marketing_emails` and `marketing_consent_at` from `Customer` in `domains/customers/models.py`
-    Need: D3 says preferences have one home.
-    Build: delete both column definitions and the comment block above them, replacing it with a one-line pointer to `domains/preferences`.
-    Touches: `domains/customers/models.py`
-
-19. REPLACE the direct column writes in `domains/customers/service.py: register` and `update_preferences`
-    Need: both write the removed columns (`register` around line 49, `update_preferences` around line 127).
-    Build: call `preferences_service.set_many` with `{"marketing": value}` and `source` `signup` or `account_settings`; `update_preferences` still returns the customer.
+15. ADD the two categories to `customers/service.py: update_email_preferences`
+    Need: the new switches must be stored through `notify_service.set_category`.
+    Build: loop over `order_updates`, `reviews`, `wishlist_alerts` (non-marketing optionals); marketing keeps `_set_marketing`. `unsubscribe` already routes any non-marketing category to `set_category`.
     Touches: `domains/customers/service.py`
 
-20. REPLACE the `marketing_emails` read in `domains/customers/router.py: _profile`
-    Need: the profile response must keep its `marketing_emails` field after the column is gone.
-    Build: resolve it with `preferences_service.is_enabled(db, customer.id, "marketing")` and drop `marketing_emails` from the attribute copy list.
-    Touches: `domains/customers/router.py`
+16. DROPPED. The routes already exist (`/customers/me/email-preferences`, `/email/unsubscribe`).
 
-21. REPLACE the marketing fields in `domains/account/service.py: export_data` with an `email_preferences` section
-    Need: the export must list every category and its state, not one flag.
-    Build: output `[{category, enabled, compulsory, changed_at}]` from `preferences_service.view` plus override timestamps.
-    Touches: `domains/account/service.py`
+17. DROPPED. Nothing to mount.
 
-22. REPLACE the marketing resets in `domains/account/service.py: delete_account` with `preferences_repo.delete_for_customer`
-    Need: the two removed columns are written there (around lines 310 and 311).
-    Build: delete the customer's preference rows and remove the two assignments.
-    Touches: `domains/account/service.py`
+18. to 22. DROPPED. Export (`account/service.py`) already writes `customer_preferences()` and deletion already removes preference rows, so both pick up the new categories without change. Task 124 proves it.
 
-23. ADD preference gating and unsubscribe headers to `workers/dispatch.py: _send`
-    Need: every email passes one chokepoint; that is where categories must be enforced.
-    Build: add optional `customer_id`; resolve the category with `category_for(template)`; ADMIN and compulsory categories send as today; for optional categories require `customer_id`, return silently when `is_enabled` is false, and otherwise add `unsubscribe_url`, `manage_url` and the two `List-Unsubscribe` headers (HTTPS POST URL on `api_base_url()` plus the one-click flag) to the context and outbox payload together with `category` and `customer_id`.
-    Touches: `workers/dispatch.py`
+23. DROPPED. `_send` already gates, adds `unsubscribe_url` and the one-click header.
 
-24. ADD an optional-category footer to `shared/notify_templates.py` (page builder used by `_simple_page`)
-    Need: optional mail needs a visible reason, an unsubscribe link, a preferences link and the postal address.
-    Build: a footer helper that renders only when the context carries `unsubscribe_url`; text version includes the same lines; compulsory templates are untouched.
-    Touches: `shared/notify_templates.py`
+24. DROPPED. Optional-mail footers come from the Jinja layout (`layouts/message.html.j2`) when `unsubscribe_url` is set; each new template reuses it.
 
 ### Phase C. Wishlist
 
@@ -184,10 +140,10 @@ Open items that need the owner (the build proceeds with the defaults above until
     Build: add module string and import.
     Touches: `alembic/env.py`, `tests/conftest.py`
 
-27. CREATE Alembic revision `m6e4d3f52b1c_wishlist.py` (down_revision `l5d3c2e41a0b`)
+27. CREATE Alembic revision `w6e5d4c3f2a1_wishlist.py` (down_revision `v5d4c3b2e1f0`)
     Need: persist the table, constraints and indexes.
     Build: `create_table` with the constraint and indexes from task 25; `downgrade` drops them.
-    Touches: `alembic/versions/m6e4d3f52b1c_wishlist.py`
+    Touches: `alembic/versions/w6e5d4c3f2a1_wishlist.py`
 
 28. CREATE `domains/wishlist/errors.py`
     Need: stable codes for every refusal.
@@ -279,10 +235,10 @@ Open items that need the owner (the build proceeds with the defaults above until
     Build: dedupe key `wishlist-digest:{customer_id}:{iso_year}-W{iso_week}`; passes `customer_id` so `_send` applies the `wishlist_alerts` gate.
     Touches: `workers/dispatch.py`
 
-46. CREATE the `wishlist_digest` template in `shared/notify_templates.py`
-    Need: a text-first email with tiny images.
-    Build: table layout using the existing skeleton; each row has a 64 by 64 image with alt text and explicit width and height, product title and option text, a link to `/account/wishlist?variant={id}`; a "See all N items" button when `more_count > 0`; optional footer from task 24; add to `TEMPLATES` and `render()`.
-    Touches: `shared/notify_templates.py`
+46. CREATE the `wishlist_digest` pair in `domains/notify/templates/emails/` and register it
+    Need: a text-first email with tiny images, in the merged Jinja system.
+    Build: `wishlist_digest.txt.j2` (subject, preview line, text list) and `wishlist_digest.html.j2` on `layouts/message.html.j2`; each row has a 64 by 64 image with alt text and explicit width and height, product title and option text, a link to `{{ link }}`; a "See all N items" button when `more_count > 0`; `TEMPLATE_META` entry (`CUSTOMER`, `WISHLIST_ALERTS`, optional, defaults for `name`, `more_count`, `unsubscribe_url`) and a `SAMPLE_CONTEXTS` entry.
+    Touches: `domains/notify/templates/emails/wishlist_digest.*.j2`, `domains/notify/registry.py`, `domains/notify/samples.py`
 
 47. CREATE `run_wishlist_digest` and `run_wishlist_digest_wrapper` in `workers/tasks/sync.py`
     Need: the Saturday sweep in the same shape as the other sweeps.
@@ -316,10 +272,10 @@ Open items that need the owner (the build proceeds with the defaults above until
     Build: add module string and import.
     Touches: `alembic/env.py`, `tests/conftest.py`
 
-53. CREATE Alembic revision `n7f5e4a63c2d_reviews.py` (down_revision `m6e4d3f52b1c`)
+53. CREATE Alembic revision `x7f6e5d4a3b2_reviews.py` (down_revision `w6e5d4c3f2a1`)
     Need: tables, constraints, indexes, product counters and generated columns.
     Build: create the three tables and enums; add the five counter columns with `server_default='0'`; add the generated columns with `op.execute("ALTER TABLE products ADD COLUMN rating_count integer GENERATED ALWAYS AS (...) STORED")` and the same for `rating_avg numeric(3,2)`; downgrade drops them in reverse.
-    Touches: `alembic/versions/n7f5e4a63c2d_reviews.py`
+    Touches: `alembic/versions/x7f6e5d4a3b2_reviews.py`
 
 54. CREATE `domains/reviews/errors.py`
     Need: stable codes with no purchase oracle.
@@ -416,10 +372,10 @@ Open items that need the owner (the build proceeds with the defaults above until
     Build: `rating_avg: float | None`, `rating_count: int`; the admin dict view includes them too.
     Touches: `domains/catalog/schemas.py`, `domains/catalog/router.py`
 
-73. ADD `min_rating` and `sort` to `list_products` in `domains/catalog/router.py`, `service.py` and `repository.py`
+73. ADD `min_rating` and `sort` to the search layer (`domains/catalog/search_repository.py: SearchFilters, _where, _order`, `search_service.search` and `GET /catalog/search` in `router.py: _search_filters`)
     Need: the search filter.
-    Build: `min_rating: float | None = Query(None, ge=1, le=5)`, `sort: Literal["newest", "rating"] = "newest"`; repository adds `rating_count >= review_filter_min_count() AND rating_avg >= :min` and, for `rating`, orders by `rating_avg DESC NULLS LAST, rating_count DESC, id`; applies to the items query and the total.
-    Touches: `domains/catalog/router.py`, `domains/catalog/service.py`, `domains/catalog/repository.py`
+    Build: `min_rating: float | None = Query(None, ge=1, le=5)` and a `rating` value on the existing search `sort`; `SearchFilters` gets `min_rating` and `_where` adds `rating_count >= review_filter_min_count() AND rating_avg >= :min` and, for `rating`, orders by `rating_avg DESC NULLS LAST, rating_count DESC, id`; applies to the items query and the total.
+    Touches: `domains/catalog/router.py`, `domains/catalog/search_repository.py`, `domains/catalog/search_service.py`
 
 74. GUARD against writes to counter columns in `domains/catalog/schemas.py: ProductUpdate` (and the sync writers)
     Need: nothing outside `bump_rating` may change ratings.
@@ -465,10 +421,10 @@ Open items that need the owner (the build proceeds with the defaults above until
 
 ### Phase F. Review emails and sweeps
 
-82. CREATE templates `review_request`, `review_reminder`, `review_thanks`, `review_added` in `shared/notify_templates.py`
-    Need: four messages, none promotional.
-    Build: `review_request` and `review_reminder` list the order's items with a link each to `/account/reviews?order={order_id}`; `review_thanks` thanks the customer by first name, names the products, states the review will appear after a quick check, and adds one or two lines that are true about the purchase (owner supplies them); no product grid, no discount, no countdown, no flattery; `review_added` states what was recorded on their behalf and how to ask for removal; all added to `TEMPLATES` and `render()`; the first three use the optional footer.
-    Touches: `shared/notify_templates.py`
+82. CREATE templates `review_request`, `review_reminder`, `review_thanks`, `review_added` in `domains/notify/templates/emails/` and register them
+    Need: the four review emails, in the merged Jinja system.
+    Build: `.txt.j2` and `.html.j2` pairs. `review_request` and `review_reminder` list the order's items with a link each to `/account/reviews?order={order_id}`; `review_thanks` thanks the customer by first name, names the product, states the review will appear after a quick check, and adds one or two lines that are true about the purchase (owner supplies them); no product grid, no discount, no countdown, no flattery; `review_added` states what was recorded on their behalf and how to ask for removal. `TEMPLATE_META`: the first three `REVIEWS` optional, `review_added` `ACCOUNT_SECURITY` mandatory (D14); matching `SAMPLE_CONTEXTS` entries.
+    Touches: `domains/notify/templates/emails/review_*.j2`, `domains/notify/registry.py`, `domains/notify/samples.py`
 
 83. CREATE `enqueue_review_request`, `enqueue_review_reminder`, `enqueue_review_thanks`, `enqueue_review_added` in `workers/dispatch.py`
     Need: exactly-once intent per event.
@@ -504,15 +460,15 @@ Open items that need the owner (the build proceeds with the defaults above until
 
 ### Phase H. Documentation and operations
 
-89. UPDATE `.env.example` with every new setting from tasks 1 to 3
+89. UPDATE `.env.example` with every new setting from task 1
     Need: operators can configure the features.
     Build: one commented line per variable with its default.
     Touches: `.env.example`
 
-90. CREATE `docs/api/preferences.md`
-    Need: frontend contract for preferences and unsubscribe.
-    Build: follow the api-documentation skill (overview, auth, headers, one section per route, error codes, changelog), including the one-click POST behavior.
-    Touches: `docs/api/preferences.md`
+90. UPDATE `docs/api/notify.md` for the two new categories
+    Need: the frontend contract for the preference screen and the new emails.
+    Build: add `reviews` and `wishlist_alerts` to the email table, the controls table and the unsubscribe section, with a dated changelog entry.
+    Touches: `docs/api/notify.md`
 
 91. CREATE `docs/api/wishlist.md`
     Need: frontend contract.
@@ -526,42 +482,42 @@ Open items that need the owner (the build proceeds with the defaults above until
 
 93. UPDATE `docs/api/catalog.md`, `docs/api/customers.md`, `docs/api/account.md` and `docs/api/README.md`
     Need: changed contracts must be recorded.
-    Build: catalog gets `min_rating`, `sort`, `rating_avg`, `rating_count`; customers records the `marketing_emails` facade; account records the export and deletion changes; README links the three new files; each gets a dated changelog entry marked non-breaking.
+    Build: catalog gets `min_rating`, `sort`, `rating_avg`, `rating_count`; customers records the two new email preference fields; account records the export and deletion changes; README links the two new files; each gets a dated changelog entry marked non-breaking.
     Touches: the four files listed
 
-94. CREATE `docs/preferences/spec.md`, `docs/wishlist/spec.md`, `docs/reviews/spec.md`
+94. CREATE `docs/wishlist/spec.md` and `docs/reviews/spec.md` (the preference mental model stays in `docs/api/notify.md`)
     Need: the mental model for each domain.
     Build: follow the domain-spec skill sections (purpose, concepts, entities, behaviors, state machines, use cases, design decisions with tradeoffs, constraints and non-goals, side effects, glossary, changelog); reviews documents the status machine and the window and edit rules.
-    Touches: the three spec files
+    Touches: the two spec files
 
-95. ADD a short pointer to the three specs in `docs/plan.md`
+95. ADD a short pointer to the two specs in `docs/plan.md`
     Need: keep the plan index current.
-    Build: a three-line list with links.
+    Build: a two-line list with links.
     Touches: `docs/plan.md`
 
 ---
 
 ## Verification Tasks (read the code, trace the flow)
 
-96. Verify every template in `TEMPLATES` has an entry in `TEMPLATE_CATEGORY`
-    Check: no template is unmapped; every `account_*` and order template is compulsory; no compulsory category can receive an unsubscribe token.
-    Method: read `shared/email_categories.py` against `shared/notify_templates.py: TEMPLATES` and `domains/preferences/service.py: sign_unsubscribe_token`.
+96. Verify every template in `TEMPLATE_META` has a category and the right mandatory flag
+    Check: every `account_*` and order template is mandatory; the four new optional emails (`wishlist_digest`, `review_request`, `review_reminder`, `review_thanks`) are not; `review_added` is mandatory; no mandatory category can receive an unsubscribe token.
+    Method: read `domains/notify/registry.py` against `domains/notify/unsubscribe.py: make_token` (it refuses categories outside `CATEGORY_DEFAULTS`).
 
 97. Verify `workers/dispatch.py: _send` cannot suppress a compulsory category
     Check: ADMIN and compulsory templates never call `is_enabled`; optional templates without `customer_id` raise instead of sending.
     Method: trace each `enqueue_*` caller into `_send`.
 
-98. Verify the unsubscribe token cannot act as a login token and vice versa
-    Check: `verify_token` rejects a scoped token (no `role` claim); `verify_scoped_token` rejects an access token and a token with another purpose.
-    Method: read `core/security.py` decode paths.
+98. Verify an unsubscribe token cannot act as a login token and a wishlist token cannot be reused for another variant
+    Check: `unsubscribe.read_token` output is not accepted by `verify_token`; the spec token is bound to customer id and variant id.
+    Method: read `core/security.py` decode paths and `wishlist/service.py` token helpers.
 
-99. Verify the `marketing_emails` facade keeps the same request and response shapes
-    Check: `RegisterRequest`, `PreferencesUpdate` and `CustomerProfileResponse` are unchanged; only their implementation moved.
-    Method: diff `domains/customers/schemas.py` and trace `_profile`.
+99. Verify the `marketing_emails` field and consent time are untouched
+    Check: `RegisterRequest`, `PreferencesUpdate`, `CustomerProfileResponse` and `_set_marketing` are unchanged by this work.
+    Method: `git diff` on `domains/customers`.
 
-100. Verify migration `l5d3c2e41a0b` preserves consent
-    Check: customers with `marketing_emails = true` have a `marketing` row with the original consent time; downgrade restores both columns.
-    Method: read upgrade and downgrade SQL.
+100. Verify the new categories reach export and deletion
+    Check: `customer_preferences()` returns the new categories so the export lists them; `delete_account` deletes every `CustomerEmailPreference` row of the customer.
+    Method: read `notify/service.py: customer_preferences` and `account/service.py`.
 
 101. Verify every wishlist query is owner scoped
     Check: no repository function reads a row by `variant_id` alone for customer routes; cross-owner access reads as 404.
@@ -633,45 +589,45 @@ Open items that need the owner (the build proceeds with the defaults above until
 
 Test conventions: files in `tests/`, SQLite by default, `_pg` suffix files run against `PAINT_TEST_DB_URL` (PostgreSQL) following `tests/test_catalog_concurrency_pg.py`. Production uses PostgreSQL, so every constraint, lock and generated column below also runs on PostgreSQL.
 
-117. Run `alembic upgrade head`, `downgrade -1`, `upgrade head` for revisions `l5d3c2e41a0b`, `m6e4d3f52b1c` and `n7f5e4a63c2d` on PostgreSQL
+117. Run `alembic upgrade head`, `downgrade -1`, `upgrade head` for revisions `w6e5d4c3f2a1` and `x7f6e5d4a3b2` on PostgreSQL
      Input: a database seeded with customers that have `marketing_emails` true and false.
      Expected: all three round trips succeed; consent rows survive the round trip.
-     Validates: 12, 27, 53, 100
+     Validates: 27, 53
 
 118. Assert the generated rating columns on SQLite and PostgreSQL in `tests/test_reviews_aggregates.py`
      Input: set the five counters to known values.
      Expected: `rating_count` and `rating_avg` match hand-computed values on both engines; `rating_avg` is null at zero reviews.
      Validates: 51, 53
 
-119. Assert category completeness in `tests/test_email_categories.py`
-     Input: iterate `TEMPLATES` plus the new templates.
-     Expected: every template maps to a category; compulsory set equals account plus order_updates.
-     Validates: 9, 96
+119. Assert category completeness in `tests/test_notify_templates.py`
+     Input: iterate `TEMPLATE_META` including the five new emails.
+     Expected: the new optional emails are non-mandatory in their categories, `review_added` is mandatory, and `CATEGORY_DEFAULTS` holds exactly `order_updates`, `marketing`, `reviews`, `wishlist_alerts`.
+     Validates: 9, 82, 96
 
-120. Call the preference routes in `tests/test_email_preferences.py`
-     Input: `GET`, then `PATCH` `{"reviews": false}`, `{"order_updates": false}`, `{"nope": true}`.
-     Expected: 200 with five categories; 200 and the change persisted; 422 `email_category_compulsory`; 422 `email_category_unknown`.
-     Validates: 14, 15, 16
+120. Call the preference routes in `tests/test_notify_api.py`
+     Input: `GET`, then `PATCH` `{"reviews": false}`, `{"wishlist_alerts": false}`, `{"order_money": false}`, `{"nope": true}`.
+     Expected: 200 with `reviews` and `wishlist_alerts` present; 200 with each change persisted and the others unchanged; 422 for the last two (strict body).
+     Validates: 14, 15
 
-121. Call `POST /email-preferences/unsubscribe` in `tests/test_email_preferences.py`
-     Input: a valid `wishlist_alerts` token via query with a form body `List-Unsubscribe=One-Click`; an expired token; a token for a compulsory category forged with the signing key; an access token.
-     Expected: 200 and only `wishlist_alerts` flips, `marketing`, `reviews` and `order_updates` unchanged; 400 for the other three; a second call is still 200.
-     Validates: 7, 15, 16, 98
+121. Call `POST /email/unsubscribe` with a `wishlist_alerts` token in `tests/test_notify_api.py`
+     Input: a valid `wishlist_alerts` token; a token for `marketing`; a tampered token; the same token twice.
+     Expected: 200 `{unsubscribed: "wishlist_alerts"}` and only `wishlist_alerts` flips (`reviews`, `order_updates`, `marketing` unchanged); 400 for the tampered one; the second call is still 200.
+     Validates: 9, 15, 98
 
-122. Assert dispatch gating in `tests/test_email_preferences.py`
-     Input: opt a customer out of `reviews`, then enqueue `review_request`, `order_shipped` and `account_locked`.
-     Expected: no outbox row for `review_request`; rows for the other two; optional rows carry `List-Unsubscribe` headers; headers appear on the recorded `TestNotifier` message.
-     Validates: 4, 6, 23, 97
+122. Assert gating of the new emails in `tests/test_notify_dispatch.py`
+     Input: opt a customer out of `reviews`, then enqueue `review_request`, `order_shipped` and `account_locked`; opt out of `wishlist_alerts` and enqueue a digest.
+     Expected: no outbox row for `review_request` or the digest; rows for the other two; optional rows carry the unsubscribe link and one-click URL.
+     Validates: 9, 45, 97
 
-123. Assert opt-out between enqueue and send in `tests/test_email_preferences.py`
-     Input: enqueue a `wishlist_digest`, opt out, run `run_send_email`.
-     Expected: result `{"skipped": "opted_out"}`, no ledger row, no sent message.
-     Validates: 6
+123. Assert default-on for the new categories in `tests/test_notify_service.py`
+     Input: a fresh customer; `category_enabled` for `reviews` and `wishlist_alerts`; set both off then back on.
+     Expected: both true by default; a choice equal to the default stores no row.
+     Validates: 9
 
-124. Assert the `marketing_emails` facade in `tests/test_customers_onboarding.py` and `tests/test_account_controls.py`
-     Input: register with `marketing_emails: true`; `PATCH /customers/me/preferences` to false; export; delete the account.
-     Expected: profile shows the matching value each time; export lists email preferences; deletion removes preference rows.
-     Validates: 18, 19, 20, 21, 22, 99
+124. Assert export and deletion with the new categories in `tests/test_account_controls.py`
+     Input: switch `reviews` off, export, delete the account.
+     Expected: the export `email_preferences` shows `reviews: false` and `wishlist_alerts: true`; no preference rows remain after deletion.
+     Validates: 9, 100
 
 125. Call the wishlist routes in `tests/test_wishlist.py`
      Input: add the same variant twice, add a draft product's variant, add an unknown id, add past the cap, merge 25 ids.
