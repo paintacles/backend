@@ -13,18 +13,21 @@ class InsightName(StrEnum):
     REFUNDS_BY_REASON = "refunds_by_reason"
     SHIP_DAYS_BY_COUNTRY = "ship_days_by_country"
     DELIVERY_DAYS_BY_COUNTRY = "delivery_days_by_country"
+    VISITS_BY_DEVICE = "visits_by_device"
+    VISITS_BY_COUNTRY = "visits_by_country"
 
 
 class InsightUnit(StrEnum):
     ORDERS = "orders"
     REFUNDS = "refunds"
     DAYS = "days"
+    VISITS = "visits"
 
 
 class InsightRow(BaseModel):
     group: str
     month: str  # UTC calendar month, YYYY-MM
-    # Orders, refunds or median days according to the insight's unit; None when withheld.
+    # Orders, refunds, visits or median days according to the insight's unit; None when withheld.
     count: int | None
     withheld: bool
 

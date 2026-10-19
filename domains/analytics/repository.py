@@ -3,13 +3,14 @@
 whole-day count. No id, address or amount leaves this module, and nothing is written."""
 
 from collections.abc import Iterator
-from datetime import datetime
+from datetime import UTC, date, datetime
 from typing import NamedTuple
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domains.analytics.models import VisitTally
 from domains.catalog import service as catalog_service
 from domains.catalog.models import Collection, Product, Variant
 from domains.orders.models import Order, OrderEvent, OrderEventKind, OrderItem, OrderStatus
@@ -20,12 +21,22 @@ PAID_STATES = (OrderStatus.PAID, OrderStatus.ROUTED, OrderStatus.FULFILLED)
 UNKNOWN_COUNTRY = "unknown"
 CHUNK = 400
 SECONDS_PER_DAY = 86_400
+MAX_PRUNE_DAYS = 400  # a catch-up run stops here and the next one continues
 
 
 class Sample(NamedTuple):
     group: str
     at: datetime  # its UTC month is the month the record is counted under
     days: int | None = None  # whole days, for the two day insights only
+    weight: int = 1  # records this sample stands for: a visit tally holds many
+
+
+def _insert(db: AsyncSession):
+    if db.get_bind().dialect.name == "postgresql":
+        from sqlalchemy.dialects.postgresql import insert
+    else:
+        from sqlalchemy.dialects.sqlite import insert
+    return insert
 
 
 def _chunks(ids: list[UUID]) -> Iterator[list[UUID]]:
@@ -173,3 +184,64 @@ async def delivery_days_by_country(
                 Sample(country or UNKNOWN_COUNTRY, delivered_at, _whole_days(delivered_at, paid_at))
             )
     return samples
+
+
+async def record_visit(db: AsyncSession, day: date, device: str, system: str, country: str) -> None:
+    """Add one to the day's tally for these labels, creating it on the first visit. The only
+    write analytics makes for a visitor, and it keeps a number, never the visit."""
+    insert = _insert(db)
+    statement = insert(VisitTally).values(
+        day=day, device=device, system=system, country=country, visits=1
+    )
+    await db.execute(
+        statement.on_conflict_do_update(
+            index_elements=[
+                VisitTally.day,
+                VisitTally.device,
+                VisitTally.system,
+                VisitTally.country,
+            ],
+            set_={"visits": VisitTally.visits + 1},
+        )
+    )
+
+
+async def _visit_samples(db: AsyncSession, start: datetime, end: datetime, label) -> list[Sample]:
+    # Tallies are whole UTC days, so the range is compared as dates.
+    rows = await db.execute(
+        select(
+            VisitTally.day,
+            VisitTally.device,
+            VisitTally.system,
+            VisitTally.country,
+            VisitTally.visits,
+        ).where(VisitTally.day >= start.date(), VisitTally.day < end.date())
+    )
+    return [
+        Sample(
+            label(device, system, country),
+            datetime(day.year, day.month, day.day, tzinfo=UTC),
+            weight=visits,
+        )
+        for day, device, system, country, visits in rows
+    ]
+
+
+async def visits_by_device(db: AsyncSession, start: datetime, end: datetime) -> list[Sample]:
+    return await _visit_samples(db, start, end, lambda device, system, _: f"{device}/{system}")
+
+
+async def visits_by_country(db: AsyncSession, start: datetime, end: datetime) -> list[Sample]:
+    return await _visit_samples(db, start, end, lambda _device, _system, country: country)
+
+
+async def prune_visits(db: AsyncSession, before: date) -> int:
+    """Delete tallies from days before `before`, one day at a time so no statement is large."""
+    deleted = 0
+    for _ in range(MAX_PRUNE_DAYS):
+        oldest = await db.scalar(select(func.min(VisitTally.day)).where(VisitTally.day < before))
+        if oldest is None:
+            break
+        result = await db.execute(delete(VisitTally).where(VisitTally.day == oldest))
+        deleted += result.rowcount or 0
+    return deleted

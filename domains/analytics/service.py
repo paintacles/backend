@@ -2,11 +2,12 @@
 over one sample per record; nothing here is stored."""
 
 from collections import defaultdict
+from collections.abc import Mapping
 from datetime import UTC, date, datetime, time, timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domains.analytics import repository
+from domains.analytics import classify, repository
 from domains.analytics.errors import InvalidRangeError
 from domains.analytics.repository import Sample
 from domains.analytics.schemas import InsightName, InsightResponse, InsightRow, InsightUnit
@@ -15,6 +16,8 @@ from domains.analytics.schemas import InsightName, InsightResponse, InsightRow, 
 MIN_GROUP = 10
 DEFAULT_RANGE_DAYS = 90
 MAX_RANGE_DAYS = 366
+# Two comparable seasons and no more; older visit tallies are deleted.
+RETENTION_MONTHS = 26
 
 _READERS = {
     InsightName.SALES_BY_COLLECTION: (repository.sales_by_collection, InsightUnit.ORDERS),
@@ -22,6 +25,8 @@ _READERS = {
     InsightName.REFUNDS_BY_REASON: (repository.refunds_by_reason, InsightUnit.REFUNDS),
     InsightName.SHIP_DAYS_BY_COUNTRY: (repository.ship_days_by_country, InsightUnit.DAYS),
     InsightName.DELIVERY_DAYS_BY_COUNTRY: (repository.delivery_days_by_country, InsightUnit.DAYS),
+    InsightName.VISITS_BY_DEVICE: (repository.visits_by_device, InsightUnit.VISITS),
+    InsightName.VISITS_BY_COUNTRY: (repository.visits_by_country, InsightUnit.VISITS),
 }
 
 
@@ -54,8 +59,8 @@ def median_days(days: list[int]) -> int:
 
 
 def withhold_small(samples: list[Sample], unit: InsightUnit) -> list[InsightRow]:
-    """One row per (group, month). The minimum group size counts the records behind the row,
-    which for the day insights is the orders behind the median."""
+    """One row per (group, month). The minimum group size counts the records behind the row:
+    the orders behind a median, or the visits a tally stands for (its sample's weight)."""
     buckets: dict[tuple[str, str], list[Sample]] = defaultdict(list)
     for sample in samples:
         buckets[(sample.group, month_of(sample.at))].append(sample)
@@ -63,13 +68,14 @@ def withhold_small(samples: list[Sample], unit: InsightUnit) -> list[InsightRow]
     for (group, month), records in sorted(
         buckets.items(), key=lambda item: (item[0][1], item[0][0])
     ):
-        if len(records) < MIN_GROUP:
+        total = sum(r.weight for r in records)
+        if total < MIN_GROUP:
             rows.append(InsightRow(group=group, month=month, count=None, withheld=True))
             continue
         value = (
             median_days([r.days for r in records if r.days is not None])
             if unit == InsightUnit.DAYS
-            else len(records)
+            else total
         )
         rows.append(InsightRow(group=group, month=month, count=value, withheld=False))
     return rows
@@ -87,3 +93,33 @@ async def compute(
     return InsightResponse(
         name=name, unit=unit, start=start, end=end, items=withhold_small(samples, unit)
     )
+
+
+async def report_visit(
+    db: AsyncSession, user_agent: str | None, headers: Mapping[str, str]
+) -> None:
+    """Count one visit under labels the server derived. A crawler is dropped here, and the
+    caller cannot tell the difference: nothing is returned either way."""
+    labels = classify.classify_agent(user_agent)
+    if labels is None:
+        return
+    device, system = labels
+    await repository.record_visit(
+        db,
+        datetime.now(UTC).date(),
+        device.value,
+        system.value,
+        classify.visitor_country(headers),
+    )
+
+
+def retention_cutoff(today: date) -> date:
+    """The first day kept: the first of the month, RETENTION_MONTHS back from this one."""
+    months = today.year * 12 + (today.month - 1) - RETENTION_MONTHS
+    return date(months // 12, months % 12 + 1, 1)
+
+
+async def prune_visits(db: AsyncSession, today: date | None = None) -> dict:
+    """Delete visit tallies older than the retention window."""
+    deleted = await repository.prune_visits(db, retention_cutoff(today or datetime.now(UTC).date()))
+    return {"swept": deleted}

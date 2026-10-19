@@ -54,6 +54,9 @@ async def main() -> None:
     # Rating counters are checked against the approved reviews and repaired if they drifted.
     # Serverless mirror: POST /internal/sync/review-aggregates.
     await sync.review_aggregates.schedule_by_cron(source, "15 4 * * *")
+    # Anonymous visit tallies older than 26 months are deleted.
+    # Serverless mirror: POST /internal/sync/prune-visits.
+    await sync.prune_visits.schedule_by_cron(source, "40 4 * * *")
     # Weekly "back in stock" email for wishlists: hourly through Saturday morning and early
     # afternoon UTC, a bounded batch each hour, so a large audience is spread over six hours.
     # Serverless mirror: POST /internal/sync/wishlist-digest (call it hourly; it is a no-op

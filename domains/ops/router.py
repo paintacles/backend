@@ -256,6 +256,21 @@ async def pull_review_aggregates(
     return await run_review_aggregates(db)
 
 
+@router.post("/sync/prune-visits", response_model=dict)
+@limit("default")
+async def pull_prune_visits(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    x_task_secret: str | None = Header(None, alias="X-Task-Secret"),
+) -> dict:
+    """Serverless mirror of the daily deletion of anonymous visit tallies past 26 months."""
+    _ = request
+    _require_pull_secret(x_task_secret)
+    from workers.tasks.sync import run_prune_visits
+
+    return await run_prune_visits(db)
+
+
 @router.post("/sync/wishlist-digest", response_model=dict)
 @limit("default")
 async def pull_wishlist_digest(
