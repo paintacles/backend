@@ -119,8 +119,10 @@ minute) when `email_verified` is false. Browsing, carts and quotes need no confi
 The link points at your storefront: `{FRONTEND_BASE_URL}/verify-email?token=...`. Build that page: read
 `token` from the URL, call `POST /customers/verify-email`, then show success or "link expired,
 send a new one". The link is single-use, and stops working if the email address is changed or a new
-link is requested. Changing the email (`PATCH /me`) clears `email_verified`, sends a confirmation
-to the new address and a heads-up to the old one.
+link is requested. The email changes only through `POST /me/email` and the link it sends to the new
+address (see "Changing the password and the email"). Opening that link sets the new email and marks it
+confirmed, so `email_verified` is true again with no second step. The old address gets a heads-up when
+the change is requested and again when it completes.
 
 ## Forgotten password
 

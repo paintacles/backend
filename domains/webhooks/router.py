@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from core.db import get_db
 from core.dependencies import require_admin
 from core.errors import AppError
-from core.pagination import PaginatedResponse, PaginationParams
+from core.pagination import PaginatedResponse, PaginationParams, pagination
 from core.rate_limit import limit
 from core.security import TokenPayload
 from domains.webhooks import service
@@ -184,14 +184,12 @@ async def flutterwave_hook(request: Request, db: AsyncSession = Depends(get_db))
 @limit("default")
 async def list_claims(
     request: Request,
-    page: int = 1,
-    page_size: int = 20,
     payload: TokenPayload = Depends(require_admin),
+    params: PaginationParams = Depends(pagination),
     db: AsyncSession = Depends(get_db),
 ) -> PaginatedResponse[ClaimResponse]:
     _ = request
     _ = payload
-    params = PaginationParams(page=page, page_size=page_size)
     items, total = await service.list_claims(db, params.page, params.page_size)
     return PaginatedResponse.build(items, total, params)
 
@@ -218,15 +216,13 @@ async def update_claim(
 @limit("default")
 async def recent_events(
     request: Request,
-    page: int = 1,
-    page_size: int = 20,
     payload: TokenPayload = Depends(require_admin),
+    params: PaginationParams = Depends(pagination),
     db: AsyncSession = Depends(get_db),
 ) -> PaginatedResponse[ProcessedEventResponse]:
     _ = request
     _ = payload
     from domains.webhooks import repository
 
-    params = PaginationParams(page=page, page_size=page_size)
     items, total = await repository.recent_events(db, params.page, params.page_size)
     return PaginatedResponse.build(items, total, params)

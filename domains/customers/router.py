@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from core.db import get_db
 from core.dependencies import require_customer
 from core.errors import AppError
-from core.pagination import PaginatedResponse, PaginationParams
+from core.pagination import PaginatedResponse, PaginationParams, pagination
 from core.rate_limit import client_ip, limit
 from core.security import TokenPayload
 from domains.customers import account_service, service
@@ -529,13 +529,11 @@ async def create_address(
 @limit("default")
 async def list_addresses(
     request: Request,
-    page: int = 1,
-    page_size: int = 20,
     payload: TokenPayload = Depends(require_customer),
+    params: PaginationParams = Depends(pagination),
     db: AsyncSession = Depends(get_db),
 ) -> PaginatedResponse[AddressResponse]:
     _ = request
-    params = PaginationParams(page=page, page_size=page_size)
     items, total = await service.list_addresses(
         db, UUID(payload.sub), params.page, params.page_size
     )
