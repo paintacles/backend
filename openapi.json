@@ -11277,6 +11277,11 @@
         ],
         "summary": "Levels",
         "operationId": "levels_api_v1_inventory_levels__sku__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "parameters": [
           {
             "name": "sku",
