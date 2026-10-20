@@ -19,6 +19,7 @@ from core.config import (
     _is_shared_redis,
     admin_allowed_networks,
     app_env,
+    assert_cors_regex_safe,
     assert_frontend_url_safe,
     assert_payment_provider_safe,
     assert_pii_key_safe,
@@ -130,6 +131,7 @@ def problems(env: Mapping[str, str]) -> list[str]:
         assert_payment_provider_safe,
         assert_pii_key_safe,
         assert_frontend_url_safe,
+        assert_cors_regex_safe,
         assert_notifier_safe,
     ):
         out += _guard(check, env)

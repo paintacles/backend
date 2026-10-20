@@ -16,7 +16,7 @@ from slowapi.middleware import SlowAPIMiddleware
 from sqlalchemy import text
 
 from core.boot import run_boot_checks
-from core.config import ENV
+from core.config import ENV, ConfigError, cors_origin_regex
 from core.db import engine
 from core.errors import AppError, app_error_handler, validation_error_handler
 from core.headers import SecureHeadersMiddleware
@@ -93,12 +93,17 @@ app.add_exception_handler(AppError, app_error_handler)
 app.add_exception_handler(RequestValidationError, validation_error_handler)  # type: ignore[arg-type]
 
 origins = [o.strip() for o in os.getenv("CORS_ORIGINS", "").split(",") if o.strip()]
+try:
+    origin_regex = cors_origin_regex()
+except ConfigError:
+    origin_regex = None  # an unsafe pattern is refused: the boot check has already reported it
 # Added first, so it is the innermost user middleware: its 413 still gets CORS, security
 # headers and the request id from the layers added after it.
 app.add_middleware(BodyLimitMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=origins,  # empty allowlist = no cross-origin access
+    allow_origin_regex=origin_regex,  # preview deploys only; never set in production
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
     allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "X-Request-ID"],
