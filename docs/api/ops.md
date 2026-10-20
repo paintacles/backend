@@ -18,6 +18,7 @@ crons 1:1 — same run functions, inline execution.
 | `sync.wishlist_digest` hourly, acts only Saturday 10:00 to 15:59 UTC | `POST /internal/sync/wishlist-digest` (call hourly) | `20 10-15 * * 6` |
 | `sync.review_requests` daily | `POST /internal/sync/review-requests` | `30 9 * * *` |
 | `sync.review_aggregates` daily | `POST /internal/sync/review-aggregates` | `15 4 * * *` |
+| `sync.prune_visits` daily | `POST /internal/sync/prune-visits` | `40 4 * * *` |
 | `sync.promotion_rewards` every 15 min | `POST /internal/sync/promotion-rewards` | `3,18,33,48 * * * *` |
 | `sync.notify_health` hourly | `POST /internal/sync/notify-health` | `5 * * * *` |
 | `catalog.image_renditions` every 10 min (backstop) | `POST /internal/sync/image-renditions` | `*/10 * * * *` |
@@ -44,6 +45,8 @@ still unreviewed and inside their window. Each order is decided once, whether or
 `POST /internal/sync/review-aggregates` compares every product's rating counters with its approved
 reviews and rewrites any that differ. Report: `{checked, repaired}`; anything above 0 repaired is worth a look.
 Both are safe to run twice.
+`POST /internal/sync/prune-visits` deletes anonymous analytics visit tallies from before the first of the
+month 26 months back, one day at a time. Report: `{swept}` (tallies deleted); safe to run twice.
 
 ## Abandoned carts
 

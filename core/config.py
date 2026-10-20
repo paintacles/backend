@@ -343,6 +343,11 @@ def review_edit_days() -> int:
     return _env_int("REVIEW_EDIT_DAYS", 14, 1, 90)
 
 
+def visitor_country_header() -> str:
+    """The header the shop's edge network writes with the visitor's two-letter country."""
+    return os.environ.get("VISITOR_COUNTRY_HEADER", "").strip() or "CF-IPCountry"
+
+
 def review_request_delay_days() -> int:
     """Days after delivery before the "how was it" email goes out."""
     return _env_int("REVIEW_REQUEST_DELAY_DAYS", 7, 0, 60)
