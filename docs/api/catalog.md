@@ -1,4 +1,5267 @@
-# Catalog — `/api/v1/catalog`
+# Catalog API
+
+## Overview
+
+The Catalog domain holds what the shop sells: products with variants, images and print artwork, collections (manual and rule-based), store highlights, recommendations, and search. The storefront reads it to show products and answer searches; the admin console writes it. Reads are role-aware: the public sees only active products in the storefront view, while admins see everything including provider and sync detail. Products and collections are addressed in public URLs by a handle, `<slug>-<uid>`.
+
+## Base URL
+
+```
+/api/v1/catalog
+```
+
+All routes in this document are relative to this base unless a path starts with `/api/` or `/internal/`. Prefix with the API host for absolute URLs.
+
+## Authentication
+
+2 route(s) need a customer access token (`Authorization: Bearer <access_token>` from `POST /api/v1/customers/login` or `/register`). 37 route(s) need an admin access token (from `POST /api/v1/admin/auth/login`). Admin requests can also be refused by the network allowlist. 14 route(s) are public or use a shared secret instead of a token; each route's **Access** line says which.
+
+Every route states its requirement in its **Access** line. A missing, expired or invalid token returns `401`; a valid token of the wrong kind returns `403 forbidden_role`. Codes are listed under Domain-Wide Codes.
+
+## Headers
+
+| Header | Required | Description |
+|---|---|---|
+| `Authorization` | Yes (token routes) | `Bearer <access_token>`. See Authentication. |
+| `Content-Type` | Yes (routes with a body) | `application/json` unless the route says otherwise. |
+| `X-Request-ID` | No | Send your own id to correlate a request; the response always echoes one (generated when absent). Quote it in bug reports. |
+
+## Routes
+
+### GET /highlights
+
+The (up to 8) products the store features, in order.
+
+**Access:** Public (no token)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Query parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `currency` | string | No | Default `"USD"` | ISO 4217 currency code. |
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "items": [
+    {
+      "position": 0,
+      "curated": true,
+      "product": {
+        "id": "550e8400-e29b-41d4-a716-446655440000",
+        "slug": "sunset-over-hills",
+        "uid": "k3x9q2m7",
+        "handle": "sunset-over-hills-k3x9q2m7",
+        "title": "Sunset over hills",
+        "description": "A calm evening landscape printed on matte poster paper.",
+        "status": "active",
+        "metafields": {
+          "tags": [
+            "landscape",
+            "poster"
+          ]
+        },
+        "variants": [
+          null
+        ],
+        "images": [
+          null
+        ],
+        "has_artwork": true,
+        "artwork": [
+          null
+        ],
+        "artwork_missing_placements": [],
+        "rating_avg": 4.7,
+        "rating_count": 12,
+        "created_at": "2026-10-20T12:00:00Z",
+        "updated_at": "2026-10-20T12:00:00Z"
+      }
+    }
+  ],
+  "curated_count": 1
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `items` | array of object | The highlighted products in display order. |
+| `items[].position` | integer | the spot in the list as shown, 0 first |
+| `items[].curated` | boolean | false: filled in from what is trending because a pick was unavailable |
+| `items[].product` | object | The product, in the storefront view (admins see the full view). |
+| `curated_count` | integer | How many items are admin picks (the rest were filled in from what is trending). |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `422` | The currency is not one of the supported display currencies (see `GET /api/v1/meta/currencies`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `unsupported_currency` | 422 | null | - | The currency is not one of the supported display currencies (see `GET /api/v1/meta/currencies`). |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### GET /highlights/curated
+
+The admin's raw picks, first spot first, each marked live or not (not live: the public list skips it).
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+None. This route takes no path, query or body parameters.
+
+**Response**
+
+`200` `application/json`
+
+```json
+[
+  {
+    "position": 0,
+    "product_id": "550e8400-e29b-41d4-a716-446655440000",
+    "handle": "sunset-over-hills-k3x9q2m7",
+    "title": "Sunset over hills",
+    "status": "active",
+    "live": true
+  }
+]
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `[].position` | integer | The spot, 0 first. |
+| `[].product_id` | UUID string | Identifier of the product. |
+| `[].handle` | string | The product's public handle. |
+| `[].title` | string | The product's name. |
+| `[].status` | string | The product's status. |
+| `[].live` | boolean | buyable right now; false means the public list skips it |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### PUT /highlights
+
+Replace the whole list (up to 8 products, first spot first; an empty list clears it).
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Body: `application/json`
+
+| Field | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `product_ids` | array of UUID string | Yes | Max 8 items | The complete list, first spot first (at most 8). Replaces what was there; an empty list clears it. Each product must be live. |
+
+**Example**
+
+```json
+{
+  "product_ids": [
+    "550e8400-e29b-41d4-a716-446655440000"
+  ]
+}
+```
+
+**Response**
+
+`200` `application/json`
+
+```json
+[
+  {
+    "position": 0,
+    "product_id": "550e8400-e29b-41d4-a716-446655440000",
+    "handle": "sunset-over-hills-k3x9q2m7",
+    "title": "Sunset over hills",
+    "status": "active",
+    "live": true
+  }
+]
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `[].position` | integer | The spot, 0 first. |
+| `[].product_id` | UUID string | Identifier of the product. |
+| `[].handle` | string | The product's public handle. |
+| `[].title` | string | The product's name. |
+| `[].status` | string | The product's status. |
+| `[].live` | boolean | buyable right now; false means the public list skips it |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `422` | A product id in the list does not exist; A product in the list is not live (active), so it cannot be a highlight |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `highlight_not_active` | 422 | null | - | A product in the list is not live (active), so it cannot be a highlight. `meta.product_ids` names the offenders. |
+| `highlight_unknown_product` | 422 | null | - | A product id in the list does not exist. `meta.product_ids` names the offenders. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### GET /products/{product_id}/recommendations
+
+Products to show beside this one: pinned by an admin, bought with it, alike in title and tags, then what is trending, then what is new, so the list is never empty.
+
+**Access:** Public (no token)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Path parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `product_id` | UUID string | Yes | - | Identifier of the product. |
+
+Query parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `limit` | integer | No | Min 1; Max 24; Default `8` | How many products to return (see the default and maximum in Constraints). |
+| `currency` | string | No | Default `"USD"` | ISO 4217 currency code. |
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "items": [
+    {
+      "reason": {
+        "source": "bought_together",
+        "times": 14
+      },
+      "product": {
+        "id": "550e8400-e29b-41d4-a716-446655440000",
+        "slug": "sunset-over-hills",
+        "uid": "k3x9q2m7",
+        "handle": "sunset-over-hills-k3x9q2m7",
+        "title": "Sunset over hills",
+        "description": "A calm evening landscape printed on matte poster paper.",
+        "status": "active",
+        "metafields": {
+          "tags": [
+            "landscape",
+            "poster"
+          ]
+        },
+        "variants": [
+          null
+        ],
+        "images": [
+          null
+        ],
+        "has_artwork": true,
+        "artwork": [
+          null
+        ],
+        "artwork_missing_placements": [],
+        "rating_avg": 4.7,
+        "rating_count": 12,
+        "created_at": "2026-10-20T12:00:00Z",
+        "updated_at": "2026-10-20T12:00:00Z"
+      }
+    }
+  ],
+  "personalized": false
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `items` | array of object | Suggested products with the reason for each. |
+| `items[].reason` | object | Why a product is suggested, in terms a person can read: `pinned` (an admin chose it), `bought_together` (customers bought it with this, `times` is how often), `similar` (alike in title and tags), `trending` (selling and viewed lately), `new` (the newest products). |
+| `items[].reason.source` | enum string | `pinned` (an admin chose it), `bought_together`, `similar` (alike in title and tags), `trending` or `new`. |
+| `items[].reason.times` | integer \| null | For `bought_together`, how often customers bought them together; null otherwise. |
+| `items[].product` | object | The suggested product, in the storefront view. |
+| `personalized` | boolean | Account picks only: whether they are built from the customer's own purchases (true) or are the general list because there is no history yet (false). |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `404` | No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one) |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `product_not_found` | 404 | null | - | No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one). |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### GET /recommendations/trending
+
+What is selling and being looked at lately (the home page).
+
+**Access:** Public (no token)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Query parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `limit` | integer | No | Min 1; Max 24; Default `8` | How many products to return (see the default and maximum in Constraints). |
+| `currency` | string | No | Default `"USD"` | ISO 4217 currency code. |
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "items": [
+    {
+      "reason": {
+        "source": "bought_together",
+        "times": 14
+      },
+      "product": {
+        "id": "550e8400-e29b-41d4-a716-446655440000",
+        "slug": "sunset-over-hills",
+        "uid": "k3x9q2m7",
+        "handle": "sunset-over-hills-k3x9q2m7",
+        "title": "Sunset over hills",
+        "description": "A calm evening landscape printed on matte poster paper.",
+        "status": "active",
+        "metafields": {
+          "tags": [
+            "landscape",
+            "poster"
+          ]
+        },
+        "variants": [
+          null
+        ],
+        "images": [
+          null
+        ],
+        "has_artwork": true,
+        "artwork": [
+          null
+        ],
+        "artwork_missing_placements": [],
+        "rating_avg": 4.7,
+        "rating_count": 12,
+        "created_at": "2026-10-20T12:00:00Z",
+        "updated_at": "2026-10-20T12:00:00Z"
+      }
+    }
+  ],
+  "personalized": false
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `items` | array of object | Suggested products with the reason for each. |
+| `items[].reason` | object | Why a product is suggested, in terms a person can read: `pinned` (an admin chose it), `bought_together` (customers bought it with this, `times` is how often), `similar` (alike in title and tags), `trending` (selling and viewed lately), `new` (the newest products). |
+| `items[].reason.source` | enum string | `pinned` (an admin chose it), `bought_together`, `similar` (alike in title and tags), `trending` or `new`. |
+| `items[].reason.times` | integer \| null | For `bought_together`, how often customers bought them together; null otherwise. |
+| `items[].product` | object | The suggested product, in the storefront view. |
+| `personalized` | boolean | Account picks only: whether they are built from the customer's own purchases (true) or are the general list because there is no history yet (false). |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### GET /recommendations/cart
+
+Products that go with what is in the caller's active cart, never what is already in it.
+
+**Access:** Customer Bearer token  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Query parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `limit` | integer | No | Min 1; Max 24; Default `8` | How many products to return (1 to 24, default 8). |
+| `currency` | string | No | Default `"USD"` | ISO 4217 currency code. |
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "items": [
+    {
+      "reason": {
+        "source": "bought_together",
+        "times": 14
+      },
+      "product": {
+        "id": "550e8400-e29b-41d4-a716-446655440000",
+        "slug": "sunset-over-hills",
+        "uid": "k3x9q2m7",
+        "handle": "sunset-over-hills-k3x9q2m7",
+        "title": "Sunset over hills",
+        "description": "A calm evening landscape printed on matte poster paper.",
+        "status": "active",
+        "metafields": {
+          "tags": [
+            "landscape",
+            "poster"
+          ]
+        },
+        "variants": [
+          null
+        ],
+        "images": [
+          null
+        ],
+        "has_artwork": true,
+        "artwork": [
+          null
+        ],
+        "artwork_missing_placements": [],
+        "rating_avg": 4.7,
+        "rating_count": 12,
+        "created_at": "2026-10-20T12:00:00Z",
+        "updated_at": "2026-10-20T12:00:00Z"
+      }
+    }
+  ],
+  "personalized": false
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `items` | array of object | Suggested products with the reason for each. |
+| `items[].reason` | object | Why a product is suggested, in terms a person can read: `pinned` (an admin chose it), `bought_together` (customers bought it with this, `times` is how often), `similar` (alike in title and tags), `trending` (selling and viewed lately), `new` (the newest products). |
+| `items[].reason.source` | enum string | `pinned` (an admin chose it), `bought_together`, `similar` (alike in title and tags), `trending` or `new`. |
+| `items[].reason.times` | integer \| null | For `bought_together`, how often customers bought them together; null otherwise. |
+| `items[].product` | object | The suggested product, in the storefront view. |
+| `personalized` | boolean | Account picks only: whether they are built from the customer's own purchases (true) or are the general list because there is no history yet (false). |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### GET /recommendations/me
+
+Picks for the caller from what they have bought, never what they already own.
+
+**Access:** Customer Bearer token  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Query parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `limit` | integer | No | Min 1; Max 24; Default `8` | How many products to return (1 to 24, default 8). |
+| `currency` | string | No | Default `"USD"` | ISO 4217 currency code. |
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "items": [
+    {
+      "reason": {
+        "source": "bought_together",
+        "times": 14
+      },
+      "product": {
+        "id": "550e8400-e29b-41d4-a716-446655440000",
+        "slug": "sunset-over-hills",
+        "uid": "k3x9q2m7",
+        "handle": "sunset-over-hills-k3x9q2m7",
+        "title": "Sunset over hills",
+        "description": "A calm evening landscape printed on matte poster paper.",
+        "status": "active",
+        "metafields": {
+          "tags": [
+            "landscape",
+            "poster"
+          ]
+        },
+        "variants": [
+          null
+        ],
+        "images": [
+          null
+        ],
+        "has_artwork": true,
+        "artwork": [
+          null
+        ],
+        "artwork_missing_placements": [],
+        "rating_avg": 4.7,
+        "rating_count": 12,
+        "created_at": "2026-10-20T12:00:00Z",
+        "updated_at": "2026-10-20T12:00:00Z"
+      }
+    }
+  ],
+  "personalized": false
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `items` | array of object | Suggested products with the reason for each. |
+| `items[].reason` | object | Why a product is suggested, in terms a person can read: `pinned` (an admin chose it), `bought_together` (customers bought it with this, `times` is how often), `similar` (alike in title and tags), `trending` (selling and viewed lately), `new` (the newest products). |
+| `items[].reason.source` | enum string | `pinned` (an admin chose it), `bought_together`, `similar` (alike in title and tags), `trending` or `new`. |
+| `items[].reason.times` | integer \| null | For `bought_together`, how often customers bought them together; null otherwise. |
+| `items[].product` | object | The suggested product, in the storefront view. |
+| `personalized` | boolean | Account picks only: whether they are built from the customer's own purchases (true) or are the general list because there is no history yet (false). |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### POST /products/{product_id}/view
+
+Tell us a product page was viewed.
+
+**Access:** Public (no token)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Path parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `product_id` | UUID string | Yes | - | Identifier of the product. |
+
+**Response**
+
+`204` with no body.
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `204` | Success, no body |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### GET /products/{product_id}/recommendation-overrides
+
+The products pinned to, or excluded from, this product's recommendations (admin).
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Path parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `product_id` | UUID string | Yes | - | Identifier of the product. |
+
+Query parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `page` | integer | No | Min 1; Default `1` | 1-indexed page number. |
+| `page_size` | integer | No | Min 1; Max 100; Default `20` | Items per page. |
+
+**Pagination**
+
+This route returns a page of results. Send `page` (1-indexed) and `page_size` (default 20, max 100); a larger `page_size` is rejected with `422 validation_error`. `total` counts every matching record, not just this page, and `pages` is computed by the server: use it, do not derive it.
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "items": [
+    {
+      "product_id": "550e8400-e29b-41d4-a716-446655440000",
+      "related_id": "550e8400-e29b-41d4-a716-446655440000",
+      "slug": "forest-trail",
+      "title": "Forest trail",
+      "action": "pin",
+      "position": 0
+    }
+  ],
+  "total": 1,
+  "page": 1,
+  "page_size": 20,
+  "pages": 1
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `items` | array of object | The records on this page. |
+| `items[].product_id` | UUID string | Identifier of the product. |
+| `items[].related_id` | UUID string | Identifier of the related. |
+| `items[].slug` | string | The related product's slug. |
+| `items[].title` | string | The related product's name. |
+| `items[].action` | enum string | `pin` (always recommend, first) or `exclude` (never recommend). |
+| `items[].position` | integer | Order among the pins, 0 first. |
+| `total` | integer | Count of all matching records, not just this page. |
+| `page` | integer | 1-indexed page number. |
+| `page_size` | integer | Items per page. |
+| `pages` | integer | Total number of pages. Use this value, do not compute it. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `404` | No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one) |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `product_not_found` | 404 | null | - | No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one). |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### POST /products/{product_id}/recommendation-overrides
+
+Pin a product so it always leads this product's recommendations, or exclude it so it is never shown there.
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Path parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `product_id` | UUID string | Yes | - | Identifier of the product. |
+
+Body: `application/json`
+
+| Field | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `related_id` | UUID string | Yes | - | Identifier of the related. |
+| `action` | enum string | Yes | One of: `pin`, `exclude` | `pin` or `exclude`. |
+
+**Example**
+
+```json
+{
+  "related_id": "550e8400-e29b-41d4-a716-446655440000",
+  "action": "pin"
+}
+```
+
+**Response**
+
+`201` `application/json`
+
+```json
+{
+  "product_id": "550e8400-e29b-41d4-a716-446655440000",
+  "related_id": "550e8400-e29b-41d4-a716-446655440000",
+  "slug": "forest-trail",
+  "title": "Forest trail",
+  "action": "pin",
+  "position": 0
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `product_id` | UUID string | Identifier of the product. |
+| `related_id` | UUID string | Identifier of the related. |
+| `slug` | string | The related product's slug. |
+| `title` | string | The related product's name. |
+| `action` | enum string | `pin` (always recommend, first) or `exclude` (never recommend). |
+| `position` | integer | Order among the pins, 0 first. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `201` | Created |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `404` | No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one) |
+| `422` | A product cannot be recommended on its own page |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `product_not_found` | 404 | null | - | No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one). |
+| `recommendation_self` | 422 | null | - | A product cannot be recommended on its own page. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### PUT /products/{product_id}/recommendation-overrides/order
+
+Set the order the pinned products lead in.
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Path parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `product_id` | UUID string | Yes | - | Identifier of the product. |
+
+Body: `application/json`
+
+| Field | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `related_ids` | array of UUID string | Yes | Max 100 items | Every pinned product exactly once, in the order they should lead. |
+
+**Example**
+
+```json
+{
+  "related_ids": [
+    "550e8400-e29b-41d4-a716-446655440000"
+  ]
+}
+```
+
+**Response**
+
+`200` `application/json`
+
+```json
+[
+  {
+    "product_id": "550e8400-e29b-41d4-a716-446655440000",
+    "related_id": "550e8400-e29b-41d4-a716-446655440000",
+    "slug": "forest-trail",
+    "title": "Forest trail",
+    "action": "pin",
+    "position": 0
+  }
+]
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `[].product_id` | UUID string | Identifier of the product. |
+| `[].related_id` | UUID string | Identifier of the related. |
+| `[].slug` | string | The related product's slug. |
+| `[].title` | string | The related product's name. |
+| `[].action` | enum string | `pin` (always recommend, first) or `exclude` (never recommend). |
+| `[].position` | integer | Order among the pins, 0 first. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `404` | No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one) |
+| `422` | The submitted order must list every pinned product exactly once; nothing changed |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `product_not_found` | 404 | null | - | No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one). |
+| `pin_order_mismatch` | 422 | null | - | The submitted order must list every pinned product exactly once; nothing changed. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### DELETE /products/{product_id}/recommendation-overrides/{related_id}
+
+Admin: removes one pin or exclusion so the product returns to being recommended by the automatic rules.
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Path parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `product_id` | UUID string | Yes | - | Identifier of the product. |
+| `related_id` | UUID string | Yes | - | Identifier of the related. |
+
+**Response**
+
+`204` with no body.
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `204` | Success, no body |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `404` | No such recommendation override exists |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `override_not_found` | 404 | null | - | No such recommendation override exists. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### POST /recommendations/refresh
+
+Refresh recommendations now for a group of products: one product, a list, a collection, a tag, anything a collection rule can match, or all (with `confirm`).
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Body: `application/json`
+
+| Field | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `scope` | enum string | Yes | One of: `product`, `products`, `collection`, `tag`, `rule`, `all` | `product`, `products`, `collection`, `tag`, `rule` or `all` (needs `confirm`). Send exactly the matching target field. |
+| `product_id` | UUID string \| null | No | - | Identifier of the product. |
+| `product_ids` | array of UUID string \| null | No | Min 1 items; Max 100 items | For `products`: 1 to 100 product ids. |
+| `collection_id` | UUID string \| null | No | - | Identifier of the collection. |
+| `tag` | string \| null | No | Min length 1; Max length 100 | For `tag`: the tag. |
+| `rule` | object \| null | No | - | Membership computed from product data: `all` conditions, or `any` of them. |
+| `rule.match` | enum string | No | One of: `all`, `any`; Default `"all"` | `all` (every condition must hold) or `any`. |
+| `rule.conditions` | array of object | Yes | Min 1 items; Max 10 items | 1 to 10 tests a product must pass. |
+| `rule.conditions[].field` | enum string | Yes | One of: `title`, `tag`, `option`, `price_minor`, `age_days`, `on_sale`, `available` | `title`, `tag`, `option`, `price_minor`, `age_days`, `on_sale` or `available`. |
+| `rule.conditions[].op` | enum string | Yes | One of: `contains`, `not_contains`, `equals`, `not_equals`, `starts_with`, `gte`, `lte`, `is` | Which comparison: text fields take `contains`, `not_contains`, `equals`, `starts_with` (`tag` takes `equals`/`not_equals`, `option` takes `equals`); numbers take `gte`/`lte`; booleans take `is`. |
+| `rule.conditions[].value` | string \| integer \| boolean | Yes | - | Text (1 to 100 characters), an integer, or true/false, depending on `field`. |
+| `rule.conditions[].name` | string \| null | No | Min length 1; Max length 100 | The option name; required for `option` conditions and not allowed otherwise. |
+| `confirm` | boolean | No | Default `false` | Required (`true`) for `all`. |
+| `count_orders` | boolean | No | Default `false` | Also count newly paid orders now instead of at the next scheduled run. |
+| `trending` | boolean | No | Default `false` | Also rebuild the trending list now. |
+
+**Example**
+
+```json
+{
+  "scope": "product",
+  "product_id": "550e8400-e29b-41d4-a716-446655440000",
+  "product_ids": null,
+  "collection_id": null,
+  "tag": null,
+  "rule": null,
+  "confirm": false,
+  "count_orders": false,
+  "trending": false
+}
+```
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "scope": "product",
+  "matched": 1,
+  "mode": "inline",
+  "recomputed": 0,
+  "pushed": 0,
+  "slow": 0,
+  "queued": 0,
+  "orders": null,
+  "trending": null
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `scope` | string | The scope that was refreshed. |
+| `matched` | integer | live products in the scope |
+| `mode` | enum string | `inline` (rebuilt during the request), `queued` (put at the front of the scheduled refresh), `none` or `skipped`. |
+| `recomputed` | integer | inline: lists rebuilt during this request |
+| `pushed` | integer | inline: neighbour lists that gained one of them |
+| `slow` | integer | inline: lists that timed out and were stored empty |
+| `queued` | integer | queued: lists put at the front of the scheduled refresh |
+| `orders` | object \| null | count_orders: what was counted, or why not |
+| `trending` | object \| null | trending: what was rebuilt, or why not |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `404` | No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one); No collection with this id or handle exists |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `collection_not_found` | 404 | null | - | No collection with this id or handle exists. |
+| `product_not_found` | 404 | null | - | No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one). |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### GET /recommendations/status
+
+How current recommendations are: how far orders are counted, when trending was last rebuilt, and how many live products still have no similar list (admin).
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+None. This route takes no path, query or body parameters.
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "counted_through": "2026-10-20T12:00:00Z",
+  "uncounted_orders": 1,
+  "trending_built_at": "2026-10-20T12:00:00Z",
+  "trending_stale": false,
+  "trending_listed": 20,
+  "live_products": 120,
+  "live_products_with_similar": 118,
+  "oldest_similar": "2026-10-20T12:00:00Z",
+  "products_with_sales_or_views": 80,
+  "pairs": 340,
+  "held_back_products": 1,
+  "refund_rate_average": 1.5,
+  "refunds_counted_through": "2026-10-20T12:00:00Z"
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `counted_through` | ISO 8601 UTC string \| null | Orders up to this time have been counted; null if none yet. |
+| `uncounted_orders` | integer | settled paid orders waiting to be counted (capped at 1000) |
+| `trending_built_at` | ISO 8601 UTC string \| null | UTC timestamp. |
+| `trending_stale` | boolean | True when the trending list is older than it should be. |
+| `trending_listed` | integer | Products on the trending list. |
+| `live_products` | integer | Live products. |
+| `live_products_with_similar` | integer | Live products that have a similar-products list. |
+| `oldest_similar` | ISO 8601 UTC string \| null | When the stalest similar list was built; null if none. |
+| `products_with_sales_or_views` | integer | Products with counters. |
+| `pairs` | integer | Bought-together pairs known. |
+| `held_back_products` | integer | kept out of recommendations for a high refund rate |
+| `refund_rate_average` | number | the catalog average that "unusually high" is measured against |
+| `refunds_counted_through` | ISO 8601 UTC string \| null | Refund decisions up to this time are folded in; null if none yet. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### GET /recommendations/quality
+
+Products with refunds, worst first by refund rate (admin).
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Query parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `held_back` | boolean \| null | No | - | `true` lists only products held back from recommendations for a high refund rate; `false` only the others; omit for all. |
+| `page` | integer | No | Min 1; Default `1` | 1-indexed page number. |
+| `page_size` | integer | No | Min 1; Max 100; Default `20` | Items per page. |
+
+**Pagination**
+
+This route returns a page of results. Send `page` (1-indexed) and `page_size` (default 20, max 100); a larger `page_size` is rejected with `422 validation_error`. `total` counts every matching record, not just this page, and `pages` is computed by the server: use it, do not derive it.
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "items": [
+    {
+      "product_id": "550e8400-e29b-41d4-a716-446655440000",
+      "handle": "sunset-over-hills-k3x9q2m7",
+      "title": "Sunset over hills",
+      "status": "active",
+      "units": 1.5,
+      "refunded": 1.5,
+      "raw_rate": 1.5,
+      "rate": 1.5,
+      "held_back": false
+    }
+  ],
+  "total": 1,
+  "page": 1,
+  "page_size": 20,
+  "pages": 1,
+  "average_rate": 0.03,
+  "thresholds": {
+    "min_units": 20,
+    "min_rate": 0.1,
+    "multiple_of_average": 3
+  }
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `items` | array of object | The records on this page. |
+| `items[].product_id` | UUID string | Identifier of the product. |
+| `items[].handle` | string | The product's public handle. |
+| `items[].title` | string | The product's name. |
+| `items[].status` | string | The product's status. |
+| `items[].units` | number | sold, faded with a 90 day half-life |
+| `items[].refunded` | number | refunded unit-equivalents (reason weighted), same fading |
+| `items[].raw_rate` | number | refunded / units |
+| `items[].rate` | number | smoothed toward the catalog average; this is what is judged |
+| `items[].held_back` | boolean | True when the product is kept out of recommendations for a high refund rate. |
+| `total` | integer | Count of all matching records, not just this page. |
+| `page` | integer | 1-indexed page number. |
+| `page_size` | integer | Items per page. |
+| `pages` | integer | Total number of pages. Use this value, do not compute it. |
+| `average_rate` | number | The catalog-wide refund rate that "unusually high" is measured against. |
+| `thresholds` | object | When a product is held back: all three at once. |
+| `thresholds.min_units` | integer | Minimum (faded) units sold before a product can be flagged. |
+| `thresholds.min_rate` | number | Minimum refunded share of sales. |
+| `thresholds.multiple_of_average` | integer | And at least this many times the catalog average. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### GET /products/{product_id}/quality
+
+One product's refund rate and where the refunds come from over the last `days` days: by reason, and by variant with units sold beside them (admin).
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Path parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `product_id` | UUID string | Yes | - | Identifier of the product. |
+
+Query parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `days` | integer | No | Min 7; Max 365; Default `180` | Look-back window in days, 7 to 365 (default 180). |
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "product_id": "550e8400-e29b-41d4-a716-446655440000",
+  "handle": "sunset-over-hills-k3x9q2m7",
+  "title": "Sunset over hills",
+  "units": 40.5,
+  "refunded": 3.0,
+  "raw_rate": 0.074,
+  "rate": 0.05,
+  "held_back": false,
+  "average_rate": 0.03,
+  "thresholds": {
+    "min_units": 20,
+    "min_rate": 0.1,
+    "multiple_of_average": 3
+  },
+  "days": 180,
+  "by_reason": [
+    {
+      "key": "defect",
+      "refunds": 2,
+      "units": 2.0
+    }
+  ],
+  "by_variant": [
+    {
+      "variant_id": "550e8400-e29b-41d4-a716-446655440000",
+      "title": "18x24",
+      "sold": 30,
+      "refunded": 2.0
+    }
+  ]
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `product_id` | UUID string | Identifier of the product. |
+| `handle` | string | The product's public handle. |
+| `title` | string | The product's name. |
+| `units` | number | Units sold, faded over time. |
+| `refunded` | number | Refunded unit-equivalents, reason weighted. |
+| `raw_rate` | number | Refunded share of sales before smoothing. |
+| `rate` | number | Smoothed toward the catalog average; this is the rate judged. |
+| `held_back` | boolean | True when held back. |
+| `average_rate` | number | The catalog-wide refund rate. |
+| `thresholds` | object | When a product is held back: all three at once. |
+| `thresholds.min_units` | integer | Minimum (faded) units sold before a product can be flagged. |
+| `thresholds.min_rate` | number | Minimum refunded share of sales. |
+| `thresholds.multiple_of_average` | integer | And at least this many times the catalog average. |
+| `days` | integer | Look-back window in days, 7 to 365 (default 180). |
+| `by_reason` | array of object | Approved refunds per reason. |
+| `by_reason[].key` | string | The refund reason (`defect`, `lost`, `preference`, `cancel_pre_production`). |
+| `by_reason[].refunds` | integer | approved refund requests |
+| `by_reason[].units` | number | refunded unit-equivalents (not reason weighted) |
+| `by_variant` | array of object | Sales and refunds per variant, worst first. |
+| `by_variant[].variant_id` | UUID string \| null | Identifier of the variant. |
+| `by_variant[].title` | string | The variant's name. |
+| `by_variant[].sold` | integer | Units sold. |
+| `by_variant[].refunded` | number | Refunded unit-equivalents. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `404` | No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one) |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `product_not_found` | 404 | null | - | No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one). |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### POST /products
+
+Admin: creates a draft product, optionally with its first variants.
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Body: `application/json`
+
+| Field | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `slug` | string | Yes | Min length 1; Max length 255; Pattern `^[a-z0-9]+(?:-[a-z0-9]+)*$` | Plain words for the URL, lower case with hyphens. Does not have to be unique; the public handle adds a unique `uid`. |
+| `title` | string | Yes | Min length 1; Max length 255 | Product name. |
+| `description` | string \| null | No | Max length 20000 | Up to 20,000 characters. |
+| `metafields` | object | No | - | Free-form object (up to 16 KiB). The keys `provider`, `sync`, `images_meta` and `version` belong to Printify sync and are refused. |
+| `variants` | array of object | No | Max 100 items | Initial variants (up to 100). SKUs are globally unique. |
+| `variants[].sku` | string | Yes | Min length 1; Max length 128 | Stock keeping unit, globally unique and immutable. |
+| `variants[].title` | string | Yes | Min length 1; Max length 255 | Variant name, e.g. `Large / Blue`. |
+| `variants[].price_minor` | integer | Yes | Min 1.0; Max 2147483647.0 | Price in minor units of USD, 1 to 2147483647. |
+| `variants[].compare_at_minor` | integer \| null | No | Min 0.0; Max 2147483647.0 | Optional "was" price; must be at least `price_minor`. |
+| `variants[].attributes` | object | No | - | Free-form object (up to 4 KiB), e.g. `{"Size": "L", "listed": true}`. Sync-owned keys (`provider`, `provider_variant_id`, `provider_enabled`, `provider_available`, `provider_price_minor`, `cost_minor`, `grams`, `express_eligible`, `economy_eligible`) are refused. |
+| `variants[].position` | integer | No | Min 0.0; Max 10000.0; Default `0` | Order among the product's variants, 0 to 10000; unique per product. |
+
+**Example**
+
+```json
+{
+  "slug": "sunset-over-hills",
+  "title": "Sunset over hills",
+  "description": "A calm evening landscape printed on matte poster paper.",
+  "metafields": {
+    "tags": [
+      "landscape",
+      "poster"
+    ]
+  },
+  "variants": [
+    {
+      "sku": "POSTER-18X24",
+      "title": "18x24",
+      "price_minor": 2500,
+      "compare_at_minor": null,
+      "attributes": {
+        "Size": "18x24",
+        "listed": true
+      },
+      "position": 0
+    }
+  ]
+}
+```
+
+**Response**
+
+`201` `application/json`
+
+```json
+{
+  "id": "550e8400-e29b-41d4-a716-446655440000",
+  "slug": "sunset-over-hills",
+  "uid": "k3x9q2m7",
+  "handle": "sunset-over-hills-k3x9q2m7",
+  "title": "Sunset over hills",
+  "description": "A calm evening landscape printed on matte poster paper.",
+  "status": "active",
+  "metafields": {
+    "tags": [
+      "landscape",
+      "poster"
+    ]
+  },
+  "variants": [
+    {
+      "id": "550e8400-e29b-41d4-a716-446655440000",
+      "product_id": "550e8400-e29b-41d4-a716-446655440000",
+      "sku": "POSTER-18X24",
+      "title": "18x24",
+      "price_minor": 2500,
+      "compare_at_minor": null,
+      "attributes": {
+        "Size": "18x24",
+        "listed": true
+      },
+      "position": 0,
+      "created_at": "2026-10-20T12:00:00Z",
+      "updated_at": "2026-10-20T12:00:00Z"
+    }
+  ],
+  "images": [
+    {
+      "id": "550e8400-e29b-41d4-a716-446655440000",
+      "product_id": "550e8400-e29b-41d4-a716-446655440000",
+      "variant_id": "550e8400-e29b-41d4-a716-446655440000",
+      "url": "https://cdn.example.com/products/sunset-front.jpg",
+      "alt": "Poster showing a sunset over rolling hills",
+      "position": 0,
+      "created_at": "2026-10-20T12:00:00Z",
+      "width": 2400,
+      "height": 3200,
+      "renditions": [
+        {
+          "width": 480,
+          "height": 640,
+          "url": "https://cdn.example.com/products/sunset-front-480.webp"
+        }
+      ]
+    }
+  ],
+  "has_artwork": true,
+  "artwork": [
+    {
+      "id": "550e8400-e29b-41d4-a716-446655440000",
+      "placement": "front",
+      "source": "own",
+      "content_type": "image/png",
+      "byte_size": 4200000,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "width_px": 4500,
+      "height_px": 5400,
+      "storage_key": "artworks/e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855.png",
+      "created_at": "2026-10-20T12:00:00Z",
+      "url": "https://example.com/path"
+    }
+  ],
+  "artwork_missing_placements": [],
+  "rating_avg": 4.7,
+  "rating_count": 12,
+  "created_at": "2026-10-20T12:00:00Z",
+  "updated_at": "2026-10-20T12:00:00Z"
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | UUID string | Stable identifier. |
+| `slug` | string | Plain words for the URL. |
+| `uid` | string | Eight-character id minted once; the part of the handle that identifies the product. |
+| `handle` | string | `<slug>-<uid>`, the canonical public path segment |
+| `title` | string | Product name. |
+| `description` | string \| null | Description; null when none. |
+| `status` | string | `draft`, `active` or `archived`. |
+| `metafields` | object | Free-form object, including `tags`, `options` and the size guide for imported products. Admins see all of it. |
+| `variants` | array of object | The product's variants. |
+| `variants[].id` | UUID string | Stable identifier. |
+| `variants[].product_id` | UUID string | Identifier of the product. |
+| `variants[].sku` | string | Stock keeping unit. Immutable. |
+| `variants[].title` | string | Variant name. |
+| `variants[].price_minor` | integer | Price in minor units of USD. |
+| `variants[].compare_at_minor` | integer \| null | Optional "was" price; null when none. |
+| `variants[].attributes` | object | Free-form object. Includes `listed` and, for Printify variants, sync-owned keys visible to admins only. |
+| `variants[].position` | integer | Order among the product's variants, 0 first. |
+| `variants[].created_at` | ISO 8601 UTC string | UTC timestamp. |
+| `variants[].updated_at` | ISO 8601 UTC string | UTC timestamp. |
+| `images` | array of object | Mockup images (not the print files). |
+| `images[].id` | UUID string | Stable identifier. |
+| `images[].product_id` | UUID string | Identifier of the product. |
+| `images[].variant_id` | UUID string \| null | Identifier of the variant. |
+| `images[].url` | string | The original image. |
+| `images[].alt` | string \| null | Alternative text; null when none. |
+| `images[].position` | integer | Order among the product's images, 0 first. |
+| `images[].created_at` | ISO 8601 UTC string | UTC timestamp. |
+| `images[].width` | integer \| null | Pixel width of the original; null if unknown. |
+| `images[].height` | integer \| null | Pixel height of the original; null if unknown. |
+| `images[].renditions` | array of object | Resized WebP copies, smallest first, filled in shortly after the image is added. Use them for `srcset` and fall back to `url` while the list is empty. |
+| `images[].renditions[].width` | integer | Pixel width. |
+| `images[].renditions[].height` | integer | Pixel height. |
+| `images[].renditions[].url` | string | Address of this size. |
+| `has_artwork` | boolean | True when the product has at least one print file. Admin views only. |
+| `artwork` | array of object | The current print file per position. Admin views only. |
+| `artwork[].id` | UUID string | Stable identifier. |
+| `artwork[].placement` | string | Print position, e.g. `front`. |
+| `artwork[].source` | string | "admin" (uploaded here) or "printify" (fetched by sync) |
+| `artwork[].content_type` | string | MIME type of the file. |
+| `artwork[].byte_size` | integer | File size in bytes. |
+| `artwork[].sha256` | string | Content hash of the file. |
+| `artwork[].width_px` | integer \| null | Pixel width; null for PDFs. |
+| `artwork[].height_px` | integer \| null | Pixel height; null for PDFs. |
+| `artwork[].storage_key` | string | Where the file lives in storage. |
+| `artwork[].created_at` | ISO 8601 UTC string | UTC timestamp. |
+| `artwork[].url` | string \| null | Short-lived signed link to the print file; None when storage is not configured. |
+| `artwork_missing_placements` | array of string | Print positions Printify has a design on that we hold no file for. Admin views only. |
+| `rating_avg` | number \| null | Average of approved reviews; null until one is approved. |
+| `rating_count` | integer | Number of approved reviews. |
+| `created_at` | ISO 8601 UTC string | UTC timestamp. |
+| `updated_at` | ISO 8601 UTC string | UTC timestamp. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `201` | Created |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `409` | A variant SKU or position collides with another variant of the product (including two in one request) |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `variant_conflict` | 409 | null | - | A variant SKU or position collides with another variant of the product (including two in one request). |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+**Notes**
+
+Every admin write in this domain is recorded in the audit log with the admin, the target and the field names changed (never values). SKUs are globally unique and variant positions are unique per product; a collision is `409 variant_conflict`, including two variants with the same SKU in one request.
+
+### GET /products
+
+`artwork=missing|present` (admin only) filters by whether the product has any print file.
+
+**Access:** Public (no token)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Query parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `artwork` | enum string \| null | No | One of: `present`, `missing` | Admin only. `missing` keeps products with no print file at all; `present` keeps products with at least one. A non-admin sending it gets `403 admin_required`. |
+| `page` | integer | No | Min 1; Default `1` | 1-indexed page number. |
+| `page_size` | integer | No | Min 1; Max 100; Default `20` | Items per page. |
+| `currency` | string | No | Default `"USD"` | ISO 4217 currency code. |
+
+**Pagination**
+
+This route returns a page of results. Send `page` (1-indexed) and `page_size` (default 20, max 100); a larger `page_size` is rejected with `422 validation_error`. `total` counts every matching record, not just this page, and `pages` is computed by the server: use it, do not derive it.
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "items": [
+    {
+      "id": "550e8400-e29b-41d4-a716-446655440000",
+      "slug": "sunset-over-hills",
+      "uid": "k3x9q2m7",
+      "handle": "sunset-over-hills-k3x9q2m7",
+      "title": "Sunset over hills",
+      "description": "A calm evening landscape printed on matte poster paper.",
+      "status": "active",
+      "metafields": {
+        "tags": [
+          "landscape",
+          "poster"
+        ]
+      },
+      "variants": [
+        {
+          "id": null,
+          "product_id": null,
+          "sku": "POSTER-18X24",
+          "title": "18x24",
+          "price_minor": 2500,
+          "compare_at_minor": null,
+          "attributes": {
+            "Size": "18x24",
+            "listed": true
+          },
+          "position": 0,
+          "created_at": null,
+          "updated_at": null
+        }
+      ],
+      "images": [
+        {
+          "id": null,
+          "product_id": null,
+          "variant_id": null,
+          "url": "https://cdn.example.com/products/sunset-front.jpg",
+          "alt": "Poster showing a sunset over rolling hills",
+          "position": 0,
+          "created_at": null,
+          "width": 2400,
+          "height": 3200,
+          "renditions": [
+            {
+              "width": 480,
+              "height": 640,
+              "url": "https://cdn.example.com/products/sunset-front-480.webp"
+            }
+          ]
+        }
+      ],
+      "has_artwork": true,
+      "artwork": [
+        {
+          "id": null,
+          "placement": "front",
+          "source": "own",
+          "content_type": "image/png",
+          "byte_size": 4200000,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "width_px": 4500,
+          "height_px": 5400,
+          "storage_key": "artworks/e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855.png",
+          "created_at": null,
+          "url": null
+        }
+      ],
+      "artwork_missing_placements": [],
+      "rating_avg": 4.7,
+      "rating_count": 12,
+      "created_at": "2026-10-20T12:00:00Z",
+      "updated_at": "2026-10-20T12:00:00Z"
+    }
+  ],
+  "total": 1,
+  "page": 1,
+  "page_size": 20,
+  "pages": 1
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `items` | array of object | The records on this page. |
+| `total` | integer | Count of all matching records, not just this page. |
+| `page` | integer | 1-indexed page number. |
+| `page_size` | integer | Items per page. |
+| `pages` | integer | Total number of pages. Use this value, do not compute it. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `403` | The filter is only available to admins |
+| `422` | A field failed validation |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `admin_required` | 403 | null | - | The filter is only available to admins. |
+| `validation_error` | 422 | null | - | A field failed validation. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### GET /search
+
+Search products by words, with filters, sorting and optional facet counts.
+
+**Access:** Public (no token)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Query parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `q` | string \| null | No | Max length 200 | The words to search for (up to 200 characters, cleaned and cut at 100). Supports `"phrases"`, `-exclusions`, `or`, prefixes and synonyms. Omit to list products newest first. |
+| `tag` | array of string | No | Default `[]` | Repeat the parameter (up to 4); the product must have every tag given. |
+| `option` | array of string | No | Default `[]` | Repeat the parameter (up to 3) as `Name:Value`, e.g. `Size:Large`; a buyable variant must have that option value. |
+| `min_price` | integer \| null | No | Min 0; Max 2147483647 | Lowest price in the asked `currency`, in minor units, judged on the cheapest buyable variant. |
+| `max_price` | integer \| null | No | Min 0; Max 2147483647 | Highest price in the asked `currency`, in minor units, judged on the cheapest buyable variant. |
+| `on_sale` | boolean \| null | No | - | `true` keeps products with a buyable variant whose compare-at price is above its price; `false` the others. |
+| `available` | boolean \| null | No | - | `true` keeps products with at least one variant that can be bought now; `false` the others. |
+| `min_rating` | number \| null | No | Min 1; Max 5 | 1 to 5. Keeps products whose approved-review average is at least this, counting only products with at least 3 approved reviews. |
+| `sort` | enum string | No | One of: `relevance`, `newest`, `price_asc`, `price_desc`, `rating`; Default `"relevance"` | `relevance` (default), `newest`, `price_asc`, `price_desc` or `rating`. Products with no buyable price sort last; for `rating`, products without enough reviews sort last. |
+| `facets` | boolean | No | Default `false` | `true` adds `facets` counted over everything matched, not just this page. |
+| `status` | enum string \| null | No | One of: `draft`, `active`, `archived` | Admin only: list products in this status (`draft`, `active`, `archived`) instead of live ones. A non-admin gets `403 admin_required`. |
+| `page` | integer | No | Min 1; Default `1` | 1-indexed page number. |
+| `page_size` | integer | No | Min 1; Max 100; Default `20` | Items per page. |
+| `currency` | string | No | Default `"USD"` | ISO 4217 currency code. |
+
+**Pagination**
+
+This route returns a page of results. Send `page` (1-indexed) and `page_size` (default 20, max 100); a larger `page_size` is rejected with `422 validation_error`. `total` counts every matching record, not just this page, and `pages` is computed by the server: use it, do not derive it.
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "items": [
+    {
+      "id": "550e8400-e29b-41d4-a716-446655440000",
+      "slug": "sunset-over-hills",
+      "uid": "k3x9q2m7",
+      "handle": "sunset-over-hills-k3x9q2m7",
+      "title": "Sunset over hills",
+      "description": "A calm evening landscape printed on matte poster paper.",
+      "status": "active",
+      "metafields": {
+        "tags": [
+          "landscape",
+          "poster"
+        ]
+      },
+      "variants": [
+        {
+          "id": null,
+          "product_id": null,
+          "sku": "POSTER-18X24",
+          "title": "18x24",
+          "price_minor": 2500,
+          "compare_at_minor": null,
+          "attributes": {
+            "Size": "18x24",
+            "listed": true
+          },
+          "position": 0,
+          "created_at": null,
+          "updated_at": null
+        }
+      ],
+      "images": [
+        {
+          "id": null,
+          "product_id": null,
+          "variant_id": null,
+          "url": "https://cdn.example.com/products/sunset-front.jpg",
+          "alt": "Poster showing a sunset over rolling hills",
+          "position": 0,
+          "created_at": null,
+          "width": 2400,
+          "height": 3200,
+          "renditions": [
+            {
+              "width": 480,
+              "height": 640,
+              "url": "https://cdn.example.com/products/sunset-front-480.webp"
+            }
+          ]
+        }
+      ],
+      "has_artwork": true,
+      "artwork": [
+        {
+          "id": null,
+          "placement": "front",
+          "source": "own",
+          "content_type": "image/png",
+          "byte_size": 4200000,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "width_px": 4500,
+          "height_px": 5400,
+          "storage_key": "artworks/e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855.png",
+          "created_at": null,
+          "url": null
+        }
+      ],
+      "artwork_missing_placements": [],
+      "rating_avg": 4.7,
+      "rating_count": 12,
+      "created_at": "2026-10-20T12:00:00Z",
+      "updated_at": "2026-10-20T12:00:00Z"
+    }
+  ],
+  "total": 1,
+  "page": 1,
+  "page_size": 20,
+  "pages": 1,
+  "query": "sunset poster",
+  "sort": "relevance",
+  "fuzzy": false,
+  "suggestion": null,
+  "facets": null
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `items` | array of object | The records on this page. |
+| `total` | integer | Count of all matching records, not just this page. |
+| `page` | integer | 1-indexed page number. |
+| `page_size` | integer | Items per page. |
+| `pages` | integer | Total number of pages. Use this value, do not compute it. |
+| `query` | string | The cleaned query that was run. |
+| `sort` | string | `relevance` (default), `newest`, `price_asc`, `price_desc` or `rating`. Products with no buyable price sort last; for `rating`, products without enough reviews sort last. |
+| `fuzzy` | boolean | True when nothing matched exactly and these are the close matches (typo tolerance). |
+| `suggestion` | string \| null | The corrected query when it is clear what was meant; null otherwise. |
+| `facets` | object \| null | `true` adds `facets` counted over everything matched, not just this page. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `403` | The filter is only available to admins |
+| `422` | The requested currency has no fresh exchange rate, so prices cannot be shown in it; The search filters are not valid: too many tags or options, an `option` that is not `Name:Value`, a blank tag, or `min_price` above `max_price` |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `admin_required` | 403 | null | - | The filter is only available to admins. |
+| `currency_unavailable` | 422 | null | - | The requested currency has no fresh exchange rate, so prices cannot be shown in it. |
+| `invalid_search_filter` | 422 | null | - | The search filters are not valid: too many tags or options, an `option` that is not `Name:Value`, a blank tag, or `min_price` above `max_price`. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+**Notes**
+
+Full-text search that runs in the database. Words are matched in the title (weighted most), tags, then description. If nothing matches exactly the close matches are returned with `fuzzy: true` and, when it is clear what was meant, a corrected `suggestion`. A currency with no fresh exchange rate prices nothing: price filters are refused with `422 currency_unavailable`. Each first-page public search adds one to an anonymous (day, term) count; nothing about the searcher is stored. Debounce as-you-type calls.
+
+### GET /suggest
+
+As-you-type suggestions: live products whose title or tags contain the text, and popular searches that start with it.
+
+**Access:** Public (no token)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Query parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `q` | string | No | Max length 200; Default `""` | The text typed so far. |
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "query": "sun",
+  "queries": [
+    "sunset poster"
+  ],
+  "products": [
+    {
+      "title": "Sunset over hills",
+      "slug": "sunset-over-hills",
+      "handle": "sunset-over-hills-k3x9q2m7"
+    }
+  ]
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `query` | string | The text asked about. |
+| `queries` | array of string | Up to 5 popular searches that start with the text. |
+| `products` | array of object | Up to 8 live products whose title or tags contain the text. |
+| `products[].title` | string | Product name. |
+| `products[].slug` | string | Plain words for the URL. |
+| `products[].handle` | string | Canonical public path segment. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+**Notes**
+
+Nothing is counted or remembered. A past search is offered only after 5 or more searches that mostly found results.
+
+### GET /search/insights
+
+What shoppers search for and what finds nothing, over the last `days` (admin).
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Query parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `days` | integer | No | Min 1; Max 730; Default `30` | Look-back window in days, 1 to 730 (default 30). |
+| `limit` | integer | No | Min 1; Max 200; Default `50` | Terms per list, 1 to 200 (default 50). |
+| `min_count` | integer | No | Min 1; Max 1000; Default `2` | Terms searched fewer times than this are left out, so a one-off query is never shown (default 2). |
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "days": 30,
+  "min_count": 2,
+  "searches": 420,
+  "zero_result_searches": 18,
+  "distinct_terms": 96,
+  "top": [
+    {
+      "term": "sunset poster",
+      "searches": 34,
+      "zero_results": 0
+    }
+  ],
+  "zero_results": [
+    {
+      "term": "neon sign",
+      "searches": 6,
+      "zero_results": 6
+    }
+  ]
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `days` | integer | Look-back window in days, 1 to 730 (default 30). |
+| `min_count` | integer | Terms searched fewer times than this are left out, so a one-off query is never shown (default 2). |
+| `searches` | integer | All counted searches in the window, including terms below the threshold. |
+| `zero_result_searches` | integer | Searches that found nothing. |
+| `distinct_terms` | integer | Different terms searched. |
+| `top` | array of object | Most searched terms. |
+| `top[].term` | string | The cleaned term (words only, lower case). |
+| `top[].searches` | integer | How many times it was searched. |
+| `top[].zero_results` | integer | How many of those found nothing. |
+| `zero_results` | array of object | Terms that found nothing most often. |
+| `zero_results[].term` | string | The cleaned term (words only, lower case). |
+| `zero_results[].searches` | integer | How many times it was searched. |
+| `zero_results[].zero_results` | integer | How many of those found nothing. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### GET /products/handle/{handle}
+
+Returns a product by its public handle; admins get the full record, everyone else only an active product in the storefront view.
+
+**Access:** Public (no token)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Path parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `handle` | string | Yes | - | The public handle `<slug>-<uid>`. Only the uid (the text after the last hyphen) identifies the product; the slug in front is ignored. |
+
+Query parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `currency` | string | No | Default `"USD"` | ISO 4217 currency code. |
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "id": "550e8400-e29b-41d4-a716-446655440000",
+  "slug": "sunset-over-hills",
+  "uid": "k3x9q2m7",
+  "handle": "sunset-over-hills-k3x9q2m7",
+  "title": "Sunset over hills",
+  "description": "A calm evening landscape printed on matte poster paper.",
+  "status": "active",
+  "metafields": {
+    "tags": [
+      "landscape",
+      "poster"
+    ]
+  },
+  "variants": [
+    {
+      "id": "550e8400-e29b-41d4-a716-446655440000",
+      "product_id": "550e8400-e29b-41d4-a716-446655440000",
+      "sku": "POSTER-18X24",
+      "title": "18x24",
+      "price_minor": 2500,
+      "compare_at_minor": null,
+      "attributes": {
+        "Size": "18x24",
+        "listed": true
+      },
+      "position": 0,
+      "created_at": "2026-10-20T12:00:00Z",
+      "updated_at": "2026-10-20T12:00:00Z"
+    }
+  ],
+  "images": [
+    {
+      "id": "550e8400-e29b-41d4-a716-446655440000",
+      "product_id": "550e8400-e29b-41d4-a716-446655440000",
+      "variant_id": "550e8400-e29b-41d4-a716-446655440000",
+      "url": "https://cdn.example.com/products/sunset-front.jpg",
+      "alt": "Poster showing a sunset over rolling hills",
+      "position": 0,
+      "created_at": "2026-10-20T12:00:00Z",
+      "width": 2400,
+      "height": 3200,
+      "renditions": [
+        {
+          "width": 480,
+          "height": 640,
+          "url": "https://cdn.example.com/products/sunset-front-480.webp"
+        }
+      ]
+    }
+  ],
+  "has_artwork": true,
+  "artwork": [
+    {
+      "id": "550e8400-e29b-41d4-a716-446655440000",
+      "placement": "front",
+      "source": "own",
+      "content_type": "image/png",
+      "byte_size": 4200000,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "width_px": 4500,
+      "height_px": 5400,
+      "storage_key": "artworks/e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855.png",
+      "created_at": "2026-10-20T12:00:00Z",
+      "url": "https://example.com/path"
+    }
+  ],
+  "artwork_missing_placements": [],
+  "rating_avg": 4.7,
+  "rating_count": 12,
+  "created_at": "2026-10-20T12:00:00Z",
+  "updated_at": "2026-10-20T12:00:00Z"
+}
+```
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `404` | No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one) |
+| `422` | The search filters are not valid: too many tags or options, an `option` that is not `Name:Value`, a blank tag, or `min_price` above `max_price` |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `product_not_found` | 404 | null | - | No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one). |
+| `invalid_search_filter` | 422 | null | - | The search filters are not valid: too many tags or options, an `option` that is not `Name:Value`, a blank tag, or `min_price` above `max_price`. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+**Notes**
+
+The 404 carries what a "this page does not exist" view needs: `error.meta.search_query` (the handle's words without the uid, ready for the search box; null when no words are left) and `error.meta.related` (the first 8 results of that search, storefront view, live products only). Drafts and archived items answer exactly like a missing one. The response's `handle` is canonical: when it differs from the path you asked for, redirect the visitor (301) to it. The API itself never redirects.
+
+### GET /products/handle/{handle}/storefront
+
+Customer-safe view: options/size_guide/variants/images only.
+
+**Access:** Public (no token)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Path parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `handle` | string | Yes | - | The public handle `<slug>-<uid>`. Only the uid identifies the product. |
+
+Query parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `currency` | string | No | Default `"USD"` | ISO 4217 currency code. |
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "id": "550e8400-e29b-41d4-a716-446655440000",
+  "slug": "sunset-over-hills",
+  "uid": "a1b2c3",
+  "handle": "sunset-over-hills-a1b2c3",
+  "title": "Sunset over hills",
+  "description": "A framed print.",
+  "status": "active",
+  "rating_avg": 4.8,
+  "rating_count": 12,
+  "options": [
+    {
+      "name": "Size",
+      "values": [
+        {
+          "title": "18x24"
+        }
+      ]
+    }
+  ],
+  "size_guide": null,
+  "currency": "USD",
+  "available": true,
+  "price_from_minor": 2500,
+  "variants": [
+    {
+      "id": "550e8400-e29b-41d4-a716-446655440000",
+      "sku": "POSTER-18X24",
+      "title": "18x24",
+      "price_minor": 2500,
+      "compare_at_minor": null,
+      "options": {
+        "Size": "18x24"
+      },
+      "position": 1,
+      "available": true,
+      "unavailable_reason": null
+    }
+  ],
+  "images": [
+    {
+      "url": "https://cdn.example.com/p/1.jpg",
+      "alt": "Front view",
+      "position": 1,
+      "width": 1200,
+      "height": 1600,
+      "renditions": []
+    }
+  ]
+}
+```
+
+The customer-safe view of an active product: no provider ids, cost or sync internals.
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | UUID string | Stable identifier. |
+| `slug` | string | Product slug. Mutable; use `handle` or `id` for links. |
+| `uid` | string | Short unique suffix of the handle. |
+| `handle` | string | URL handle, `<slug>-<uid>`. |
+| `title` | string | Product title. |
+| `description` | string \| null | Product description. |
+| `status` | string | Always `active` here. |
+| `rating_avg` | number \| null | Average review rating; null with no reviews. |
+| `rating_count` | integer | Number of approved reviews. |
+| `options` | array of object | Option groups `{name, values: [{title, ...}]}`; only values a listed variant still uses. |
+| `size_guide` | object \| null | Size guide, when the product has one. |
+| `currency` | string | Currency of every price in this response. |
+| `available` | boolean | True when at least one variant can be bought now. |
+| `price_from_minor` | integer \| null | Lowest price among available variants; null when none is available. |
+| `variants` | array of object | Listed variants, ordered by `position`: `{id, sku, title, price_minor, compare_at_minor, options, position, available, unavailable_reason}`. `price_minor` is null when the currency has no fresh rate. |
+| `images` | array of object | Images ordered by `position`: `{url, alt, position, width, height, renditions}`. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `404` | No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one) |
+| `422` | The search filters are not valid: too many tags or options, an `option` that is not `Name:Value`, a blank tag, or `min_price` above `max_price` |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `product_not_found` | 404 | null | - | No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one). |
+| `invalid_search_filter` | 422 | null | - | The search filters are not valid: too many tags or options, an `option` that is not `Name:Value`, a blank tag, or `min_price` above `max_price`. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### GET /products/{product_id}
+
+Returns a product by id; admins get the full record, everyone else only an active product in the storefront view.
+
+**Access:** Public (no token)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Path parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `product_id` | UUID string | Yes | - | Identifier of the product. |
+
+Query parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `currency` | string | No | Default `"USD"` | ISO 4217 currency code. |
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "id": "550e8400-e29b-41d4-a716-446655440000",
+  "slug": "sunset-over-hills",
+  "uid": "k3x9q2m7",
+  "handle": "sunset-over-hills-k3x9q2m7",
+  "title": "Sunset over hills",
+  "description": "A calm evening landscape printed on matte poster paper.",
+  "status": "active",
+  "metafields": {
+    "tags": [
+      "landscape",
+      "poster"
+    ]
+  },
+  "variants": [
+    {
+      "id": "550e8400-e29b-41d4-a716-446655440000",
+      "product_id": "550e8400-e29b-41d4-a716-446655440000",
+      "sku": "POSTER-18X24",
+      "title": "18x24",
+      "price_minor": 2500,
+      "compare_at_minor": null,
+      "attributes": {
+        "Size": "18x24",
+        "listed": true
+      },
+      "position": 0,
+      "created_at": "2026-10-20T12:00:00Z",
+      "updated_at": "2026-10-20T12:00:00Z"
+    }
+  ],
+  "images": [
+    {
+      "id": "550e8400-e29b-41d4-a716-446655440000",
+      "product_id": "550e8400-e29b-41d4-a716-446655440000",
+      "variant_id": "550e8400-e29b-41d4-a716-446655440000",
+      "url": "https://cdn.example.com/products/sunset-front.jpg",
+      "alt": "Poster showing a sunset over rolling hills",
+      "position": 0,
+      "created_at": "2026-10-20T12:00:00Z",
+      "width": 2400,
+      "height": 3200,
+      "renditions": [
+        {
+          "width": 480,
+          "height": 640,
+          "url": "https://cdn.example.com/products/sunset-front-480.webp"
+        }
+      ]
+    }
+  ],
+  "has_artwork": true,
+  "artwork": [
+    {
+      "id": "550e8400-e29b-41d4-a716-446655440000",
+      "placement": "front",
+      "source": "own",
+      "content_type": "image/png",
+      "byte_size": 4200000,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "width_px": 4500,
+      "height_px": 5400,
+      "storage_key": "artworks/e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855.png",
+      "created_at": "2026-10-20T12:00:00Z",
+      "url": "https://example.com/path"
+    }
+  ],
+  "artwork_missing_placements": [],
+  "rating_avg": 4.7,
+  "rating_count": 12,
+  "created_at": "2026-10-20T12:00:00Z",
+  "updated_at": "2026-10-20T12:00:00Z"
+}
+```
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `404` | No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one) |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `product_not_found` | 404 | null | - | No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one). |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### PATCH /products/{product_id}
+
+Admin: edits a product's slug, title, description or metafields; only the fields sent change.
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Path parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `product_id` | UUID string | Yes | - | Identifier of the product. |
+
+Body: `application/json`
+
+| Field | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `slug` | string \| null | No | Min length 1; Max length 255; Pattern `^[a-z0-9]+(?:-[a-z0-9]+)*$` | New words for the URL; the uid keeps every old link working. |
+| `title` | string \| null | No | Min length 1; Max length 255 | New name. |
+| `description` | string \| null | No | Max length 20000 | Send `null` to clear it; omit to leave it. |
+| `metafields` | object \| null | No | - | Top-level merge: keys sent are set, a key sent as `null` is deleted, keys omitted are kept. |
+
+**Example**
+
+```json
+{
+  "slug": null,
+  "title": "Sunset over the hills",
+  "description": null,
+  "metafields": {
+    "tags": [
+      "landscape"
+    ]
+  }
+}
+```
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "id": "550e8400-e29b-41d4-a716-446655440000",
+  "slug": "sunset-over-hills",
+  "uid": "k3x9q2m7",
+  "handle": "sunset-over-hills-k3x9q2m7",
+  "title": "Sunset over hills",
+  "description": "A calm evening landscape printed on matte poster paper.",
+  "status": "active",
+  "metafields": {
+    "tags": [
+      "landscape",
+      "poster"
+    ]
+  },
+  "variants": [
+    {
+      "id": "550e8400-e29b-41d4-a716-446655440000",
+      "product_id": "550e8400-e29b-41d4-a716-446655440000",
+      "sku": "POSTER-18X24",
+      "title": "18x24",
+      "price_minor": 2500,
+      "compare_at_minor": null,
+      "attributes": {
+        "Size": "18x24",
+        "listed": true
+      },
+      "position": 0,
+      "created_at": "2026-10-20T12:00:00Z",
+      "updated_at": "2026-10-20T12:00:00Z"
+    }
+  ],
+  "images": [
+    {
+      "id": "550e8400-e29b-41d4-a716-446655440000",
+      "product_id": "550e8400-e29b-41d4-a716-446655440000",
+      "variant_id": "550e8400-e29b-41d4-a716-446655440000",
+      "url": "https://cdn.example.com/products/sunset-front.jpg",
+      "alt": "Poster showing a sunset over rolling hills",
+      "position": 0,
+      "created_at": "2026-10-20T12:00:00Z",
+      "width": 2400,
+      "height": 3200,
+      "renditions": [
+        {
+          "width": 480,
+          "height": 640,
+          "url": "https://cdn.example.com/products/sunset-front-480.webp"
+        }
+      ]
+    }
+  ],
+  "has_artwork": true,
+  "artwork": [
+    {
+      "id": "550e8400-e29b-41d4-a716-446655440000",
+      "placement": "front",
+      "source": "own",
+      "content_type": "image/png",
+      "byte_size": 4200000,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "width_px": 4500,
+      "height_px": 5400,
+      "storage_key": "artworks/e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855.png",
+      "created_at": "2026-10-20T12:00:00Z",
+      "url": "https://example.com/path"
+    }
+  ],
+  "artwork_missing_placements": [],
+  "rating_avg": 4.7,
+  "rating_count": 12,
+  "created_at": "2026-10-20T12:00:00Z",
+  "updated_at": "2026-10-20T12:00:00Z"
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | UUID string | Stable identifier. |
+| `slug` | string | Plain words for the URL. |
+| `uid` | string | Eight-character id minted once; the part of the handle that identifies the product. |
+| `handle` | string | `<slug>-<uid>`, the canonical public path segment |
+| `title` | string | Product name. |
+| `description` | string \| null | Description; null when none. |
+| `status` | string | `draft`, `active` or `archived`. |
+| `metafields` | object | Free-form object, including `tags`, `options` and the size guide for imported products. Admins see all of it. |
+| `variants` | array of object | The product's variants. |
+| `variants[].id` | UUID string | Stable identifier. |
+| `variants[].product_id` | UUID string | Identifier of the product. |
+| `variants[].sku` | string | Stock keeping unit. Immutable. |
+| `variants[].title` | string | Variant name. |
+| `variants[].price_minor` | integer | Price in minor units of USD. |
+| `variants[].compare_at_minor` | integer \| null | Optional "was" price; null when none. |
+| `variants[].attributes` | object | Free-form object. Includes `listed` and, for Printify variants, sync-owned keys visible to admins only. |
+| `variants[].position` | integer | Order among the product's variants, 0 first. |
+| `variants[].created_at` | ISO 8601 UTC string | UTC timestamp. |
+| `variants[].updated_at` | ISO 8601 UTC string | UTC timestamp. |
+| `images` | array of object | Mockup images (not the print files). |
+| `images[].id` | UUID string | Stable identifier. |
+| `images[].product_id` | UUID string | Identifier of the product. |
+| `images[].variant_id` | UUID string \| null | Identifier of the variant. |
+| `images[].url` | string | The original image. |
+| `images[].alt` | string \| null | Alternative text; null when none. |
+| `images[].position` | integer | Order among the product's images, 0 first. |
+| `images[].created_at` | ISO 8601 UTC string | UTC timestamp. |
+| `images[].width` | integer \| null | Pixel width of the original; null if unknown. |
+| `images[].height` | integer \| null | Pixel height of the original; null if unknown. |
+| `images[].renditions` | array of object | Resized WebP copies, smallest first, filled in shortly after the image is added. Use them for `srcset` and fall back to `url` while the list is empty. |
+| `images[].renditions[].width` | integer | Pixel width. |
+| `images[].renditions[].height` | integer | Pixel height. |
+| `images[].renditions[].url` | string | Address of this size. |
+| `has_artwork` | boolean | True when the product has at least one print file. Admin views only. |
+| `artwork` | array of object | The current print file per position. Admin views only. |
+| `artwork[].id` | UUID string | Stable identifier. |
+| `artwork[].placement` | string | Print position, e.g. `front`. |
+| `artwork[].source` | string | "admin" (uploaded here) or "printify" (fetched by sync) |
+| `artwork[].content_type` | string | MIME type of the file. |
+| `artwork[].byte_size` | integer | File size in bytes. |
+| `artwork[].sha256` | string | Content hash of the file. |
+| `artwork[].width_px` | integer \| null | Pixel width; null for PDFs. |
+| `artwork[].height_px` | integer \| null | Pixel height; null for PDFs. |
+| `artwork[].storage_key` | string | Where the file lives in storage. |
+| `artwork[].created_at` | ISO 8601 UTC string | UTC timestamp. |
+| `artwork[].url` | string \| null | Short-lived signed link to the print file; None when storage is not configured. |
+| `artwork_missing_placements` | array of string | Print positions Printify has a design on that we hold no file for. Admin views only. |
+| `rating_avg` | number \| null | Average of approved reviews; null until one is approved. |
+| `rating_count` | integer | Number of approved reviews. |
+| `created_at` | ISO 8601 UTC string | UTC timestamp. |
+| `updated_at` | ISO 8601 UTC string | UTC timestamp. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `404` | No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one) |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `product_not_found` | 404 | null | - | No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one). |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### POST /products/{product_id}/publish
+
+Admin: makes a draft product live, after checking that every variant that would be sold can be fulfilled and does not lose money.
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Path parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `product_id` | UUID string | Yes | - | Identifier of the product. |
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "id": "550e8400-e29b-41d4-a716-446655440000",
+  "slug": "sunset-over-hills",
+  "uid": "k3x9q2m7",
+  "handle": "sunset-over-hills-k3x9q2m7",
+  "title": "Sunset over hills",
+  "description": "A calm evening landscape printed on matte poster paper.",
+  "status": "active",
+  "metafields": {
+    "tags": [
+      "landscape",
+      "poster"
+    ]
+  },
+  "variants": [
+    {
+      "id": "550e8400-e29b-41d4-a716-446655440000",
+      "product_id": "550e8400-e29b-41d4-a716-446655440000",
+      "sku": "POSTER-18X24",
+      "title": "18x24",
+      "price_minor": 2500,
+      "compare_at_minor": null,
+      "attributes": {
+        "Size": "18x24",
+        "listed": true
+      },
+      "position": 0,
+      "created_at": "2026-10-20T12:00:00Z",
+      "updated_at": "2026-10-20T12:00:00Z"
+    }
+  ],
+  "images": [
+    {
+      "id": "550e8400-e29b-41d4-a716-446655440000",
+      "product_id": "550e8400-e29b-41d4-a716-446655440000",
+      "variant_id": "550e8400-e29b-41d4-a716-446655440000",
+      "url": "https://cdn.example.com/products/sunset-front.jpg",
+      "alt": "Poster showing a sunset over rolling hills",
+      "position": 0,
+      "created_at": "2026-10-20T12:00:00Z",
+      "width": 2400,
+      "height": 3200,
+      "renditions": [
+        {
+          "width": 480,
+          "height": 640,
+          "url": "https://cdn.example.com/products/sunset-front-480.webp"
+        }
+      ]
+    }
+  ],
+  "has_artwork": true,
+  "artwork": [
+    {
+      "id": "550e8400-e29b-41d4-a716-446655440000",
+      "placement": "front",
+      "source": "own",
+      "content_type": "image/png",
+      "byte_size": 4200000,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "width_px": 4500,
+      "height_px": 5400,
+      "storage_key": "artworks/e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855.png",
+      "created_at": "2026-10-20T12:00:00Z",
+      "url": "https://example.com/path"
+    }
+  ],
+  "artwork_missing_placements": [],
+  "rating_avg": 4.7,
+  "rating_count": 12,
+  "created_at": "2026-10-20T12:00:00Z",
+  "updated_at": "2026-10-20T12:00:00Z"
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | UUID string | Stable identifier. |
+| `slug` | string | Plain words for the URL. |
+| `uid` | string | Eight-character id minted once; the part of the handle that identifies the product. |
+| `handle` | string | `<slug>-<uid>`, the canonical public path segment |
+| `title` | string | Product name. |
+| `description` | string \| null | Description; null when none. |
+| `status` | string | `draft`, `active` or `archived`. |
+| `metafields` | object | Free-form object, including `tags`, `options` and the size guide for imported products. Admins see all of it. |
+| `variants` | array of object | The product's variants. |
+| `variants[].id` | UUID string | Stable identifier. |
+| `variants[].product_id` | UUID string | Identifier of the product. |
+| `variants[].sku` | string | Stock keeping unit. Immutable. |
+| `variants[].title` | string | Variant name. |
+| `variants[].price_minor` | integer | Price in minor units of USD. |
+| `variants[].compare_at_minor` | integer \| null | Optional "was" price; null when none. |
+| `variants[].attributes` | object | Free-form object. Includes `listed` and, for Printify variants, sync-owned keys visible to admins only. |
+| `variants[].position` | integer | Order among the product's variants, 0 first. |
+| `variants[].created_at` | ISO 8601 UTC string | UTC timestamp. |
+| `variants[].updated_at` | ISO 8601 UTC string | UTC timestamp. |
+| `images` | array of object | Mockup images (not the print files). |
+| `images[].id` | UUID string | Stable identifier. |
+| `images[].product_id` | UUID string | Identifier of the product. |
+| `images[].variant_id` | UUID string \| null | Identifier of the variant. |
+| `images[].url` | string | The original image. |
+| `images[].alt` | string \| null | Alternative text; null when none. |
+| `images[].position` | integer | Order among the product's images, 0 first. |
+| `images[].created_at` | ISO 8601 UTC string | UTC timestamp. |
+| `images[].width` | integer \| null | Pixel width of the original; null if unknown. |
+| `images[].height` | integer \| null | Pixel height of the original; null if unknown. |
+| `images[].renditions` | array of object | Resized WebP copies, smallest first, filled in shortly after the image is added. Use them for `srcset` and fall back to `url` while the list is empty. |
+| `images[].renditions[].width` | integer | Pixel width. |
+| `images[].renditions[].height` | integer | Pixel height. |
+| `images[].renditions[].url` | string | Address of this size. |
+| `has_artwork` | boolean | True when the product has at least one print file. Admin views only. |
+| `artwork` | array of object | The current print file per position. Admin views only. |
+| `artwork[].id` | UUID string | Stable identifier. |
+| `artwork[].placement` | string | Print position, e.g. `front`. |
+| `artwork[].source` | string | "admin" (uploaded here) or "printify" (fetched by sync) |
+| `artwork[].content_type` | string | MIME type of the file. |
+| `artwork[].byte_size` | integer | File size in bytes. |
+| `artwork[].sha256` | string | Content hash of the file. |
+| `artwork[].width_px` | integer \| null | Pixel width; null for PDFs. |
+| `artwork[].height_px` | integer \| null | Pixel height; null for PDFs. |
+| `artwork[].storage_key` | string | Where the file lives in storage. |
+| `artwork[].created_at` | ISO 8601 UTC string | UTC timestamp. |
+| `artwork[].url` | string \| null | Short-lived signed link to the print file; None when storage is not configured. |
+| `artwork_missing_placements` | array of string | Print positions Printify has a design on that we hold no file for. Admin views only. |
+| `rating_avg` | number \| null | Average of approved reviews; null until one is approved. |
+| `rating_count` | integer | Number of approved reviews. |
+| `created_at` | ISO 8601 UTC string | UTC timestamp. |
+| `updated_at` | ISO 8601 UTC string | UTC timestamp. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `404` | No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one) |
+| `409` | The current status does not allow this change (for example publishing an archived product, or fulfilling an order that is not routed); Publishing or listing is refused because something would be sold that cannot be fulfilled or loses money |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `product_not_found` | 404 | null | - | No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one). |
+| `illegal_transition` | 409 | null | - | The current status does not allow this change (for example publishing an archived product, or fulfilling an order that is not routed). |
+| `product_not_sellable` | 409 | null | `reasons` | Publishing or listing is refused because something would be sold that cannot be fulfilled or loses money. `meta.reasons` lists what is missing: no sellable variant, a missing provider mapping or print files, or a price at or below known cost. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### POST /products/{product_id}/archive
+
+Archive a product (terminal).
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Path parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `product_id` | UUID string | Yes | - | Identifier of the product. |
+
+Body: `application/json` (optional)
+
+| Field | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `remove_from_highlights` | boolean | No | Default `false` | Send `true` to take the product off the store highlights and archive it in one step. |
+
+**Example**
+
+```json
+{
+  "remove_from_highlights": false
+}
+```
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "id": "550e8400-e29b-41d4-a716-446655440000",
+  "slug": "sunset-over-hills",
+  "uid": "k3x9q2m7",
+  "handle": "sunset-over-hills-k3x9q2m7",
+  "title": "Sunset over hills",
+  "description": "A calm evening landscape printed on matte poster paper.",
+  "status": "active",
+  "metafields": {
+    "tags": [
+      "landscape",
+      "poster"
+    ]
+  },
+  "variants": [
+    {
+      "id": "550e8400-e29b-41d4-a716-446655440000",
+      "product_id": "550e8400-e29b-41d4-a716-446655440000",
+      "sku": "POSTER-18X24",
+      "title": "18x24",
+      "price_minor": 2500,
+      "compare_at_minor": null,
+      "attributes": {
+        "Size": "18x24",
+        "listed": true
+      },
+      "position": 0,
+      "created_at": "2026-10-20T12:00:00Z",
+      "updated_at": "2026-10-20T12:00:00Z"
+    }
+  ],
+  "images": [
+    {
+      "id": "550e8400-e29b-41d4-a716-446655440000",
+      "product_id": "550e8400-e29b-41d4-a716-446655440000",
+      "variant_id": "550e8400-e29b-41d4-a716-446655440000",
+      "url": "https://cdn.example.com/products/sunset-front.jpg",
+      "alt": "Poster showing a sunset over rolling hills",
+      "position": 0,
+      "created_at": "2026-10-20T12:00:00Z",
+      "width": 2400,
+      "height": 3200,
+      "renditions": [
+        {
+          "width": 480,
+          "height": 640,
+          "url": "https://cdn.example.com/products/sunset-front-480.webp"
+        }
+      ]
+    }
+  ],
+  "has_artwork": true,
+  "artwork": [
+    {
+      "id": "550e8400-e29b-41d4-a716-446655440000",
+      "placement": "front",
+      "source": "own",
+      "content_type": "image/png",
+      "byte_size": 4200000,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "width_px": 4500,
+      "height_px": 5400,
+      "storage_key": "artworks/e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855.png",
+      "created_at": "2026-10-20T12:00:00Z",
+      "url": "https://example.com/path"
+    }
+  ],
+  "artwork_missing_placements": [],
+  "rating_avg": 4.7,
+  "rating_count": 12,
+  "created_at": "2026-10-20T12:00:00Z",
+  "updated_at": "2026-10-20T12:00:00Z"
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | UUID string | Stable identifier. |
+| `slug` | string | Plain words for the URL. |
+| `uid` | string | Eight-character id minted once; the part of the handle that identifies the product. |
+| `handle` | string | `<slug>-<uid>`, the canonical public path segment |
+| `title` | string | Product name. |
+| `description` | string \| null | Description; null when none. |
+| `status` | string | `draft`, `active` or `archived`. |
+| `metafields` | object | Free-form object, including `tags`, `options` and the size guide for imported products. Admins see all of it. |
+| `variants` | array of object | The product's variants. |
+| `variants[].id` | UUID string | Stable identifier. |
+| `variants[].product_id` | UUID string | Identifier of the product. |
+| `variants[].sku` | string | Stock keeping unit. Immutable. |
+| `variants[].title` | string | Variant name. |
+| `variants[].price_minor` | integer | Price in minor units of USD. |
+| `variants[].compare_at_minor` | integer \| null | Optional "was" price; null when none. |
+| `variants[].attributes` | object | Free-form object. Includes `listed` and, for Printify variants, sync-owned keys visible to admins only. |
+| `variants[].position` | integer | Order among the product's variants, 0 first. |
+| `variants[].created_at` | ISO 8601 UTC string | UTC timestamp. |
+| `variants[].updated_at` | ISO 8601 UTC string | UTC timestamp. |
+| `images` | array of object | Mockup images (not the print files). |
+| `images[].id` | UUID string | Stable identifier. |
+| `images[].product_id` | UUID string | Identifier of the product. |
+| `images[].variant_id` | UUID string \| null | Identifier of the variant. |
+| `images[].url` | string | The original image. |
+| `images[].alt` | string \| null | Alternative text; null when none. |
+| `images[].position` | integer | Order among the product's images, 0 first. |
+| `images[].created_at` | ISO 8601 UTC string | UTC timestamp. |
+| `images[].width` | integer \| null | Pixel width of the original; null if unknown. |
+| `images[].height` | integer \| null | Pixel height of the original; null if unknown. |
+| `images[].renditions` | array of object | Resized WebP copies, smallest first, filled in shortly after the image is added. Use them for `srcset` and fall back to `url` while the list is empty. |
+| `images[].renditions[].width` | integer | Pixel width. |
+| `images[].renditions[].height` | integer | Pixel height. |
+| `images[].renditions[].url` | string | Address of this size. |
+| `has_artwork` | boolean | True when the product has at least one print file. Admin views only. |
+| `artwork` | array of object | The current print file per position. Admin views only. |
+| `artwork[].id` | UUID string | Stable identifier. |
+| `artwork[].placement` | string | Print position, e.g. `front`. |
+| `artwork[].source` | string | "admin" (uploaded here) or "printify" (fetched by sync) |
+| `artwork[].content_type` | string | MIME type of the file. |
+| `artwork[].byte_size` | integer | File size in bytes. |
+| `artwork[].sha256` | string | Content hash of the file. |
+| `artwork[].width_px` | integer \| null | Pixel width; null for PDFs. |
+| `artwork[].height_px` | integer \| null | Pixel height; null for PDFs. |
+| `artwork[].storage_key` | string | Where the file lives in storage. |
+| `artwork[].created_at` | ISO 8601 UTC string | UTC timestamp. |
+| `artwork[].url` | string \| null | Short-lived signed link to the print file; None when storage is not configured. |
+| `artwork_missing_placements` | array of string | Print positions Printify has a design on that we hold no file for. Admin views only. |
+| `rating_avg` | number \| null | Average of approved reviews; null until one is approved. |
+| `rating_count` | integer | Number of approved reviews. |
+| `created_at` | ISO 8601 UTC string | UTC timestamp. |
+| `updated_at` | ISO 8601 UTC string | UTC timestamp. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `404` | No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one) |
+| `409` | The current status does not allow this change (for example publishing an archived product, or fulfilling an order that is not routed); The product is one of the store highlights (`meta.position` is its spot, 0 first) |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `product_not_found` | 404 | null | - | No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one). |
+| `illegal_transition` | 409 | null | - | The current status does not allow this change (for example publishing an archived product, or fulfilling an order that is not routed). |
+| `product_in_highlights` | 409 | null | `position` | The product is one of the store highlights (`meta.position` is its spot, 0 first). Ask the admin, then repeat with `remove_from_highlights: true`. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### DELETE /products/{product_id}
+
+Admin: deletes a draft product that was never published.
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Path parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `product_id` | UUID string | Yes | - | Identifier of the product. |
+
+**Response**
+
+`204` with no body.
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `204` | Success, no body |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `404` | No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one) |
+| `409` | The current status does not allow this change (for example publishing an archived product, or fulfilling an order that is not routed) |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `product_not_found` | 404 | null | - | No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one). |
+| `illegal_transition` | 409 | null | - | The current status does not allow this change (for example publishing an archived product, or fulfilling an order that is not routed). |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### POST /products/{product_id}/images
+
+Admin: attaches an image (a mockup) to a product, optionally to one of its variants.
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Path parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `product_id` | UUID string | Yes | - | Identifier of the product. |
+
+Body: `application/json`
+
+| Field | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `url` | string | Yes | Min length 1; Max length 2048 | https URL without credentials whose host is allowed (`R2_PUBLIC_BASE` plus `IMAGE_HOST_ALLOWLIST`). With neither configured every URL is refused. |
+| `alt` | string \| null | No | Max length 255 | Alternative text for screen readers. |
+| `variant_id` | UUID string \| null | No | - | Attach the image to one variant of this product; null for the whole product. |
+| `position` | integer | No | Min 0.0; Max 2147483647.0; Default `0` | Order among the product's images, 0 first. |
+
+**Example**
+
+```json
+{
+  "url": "https://cdn.example.com/products/sunset-front.jpg",
+  "alt": "Poster showing a sunset over rolling hills",
+  "variant_id": null,
+  "position": 0
+}
+```
+
+**Response**
+
+`201` `application/json`
+
+```json
+{
+  "id": "550e8400-e29b-41d4-a716-446655440000",
+  "product_id": "550e8400-e29b-41d4-a716-446655440000",
+  "variant_id": "550e8400-e29b-41d4-a716-446655440000",
+  "url": "https://cdn.example.com/products/sunset-front.jpg",
+  "alt": "Poster showing a sunset over rolling hills",
+  "position": 0,
+  "created_at": "2026-10-20T12:00:00Z",
+  "width": 2400,
+  "height": 3200,
+  "renditions": [
+    {
+      "width": 480,
+      "height": 640,
+      "url": "https://cdn.example.com/products/sunset-front-480.webp"
+    }
+  ]
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | UUID string | Stable identifier. |
+| `product_id` | UUID string | Identifier of the product. |
+| `variant_id` | UUID string \| null | Identifier of the variant. |
+| `url` | string | The original image. |
+| `alt` | string \| null | Alternative text; null when none. |
+| `position` | integer | Order among the product's images, 0 first. |
+| `created_at` | ISO 8601 UTC string | UTC timestamp. |
+| `width` | integer \| null | Pixel width of the original; null if unknown. |
+| `height` | integer \| null | Pixel height of the original; null if unknown. |
+| `renditions` | array of object | Resized WebP copies, smallest first, filled in shortly after the image is added. Use them for `srcset` and fall back to `url` while the list is empty. |
+| `renditions[].width` | integer | Pixel width. |
+| `renditions[].height` | integer | Pixel height. |
+| `renditions[].url` | string | Address of this size. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `201` | Created |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `404` | No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one) |
+| `422` | The image is linked to a variant that does not belong to this product |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `product_not_found` | 404 | null | - | No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one). |
+| `image_variant_mismatch` | 422 | null | - | The image is linked to a variant that does not belong to this product. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### POST /products/{product_id}/images/renditions
+
+Rebuild the resized copies of every image of a product (for example after changing the configured widths, or to retry images that failed).
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Path parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `product_id` | UUID string | Yes | - | Identifier of the product. |
+
+**Response**
+
+`202` `application/json`
+
+```json
+{
+  "queued": 3
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `queued` | integer | Number of images queued for rebuilding. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `202` | Accepted for processing |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `404` | No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one) |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `product_not_found` | 404 | null | - | No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one). |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### POST /products/{product_id}/variants
+
+Admin: adds a variant to a product; on a live product it starts unlisted so nobody can buy it before it can be fulfilled.
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Path parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `product_id` | UUID string | Yes | - | Identifier of the product. |
+
+Body: `application/json`
+
+| Field | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `sku` | string | Yes | Min length 1; Max length 128 | Stock keeping unit of the variant. |
+| `title` | string | Yes | Min length 1; Max length 255 | Variant name. |
+| `price_minor` | integer | Yes | Min 1.0; Max 2147483647.0 | Amount in minor currency units (cents). |
+| `compare_at_minor` | integer \| null | No | Min 0.0; Max 2147483647.0 | Amount in minor currency units (cents). |
+| `attributes` | object | No | - | Free-form object (up to 4 KiB). Sync-owned keys are refused. |
+| `position` | integer \| null | No | Min 0.0; Max 10000.0 | Defaults to the end. |
+
+**Example**
+
+```json
+{
+  "sku": "POSTER-24X36",
+  "title": "24x36",
+  "price_minor": 3500,
+  "compare_at_minor": null,
+  "attributes": {
+    "Size": "24x36"
+  },
+  "position": null
+}
+```
+
+**Response**
+
+`201` `application/json`
+
+```json
+{
+  "id": "550e8400-e29b-41d4-a716-446655440000",
+  "product_id": "550e8400-e29b-41d4-a716-446655440000",
+  "sku": "POSTER-18X24",
+  "title": "18x24",
+  "price_minor": 2500,
+  "compare_at_minor": null,
+  "attributes": {
+    "Size": "18x24",
+    "listed": true
+  },
+  "position": 0,
+  "created_at": "2026-10-20T12:00:00Z",
+  "updated_at": "2026-10-20T12:00:00Z"
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | UUID string | Stable identifier. |
+| `product_id` | UUID string | Identifier of the product. |
+| `sku` | string | Stock keeping unit. Immutable. |
+| `title` | string | Variant name. |
+| `price_minor` | integer | Price in minor units of USD. |
+| `compare_at_minor` | integer \| null | Optional "was" price; null when none. |
+| `attributes` | object | Free-form object. Includes `listed` and, for Printify variants, sync-owned keys visible to admins only. |
+| `position` | integer | Order among the product's variants, 0 first. |
+| `created_at` | ISO 8601 UTC string | UTC timestamp. |
+| `updated_at` | ISO 8601 UTC string | UTC timestamp. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `201` | Created |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `404` | No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one) |
+| `409` | The product is archived and can no longer be edited; A variant SKU or position collides with another variant of the product (including two in one request) |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `product_not_found` | 404 | null | - | No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one). |
+| `product_archived` | 409 | null | - | The product is archived and can no longer be edited. |
+| `variant_conflict` | 409 | null | - | A variant SKU or position collides with another variant of the product (including two in one request). |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### PUT /products/{product_id}/variants/order
+
+Set the complete display order.
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Path parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `product_id` | UUID string | Yes | - | Identifier of the product. |
+
+Body: `application/json`
+
+| Field | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `variant_ids` | array of UUID string | Yes | Min 1 items; Max 100 items | Every variant id of the product exactly once, in the new order. |
+
+**Example**
+
+```json
+{
+  "variant_ids": [
+    "550e8400-e29b-41d4-a716-446655440000"
+  ]
+}
+```
+
+**Response**
+
+`200` `application/json`
+
+```json
+[
+  {
+    "id": "550e8400-e29b-41d4-a716-446655440000",
+    "product_id": "550e8400-e29b-41d4-a716-446655440000",
+    "sku": "POSTER-18X24",
+    "title": "18x24",
+    "price_minor": 2500,
+    "compare_at_minor": null,
+    "attributes": {
+      "Size": "18x24",
+      "listed": true
+    },
+    "position": 0,
+    "created_at": "2026-10-20T12:00:00Z",
+    "updated_at": "2026-10-20T12:00:00Z"
+  }
+]
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `[].id` | UUID string | Stable identifier. |
+| `[].product_id` | UUID string | Identifier of the product. |
+| `[].sku` | string | Stock keeping unit. Immutable. |
+| `[].title` | string | Variant name. |
+| `[].price_minor` | integer | Price in minor units of USD. |
+| `[].compare_at_minor` | integer \| null | Optional "was" price; null when none. |
+| `[].attributes` | object | Free-form object. Includes `listed` and, for Printify variants, sync-owned keys visible to admins only. |
+| `[].position` | integer | Order among the product's variants, 0 first. |
+| `[].created_at` | ISO 8601 UTC string | UTC timestamp. |
+| `[].updated_at` | ISO 8601 UTC string | UTC timestamp. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `404` | No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one) |
+| `409` | The product is archived and can no longer be edited |
+| `422` | `variant_ids` must list every variant of the product exactly once |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `product_not_found` | 404 | null | - | No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one). |
+| `product_archived` | 409 | null | - | The product is archived and can no longer be edited. |
+| `variant_order_mismatch` | 422 | null | - | `variant_ids` must list every variant of the product exactly once. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### PATCH /variants/{variant_id}
+
+Admin: edits a variant's title, price, compare-at price, attributes or position; price changes on a live product need a reason and confirmation.
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Path parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `variant_id` | UUID string | Yes | - | Identifier of the variant. |
+
+Body: `application/json`
+
+| Field | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `title` | string \| null | No | Min length 1; Max length 255 | Refused for Printify-linked variants (`provider_owned_field`); sync overwrites it. |
+| `price_minor` | integer \| null | No | Min 1.0; Max 2147483647.0 | On a live product needs `reason` and `confirmed: true`; refused while `sync.manage_price` is on. |
+| `compare_at_minor` | integer \| null | No | Min 0.0; Max 2147483647.0 | Send `null` to clear it. Must stay at least `price_minor`. |
+| `attributes` | object \| null | No | - | Top-level merge: keys sent are set, a `null` value deletes the key. `{"listed": false}` withdraws a live variant; `{"listed": true}` lists it again after the publish checks. |
+| `position` | integer \| null | No | Min 0.0; Max 10000.0 | New position, 0 to 10000. |
+| `reason` | string \| null | No | Min length 10; Max length 1000 | Required with a price change on a live product (10 to 1000 characters). Recorded in the price history. |
+| `confirmed` | boolean | No | Default `false` | Required (`true`) with a price change on a live product. |
+| `allow_below_cost` | boolean | No | Default `false` | Send `true` to accept a price at or below the known production cost. |
+| `remove_from_highlights` | boolean | No | Default `false` | Send `true` to take the product off the store highlights when unlisting its variant would otherwise be refused. |
+
+**Example**
+
+```json
+{
+  "title": null,
+  "price_minor": 2700,
+  "compare_at_minor": null,
+  "attributes": null,
+  "position": null,
+  "reason": "Printify raised the production cost",
+  "confirmed": true,
+  "allow_below_cost": false,
+  "remove_from_highlights": false
+}
+```
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "id": "550e8400-e29b-41d4-a716-446655440000",
+  "product_id": "550e8400-e29b-41d4-a716-446655440000",
+  "sku": "POSTER-18X24",
+  "title": "18x24",
+  "price_minor": 2500,
+  "compare_at_minor": null,
+  "attributes": {
+    "Size": "18x24",
+    "listed": true
+  },
+  "position": 0,
+  "created_at": "2026-10-20T12:00:00Z",
+  "updated_at": "2026-10-20T12:00:00Z"
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | UUID string | Stable identifier. |
+| `product_id` | UUID string | Identifier of the product. |
+| `sku` | string | Stock keeping unit. Immutable. |
+| `title` | string | Variant name. |
+| `price_minor` | integer | Price in minor units of USD. |
+| `compare_at_minor` | integer \| null | Optional "was" price; null when none. |
+| `attributes` | object | Free-form object. Includes `listed` and, for Printify variants, sync-owned keys visible to admins only. |
+| `position` | integer | Order among the product's variants, 0 first. |
+| `created_at` | ISO 8601 UTC string | UTC timestamp. |
+| `updated_at` | ISO 8601 UTC string | UTC timestamp. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `404` | No variant with this id exists |
+| `409` | The product is archived and can no longer be edited; A variant SKU or position collides with another variant of the product (including two in one request); Publishing or listing is refused because something would be sold that cannot be fulfilled or loses money; The product is one of the store highlights (`meta.position` is its spot, 0 first) |
+| `422` | The field is written by provider sync, so an edit here would be overwritten; `confirmed` was not `true`, or the `reason` is too short; The price is at or below the provider's production cost; resend with `allow_below_cost: true` to confirm it is intended; The variant would end up in an invalid state (for example a compare-at price below the price) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `variant_not_found` | 404 | null | - | No variant with this id exists. |
+| `product_archived` | 409 | null | - | The product is archived and can no longer be edited. |
+| `product_in_highlights` | 409 | null | `position` | The product is one of the store highlights (`meta.position` is its spot, 0 first). Ask the admin, then repeat with `remove_from_highlights: true`. |
+| `product_not_sellable` | 409 | null | `reasons` | Publishing or listing is refused because something would be sold that cannot be fulfilled or loses money. `meta.reasons` lists what is missing: no sellable variant, a missing provider mapping or print files, or a price at or below known cost. |
+| `variant_conflict` | 409 | null | - | A variant SKU or position collides with another variant of the product (including two in one request). |
+| `below_cost` | 422 | null | - | The price is at or below the provider's production cost; resend with `allow_below_cost: true` to confirm it is intended. |
+| `invalid_variant` | 422 | null | - | The variant would end up in an invalid state (for example a compare-at price below the price). |
+| `provider_owned_field` | 422 | `(varies)` | - | The field is written by provider sync, so an edit here would be overwritten. |
+| `unconfirmed` | 422 | null | - | `confirmed` was not `true`, or the `reason` is too short. Unsafe actions need an explicit second intent. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+**Notes**
+
+A variant added to a live product starts unlisted; listing it (`attributes.listed: true`) runs the publish checks for that variant. Every price or compare-at change appends an audit row readable through `price-history`.
+
+### DELETE /variants/{variant_id}
+
+Admin: deletes a variant of a draft product; variants of live products are withdrawn instead.
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Path parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `variant_id` | UUID string | Yes | - | Identifier of the variant. |
+
+**Response**
+
+`204` with no body.
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `204` | Success, no body |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `404` | No variant with this id exists |
+| `409` | Only variants of draft products can be deleted |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `variant_not_found` | 404 | null | - | No variant with this id exists. |
+| `variant_not_deletable` | 409 | null | - | Only variants of draft products can be deleted. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### GET /variants/{variant_id}/price-history
+
+Who changed this variant's price, when, why, and from what to what.
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Path parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `variant_id` | UUID string | Yes | - | Identifier of the variant. |
+
+Query parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `page` | integer | No | Min 1; Default `1` | 1-indexed page number. |
+| `page_size` | integer | No | Min 1; Max 100; Default `20` | Items per page. |
+
+**Pagination**
+
+This route returns a page of results. Send `page` (1-indexed) and `page_size` (default 20, max 100); a larger `page_size` is rejected with `422 validation_error`. `total` counts every matching record, not just this page, and `pages` is computed by the server: use it, do not derive it.
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "items": [
+    {
+      "id": "550e8400-e29b-41d4-a716-446655440000",
+      "variant_id": "550e8400-e29b-41d4-a716-446655440000",
+      "product_id": "550e8400-e29b-41d4-a716-446655440000",
+      "sku": "POSTER-18X24",
+      "old_price_minor": 2500,
+      "new_price_minor": 2500,
+      "old_compare_at_minor": 2500,
+      "new_compare_at_minor": 2500,
+      "actor": "admin:550e8400-e29b-41d4-a716-446655440000",
+      "reason": "Printify raised the production cost",
+      "created_at": "2026-10-20T12:00:00Z"
+    }
+  ],
+  "total": 1,
+  "page": 1,
+  "page_size": 20,
+  "pages": 1
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `items` | array of object | The records on this page. |
+| `items[].id` | UUID string | Stable identifier. |
+| `items[].variant_id` | UUID string \| null | Identifier of the variant. |
+| `items[].product_id` | UUID string \| null | Identifier of the product. |
+| `items[].sku` | string | Stock keeping unit of the variant. |
+| `items[].old_price_minor` | integer | Amount in minor currency units (cents). |
+| `items[].new_price_minor` | integer | Amount in minor currency units (cents). |
+| `items[].old_compare_at_minor` | integer \| null | Amount in minor currency units (cents). |
+| `items[].new_compare_at_minor` | integer \| null | Amount in minor currency units (cents). |
+| `items[].actor` | string | Who did it: `customer:<id>`, `admin:<id>`, `provider:<name>` or `system:<job>`. |
+| `items[].reason` | string \| null | The reason given for the change; null for sync-driven changes. |
+| `items[].created_at` | ISO 8601 UTC string | UTC timestamp. |
+| `total` | integer | Count of all matching records, not just this page. |
+| `page` | integer | 1-indexed page number. |
+| `page_size` | integer | Items per page. |
+| `pages` | integer | Total number of pages. Use this value, do not compute it. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `404` | No variant with this id exists |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `variant_not_found` | 404 | null | - | No variant with this id exists. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### POST /products/{product_id}/artwork
+
+Set the print file for one position (front, back, ...) of a product.
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Path parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `product_id` | UUID string | Yes | - | Identifier of the product. |
+
+Query parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `placement` | string | Yes | Pattern `^[a-z0-9_]{1,32}$` | Print position the file is for, `[a-z0-9_]{1,32}` (for example `front`, `back`, `neck_label`). |
+
+Body: `multipart/form-data`
+
+| Field | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `file` | string | Yes | - | The print file (png, jpeg, webp, tiff or pdf), up to 10 MiB. Larger files use an upload grant. |
+
+**Response**
+
+`201` `application/json`
+
+```json
+{
+  "id": "550e8400-e29b-41d4-a716-446655440000",
+  "placement": "front",
+  "source": "own",
+  "content_type": "image/png",
+  "byte_size": 4200000,
+  "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "width_px": 4500,
+  "height_px": 5400,
+  "storage_key": "artworks/e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855.png",
+  "created_at": "2026-10-20T12:00:00Z",
+  "url": "https://example.com/path"
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | UUID string | Stable identifier. |
+| `placement` | string | Print position the file is for, `[a-z0-9_]{1,32}` (for example `front`, `back`, `neck_label`). |
+| `source` | string | "admin" (uploaded here) or "printify" (fetched by sync) |
+| `content_type` | string | MIME type of the file. |
+| `byte_size` | integer | File size in bytes. |
+| `sha256` | string | Content hash of the file. |
+| `width_px` | integer \| null | Pixel width; null for PDFs. |
+| `height_px` | integer \| null | Pixel height; null for PDFs. |
+| `storage_key` | string | Where the file lives in storage. |
+| `created_at` | ISO 8601 UTC string | UTC timestamp. |
+| `url` | string \| null | Short-lived signed link to the print file; None when storage is not configured. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `201` | Created |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `404` | No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one) |
+| `413` | The uploaded file or body is over the size limit |
+| `422` | The print file failed a check (type, size, dimensions or content) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+| `503` | Object storage could not be reached |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `product_not_found` | 404 | null | - | No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one). |
+| `payload_too_large` | 413 | null | - | The uploaded file or body is over the size limit. |
+| `artwork_rejected` | 422 | null | - | The print file failed a check (type, size, dimensions or content). The message says which. |
+| `storage_unavailable` | 503 | null | - | Object storage could not be reached. Nothing was saved; retry shortly. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+**Notes**
+
+Artwork is a product's print files, one current file per print position. It belongs to the product, never to a variant, and is product information only: checkout does not freeze it and fulfillment never sends it to a provider. Rasters must be at least `ARTWORK_MIN_PIXELS` (default 1000) on the shortest side and at most `ARTWORK_MAX_PIXELS` (default 30000) on the longest; the file's leading bytes must match its declared type. A request body over 12 MiB is refused with `413 payload_too_large` before it is read. The newest upload per position is current and a Printify sync never replaces it.
+
+### POST /collections
+
+Admin: creates a collection, manual (members added by hand) or smart (members chosen by a rule).
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Body: `application/json`
+
+| Field | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `slug` | string | Yes | Min length 1; Max length 255; Pattern `^[a-z0-9]+(?:-[a-z0-9]+)*$` | Plain words for the URL. |
+| `title` | string | Yes | Min length 1; Max length 255 | Collection name. |
+| `rule` | object \| null | No | - | Set: members are chosen by the rule (smart). Absent: members are added by hand (manual). |
+| `rule.match` | enum string | No | One of: `all`, `any`; Default `"all"` | `all` (every condition must hold) or `any`. |
+| `rule.conditions` | array of object | Yes | Min 1 items; Max 10 items | 1 to 10 tests a product must pass. |
+| `rule.conditions[].field` | enum string | Yes | One of: `title`, `tag`, `option`, `price_minor`, `age_days`, `on_sale`, `available` | `title`, `tag`, `option`, `price_minor`, `age_days`, `on_sale` or `available`. |
+| `rule.conditions[].op` | enum string | Yes | One of: `contains`, `not_contains`, `equals`, `not_equals`, `starts_with`, `gte`, `lte`, `is` | Which comparison: text fields take `contains`, `not_contains`, `equals`, `starts_with` (`tag` takes `equals`/`not_equals`, `option` takes `equals`); numbers take `gte`/`lte`; booleans take `is`. |
+| `rule.conditions[].value` | string \| integer \| boolean | Yes | - | Text (1 to 100 characters), an integer, or true/false, depending on `field`. |
+| `rule.conditions[].name` | string \| null | No | Min length 1; Max length 100 | The option name; required for `option` conditions and not allowed otherwise. |
+
+**Example**
+
+```json
+{
+  "slug": "spring-posters",
+  "title": "Spring posters",
+  "rule": {
+    "match": "all",
+    "conditions": [
+      {
+        "field": "tag",
+        "op": "equals",
+        "value": "spring"
+      }
+    ]
+  }
+}
+```
+
+**Response**
+
+`201` `application/json`
+
+```json
+{
+  "id": "550e8400-e29b-41d4-a716-446655440000",
+  "slug": "spring-posters",
+  "uid": "p4t8w6n2",
+  "handle": "spring-posters-p4t8w6n2",
+  "title": "Spring posters",
+  "kind": "smart",
+  "smart": true,
+  "rule": {
+    "match": "all",
+    "conditions": [
+      {
+        "field": "tag",
+        "op": "equals",
+        "value": "spring"
+      }
+    ]
+  },
+  "member_count": 0,
+  "exclusion_count": 0,
+  "banner": null,
+  "card": null,
+  "created_at": "2026-10-20T12:00:00Z",
+  "updated_at": "2026-10-20T12:00:00Z"
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | UUID string | Stable identifier. |
+| `slug` | string | Plain words for the URL. |
+| `uid` | string | Eight-character id minted once. |
+| `handle` | string | `<slug>-<uid>`, the canonical public path segment |
+| `title` | string | Collection name. |
+| `kind` | enum string | `manual` (no rule), `smart` (a rule and no pinned members) or `hybrid` (a rule plus pinned members, shown first). |
+| `smart` | boolean | True when the collection has a rule. |
+| `rule` | object \| null | The rule for smart and hybrid collections; null for manual ones. |
+| `member_count` | integer | Pinned members only; rule matches are not counted. |
+| `exclusion_count` | integer | Products the rule is told never to show. |
+| `banner` | object \| null | The wide picture, or null when there is nothing to show. |
+| `banner.slot` | enum string | `banner` or `card`. |
+| `banner.url` | string | The original image. |
+| `banner.alt` | string \| null | Alternative text; null when none. |
+| `banner.width` | integer \| null | Pixel width; null if unknown. |
+| `banner.height` | integer \| null | Pixel height; null if unknown. |
+| `banner.renditions` | array of object | Resized copies, filled in shortly after the image is set; show `url` until then. |
+| `banner.renditions[].width` | integer | Pixel width. |
+| `banner.renditions[].height` | integer | Pixel height. |
+| `banner.renditions[].url` | string | Address of this size. |
+| `banner.source` | enum string | `own` (set for this slot), `card` (a banner that falls back to the card picture) or `product` (the first product's picture, used when no card was set). |
+| `card` | object \| null | The tile picture, or null. |
+| `card.slot` | enum string | `banner` or `card`. |
+| `card.url` | string | The original image. |
+| `card.alt` | string \| null | Alternative text; null when none. |
+| `card.width` | integer \| null | Pixel width; null if unknown. |
+| `card.height` | integer \| null | Pixel height; null if unknown. |
+| `card.renditions` | array of object | Resized copies, filled in shortly after the image is set; show `url` until then. |
+| `card.renditions[].width` | integer | Pixel width. |
+| `card.renditions[].height` | integer | Pixel height. |
+| `card.renditions[].url` | string | Address of this size. |
+| `card.source` | enum string | `own` (set for this slot), `card` (a banner that falls back to the card picture) or `product` (the first product's picture, used when no card was set). |
+| `created_at` | ISO 8601 UTC string | UTC timestamp. |
+| `updated_at` | ISO 8601 UTC string | UTC timestamp. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `201` | Created |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### GET /collections
+
+Lists collections with their pictures and member counts.
+
+**Access:** Public (no token)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Query parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `page` | integer | No | Min 1; Default `1` | 1-indexed page number. |
+| `page_size` | integer | No | Min 1; Max 100; Default `20` | Items per page. |
+
+**Pagination**
+
+This route returns a page of results. Send `page` (1-indexed) and `page_size` (default 20, max 100); a larger `page_size` is rejected with `422 validation_error`. `total` counts every matching record, not just this page, and `pages` is computed by the server: use it, do not derive it.
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "items": [
+    {
+      "id": "550e8400-e29b-41d4-a716-446655440000",
+      "slug": "spring-posters",
+      "uid": "p4t8w6n2",
+      "handle": "spring-posters-p4t8w6n2",
+      "title": "Spring posters",
+      "kind": "smart",
+      "smart": true,
+      "rule": {
+        "match": "all",
+        "conditions": [
+          {
+            "field": "tag",
+            "op": "equals",
+            "value": "spring"
+          }
+        ]
+      },
+      "member_count": 0,
+      "exclusion_count": 0,
+      "banner": null,
+      "card": null,
+      "created_at": "2026-10-20T12:00:00Z",
+      "updated_at": "2026-10-20T12:00:00Z"
+    }
+  ],
+  "total": 1,
+  "page": 1,
+  "page_size": 20,
+  "pages": 1
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `items` | array of object | The records on this page. |
+| `items[].id` | UUID string | Stable identifier. |
+| `items[].slug` | string | Plain words for the URL. |
+| `items[].uid` | string | Eight-character id minted once. |
+| `items[].handle` | string | `<slug>-<uid>`, the canonical public path segment |
+| `items[].title` | string | Collection name. |
+| `items[].kind` | enum string | `manual` (no rule), `smart` (a rule and no pinned members) or `hybrid` (a rule plus pinned members, shown first). |
+| `items[].smart` | boolean | True when the collection has a rule. |
+| `items[].rule` | object \| null | The rule for smart and hybrid collections; null for manual ones. |
+| `items[].member_count` | integer | Pinned members only; rule matches are not counted. |
+| `items[].exclusion_count` | integer | Products the rule is told never to show. |
+| `items[].banner` | object \| null | The wide picture, or null when there is nothing to show. |
+| `items[].banner.slot` | enum string | `banner` or `card`. |
+| `items[].banner.url` | string | The original image. |
+| `items[].banner.alt` | string \| null | Alternative text; null when none. |
+| `items[].banner.width` | integer \| null | Pixel width; null if unknown. |
+| `items[].banner.height` | integer \| null | Pixel height; null if unknown. |
+| `items[].banner.renditions` | array of object | Resized copies, filled in shortly after the image is set; show `url` until then. |
+| `items[].banner.source` | enum string | `own` (set for this slot), `card` (a banner that falls back to the card picture) or `product` (the first product's picture, used when no card was set). |
+| `items[].card` | object \| null | The tile picture, or null. |
+| `items[].card.slot` | enum string | `banner` or `card`. |
+| `items[].card.url` | string | The original image. |
+| `items[].card.alt` | string \| null | Alternative text; null when none. |
+| `items[].card.width` | integer \| null | Pixel width; null if unknown. |
+| `items[].card.height` | integer \| null | Pixel height; null if unknown. |
+| `items[].card.renditions` | array of object | Resized copies, filled in shortly after the image is set; show `url` until then. |
+| `items[].card.source` | enum string | `own` (set for this slot), `card` (a banner that falls back to the card picture) or `product` (the first product's picture, used when no card was set). |
+| `items[].created_at` | ISO 8601 UTC string | UTC timestamp. |
+| `items[].updated_at` | ISO 8601 UTC string | UTC timestamp. |
+| `total` | integer | Count of all matching records, not just this page. |
+| `page` | integer | 1-indexed page number. |
+| `page_size` | integer | Items per page. |
+| `pages` | integer | Total number of pages. Use this value, do not compute it. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `422` | A field failed validation |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `validation_error` | 422 | null | - | A field failed validation. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### GET /collections/handle/{handle}
+
+Returns a collection by its public handle.
+
+**Access:** Public (no token)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Path parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `handle` | string | Yes | - | The public handle `<slug>-<uid>`. Only the uid identifies the collection. |
+
+Query parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `currency` | string | No | Default `"USD"` | ISO 4217 currency code. |
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "id": "550e8400-e29b-41d4-a716-446655440000",
+  "slug": "spring-posters",
+  "uid": "p4t8w6n2",
+  "handle": "spring-posters-p4t8w6n2",
+  "title": "Spring posters",
+  "kind": "smart",
+  "smart": true,
+  "rule": {
+    "match": "all",
+    "conditions": [
+      {
+        "field": "tag",
+        "op": "equals",
+        "value": "spring"
+      }
+    ]
+  },
+  "member_count": 0,
+  "exclusion_count": 0,
+  "banner": null,
+  "card": null,
+  "created_at": "2026-10-20T12:00:00Z",
+  "updated_at": "2026-10-20T12:00:00Z"
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | UUID string | Stable identifier. |
+| `slug` | string | Plain words for the URL. |
+| `uid` | string | Eight-character id minted once. |
+| `handle` | string | The public handle `<slug>-<uid>`. Only the uid identifies the collection. |
+| `title` | string | Collection name. |
+| `kind` | enum string | `manual` (no rule), `smart` (a rule and no pinned members) or `hybrid` (a rule plus pinned members, shown first). |
+| `smart` | boolean | True when the collection has a rule. |
+| `rule` | object \| null | The rule for smart and hybrid collections; null for manual ones. |
+| `member_count` | integer | Pinned members only; rule matches are not counted. |
+| `exclusion_count` | integer | Products the rule is told never to show. |
+| `banner` | object \| null | The wide picture, or null when there is nothing to show. |
+| `banner.slot` | enum string | `banner` or `card`. |
+| `banner.url` | string | The original image. |
+| `banner.alt` | string \| null | Alternative text; null when none. |
+| `banner.width` | integer \| null | Pixel width; null if unknown. |
+| `banner.height` | integer \| null | Pixel height; null if unknown. |
+| `banner.renditions` | array of object | Resized copies, filled in shortly after the image is set; show `url` until then. |
+| `banner.renditions[].width` | integer | Pixel width. |
+| `banner.renditions[].height` | integer | Pixel height. |
+| `banner.renditions[].url` | string | Address of this size. |
+| `banner.source` | enum string | `own` (set for this slot), `card` (a banner that falls back to the card picture) or `product` (the first product's picture, used when no card was set). |
+| `card` | object \| null | The tile picture, or null. |
+| `card.slot` | enum string | `banner` or `card`. |
+| `card.url` | string | The original image. |
+| `card.alt` | string \| null | Alternative text; null when none. |
+| `card.width` | integer \| null | Pixel width; null if unknown. |
+| `card.height` | integer \| null | Pixel height; null if unknown. |
+| `card.renditions` | array of object | Resized copies, filled in shortly after the image is set; show `url` until then. |
+| `card.renditions[].width` | integer | Pixel width. |
+| `card.renditions[].height` | integer | Pixel height. |
+| `card.renditions[].url` | string | Address of this size. |
+| `card.source` | enum string | `own` (set for this slot), `card` (a banner that falls back to the card picture) or `product` (the first product's picture, used when no card was set). |
+| `created_at` | ISO 8601 UTC string | UTC timestamp. |
+| `updated_at` | ISO 8601 UTC string | UTC timestamp. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `404` | No collection with this id or handle exists |
+| `422` | The search filters are not valid: too many tags or options, an `option` that is not `Name:Value`, a blank tag, or `min_price` above `max_price` |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `collection_not_found` | 404 | null | - | No collection with this id or handle exists. |
+| `invalid_search_filter` | 422 | null | - | The search filters are not valid: too many tags or options, an `option` that is not `Name:Value`, a blank tag, or `min_price` above `max_price`. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### GET /collections/{collection_id}
+
+Returns a collection by id.
+
+**Access:** Public (no token)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Path parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `collection_id` | UUID string | Yes | - | Identifier of the collection. |
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "id": "550e8400-e29b-41d4-a716-446655440000",
+  "slug": "spring-posters",
+  "uid": "p4t8w6n2",
+  "handle": "spring-posters-p4t8w6n2",
+  "title": "Spring posters",
+  "kind": "smart",
+  "smart": true,
+  "rule": {
+    "match": "all",
+    "conditions": [
+      {
+        "field": "tag",
+        "op": "equals",
+        "value": "spring"
+      }
+    ]
+  },
+  "member_count": 0,
+  "exclusion_count": 0,
+  "banner": null,
+  "card": null,
+  "created_at": "2026-10-20T12:00:00Z",
+  "updated_at": "2026-10-20T12:00:00Z"
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | UUID string | Stable identifier. |
+| `slug` | string | Plain words for the URL. |
+| `uid` | string | Eight-character id minted once. |
+| `handle` | string | `<slug>-<uid>`, the canonical public path segment |
+| `title` | string | Collection name. |
+| `kind` | enum string | `manual` (no rule), `smart` (a rule and no pinned members) or `hybrid` (a rule plus pinned members, shown first). |
+| `smart` | boolean | True when the collection has a rule. |
+| `rule` | object \| null | The rule for smart and hybrid collections; null for manual ones. |
+| `member_count` | integer | Pinned members only; rule matches are not counted. |
+| `exclusion_count` | integer | Products the rule is told never to show. |
+| `banner` | object \| null | The wide picture, or null when there is nothing to show. |
+| `banner.slot` | enum string | `banner` or `card`. |
+| `banner.url` | string | The original image. |
+| `banner.alt` | string \| null | Alternative text; null when none. |
+| `banner.width` | integer \| null | Pixel width; null if unknown. |
+| `banner.height` | integer \| null | Pixel height; null if unknown. |
+| `banner.renditions` | array of object | Resized copies, filled in shortly after the image is set; show `url` until then. |
+| `banner.renditions[].width` | integer | Pixel width. |
+| `banner.renditions[].height` | integer | Pixel height. |
+| `banner.renditions[].url` | string | Address of this size. |
+| `banner.source` | enum string | `own` (set for this slot), `card` (a banner that falls back to the card picture) or `product` (the first product's picture, used when no card was set). |
+| `card` | object \| null | The tile picture, or null. |
+| `card.slot` | enum string | `banner` or `card`. |
+| `card.url` | string | The original image. |
+| `card.alt` | string \| null | Alternative text; null when none. |
+| `card.width` | integer \| null | Pixel width; null if unknown. |
+| `card.height` | integer \| null | Pixel height; null if unknown. |
+| `card.renditions` | array of object | Resized copies, filled in shortly after the image is set; show `url` until then. |
+| `card.renditions[].width` | integer | Pixel width. |
+| `card.renditions[].height` | integer | Pixel height. |
+| `card.renditions[].url` | string | Address of this size. |
+| `card.source` | enum string | `own` (set for this slot), `card` (a banner that falls back to the card picture) or `product` (the first product's picture, used when no card was set). |
+| `created_at` | ISO 8601 UTC string | UTC timestamp. |
+| `updated_at` | ISO 8601 UTC string | UTC timestamp. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `404` | No collection with this id or handle exists |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `collection_not_found` | 404 | null | - | No collection with this id or handle exists. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### GET /collections/{collection_id}/products
+
+The collection's products.
+
+**Access:** Public (no token)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Path parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `collection_id` | UUID string | Yes | - | Identifier of the collection. |
+
+Query parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `page` | integer | No | Min 1; Default `1` | 1-indexed page number. |
+| `page_size` | integer | No | Min 1; Max 100; Default `20` | Items per page. |
+| `currency` | string | No | Default `"USD"` | ISO 4217 currency code. |
+
+**Pagination**
+
+This route returns a page of results. Send `page` (1-indexed) and `page_size` (default 20, max 100); a larger `page_size` is rejected with `422 validation_error`. `total` counts every matching record, not just this page, and `pages` is computed by the server: use it, do not derive it.
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "items": [
+    {
+      "id": "550e8400-e29b-41d4-a716-446655440000",
+      "slug": "sunset-over-hills",
+      "uid": "k3x9q2m7",
+      "handle": "sunset-over-hills-k3x9q2m7",
+      "title": "Sunset over hills",
+      "description": "A calm evening landscape printed on matte poster paper.",
+      "status": "active",
+      "metafields": {
+        "tags": [
+          "landscape",
+          "poster"
+        ]
+      },
+      "variants": [
+        {
+          "id": null,
+          "product_id": null,
+          "sku": "POSTER-18X24",
+          "title": "18x24",
+          "price_minor": 2500,
+          "compare_at_minor": null,
+          "attributes": {
+            "Size": "18x24",
+            "listed": true
+          },
+          "position": 0,
+          "created_at": null,
+          "updated_at": null
+        }
+      ],
+      "images": [
+        {
+          "id": null,
+          "product_id": null,
+          "variant_id": null,
+          "url": "https://cdn.example.com/products/sunset-front.jpg",
+          "alt": "Poster showing a sunset over rolling hills",
+          "position": 0,
+          "created_at": null,
+          "width": 2400,
+          "height": 3200,
+          "renditions": [
+            {
+              "width": 480,
+              "height": 640,
+              "url": "https://cdn.example.com/products/sunset-front-480.webp"
+            }
+          ]
+        }
+      ],
+      "has_artwork": true,
+      "artwork": [
+        {
+          "id": null,
+          "placement": "front",
+          "source": "own",
+          "content_type": "image/png",
+          "byte_size": 4200000,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "width_px": 4500,
+          "height_px": 5400,
+          "storage_key": "artworks/e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855.png",
+          "created_at": null,
+          "url": null
+        }
+      ],
+      "artwork_missing_placements": [],
+      "rating_avg": 4.7,
+      "rating_count": 12,
+      "created_at": "2026-10-20T12:00:00Z",
+      "updated_at": "2026-10-20T12:00:00Z"
+    }
+  ],
+  "total": 1,
+  "page": 1,
+  "page_size": 20,
+  "pages": 1
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `items` | array of object | The records on this page. |
+| `total` | integer | Count of all matching records, not just this page. |
+| `page` | integer | 1-indexed page number. |
+| `page_size` | integer | Items per page. |
+| `pages` | integer | Total number of pages. Use this value, do not compute it. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `404` | No collection with this id or handle exists |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `collection_not_found` | 404 | null | - | No collection with this id or handle exists. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### POST /collections/{collection_id}/products
+
+Pin a product to a collection (a rule-driven one becomes a hybrid).
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Path parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `collection_id` | UUID string | Yes | - | Identifier of the collection. |
+
+Body: `application/json`
+
+| Field | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `product_id` | UUID string | Yes | - | The product to pin. |
+| `position` | integer \| null | No | Min 0.0; Max 10000.0 | Where to put it; absent means after the current last. |
+
+**Example**
+
+```json
+{
+  "product_id": "550e8400-e29b-41d4-a716-446655440000",
+  "position": null
+}
+```
+
+**Response**
+
+`201` `application/json`
+
+```json
+{
+  "collection_id": "550e8400-e29b-41d4-a716-446655440000",
+  "product_id": "550e8400-e29b-41d4-a716-446655440000",
+  "position": 0
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `collection_id` | UUID string | Identifier of the collection. |
+| `product_id` | UUID string | Identifier of the product. |
+| `position` | integer | Order among the pinned members, 0 first. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `201` | Created |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `404` | No collection with this id or handle exists; No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one) |
+| `409` | The product is excluded from this collection; remove the exclusion before pinning it |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `collection_not_found` | 404 | null | - | No collection with this id or handle exists. |
+| `product_not_found` | 404 | null | - | No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one). |
+| `product_is_excluded` | 409 | null | - | The product is excluded from this collection; remove the exclusion before pinning it. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### DELETE /collections/{collection_id}/products/{product_id}
+
+Admin: unpins a product from a collection; the product itself is untouched.
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Path parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `collection_id` | UUID string | Yes | - | Identifier of the collection. |
+| `product_id` | UUID string | Yes | - | Identifier of the product. |
+
+**Response**
+
+`204` with no body.
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `204` | Success, no body |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `404` | No collection with this id or handle exists; The product is not pinned to this collection |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `collection_not_found` | 404 | null | - | No collection with this id or handle exists. |
+| `member_not_found` | 404 | null | - | The product is not pinned to this collection. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### PUT /collections/{collection_id}/products/order
+
+Set the complete order of the pinned members.
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Path parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `collection_id` | UUID string | Yes | - | Identifier of the collection. |
+
+Body: `application/json`
+
+| Field | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `product_ids` | array of UUID string | Yes | Min 1 items; Max 5000 items | Every pinned member exactly once, in the new order. |
+
+**Example**
+
+```json
+{
+  "product_ids": [
+    "550e8400-e29b-41d4-a716-446655440000"
+  ]
+}
+```
+
+**Response**
+
+`200` `application/json`
+
+```json
+[
+  {
+    "collection_id": "550e8400-e29b-41d4-a716-446655440000",
+    "product_id": "550e8400-e29b-41d4-a716-446655440000",
+    "position": 0
+  }
+]
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `[].collection_id` | UUID string | Identifier of the collection. |
+| `[].product_id` | UUID string | Identifier of the product. |
+| `[].position` | integer | Order among the pinned members, 0 first. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `404` | No collection with this id or handle exists |
+| `422` | `product_ids` must list every pinned member of the collection exactly once |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `collection_not_found` | 404 | null | - | No collection with this id or handle exists. |
+| `member_order_mismatch` | 422 | null | - | `product_ids` must list every pinned member of the collection exactly once. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### POST /collections/{collection_id}/exclusions
+
+Never show a product in a rule-driven collection, whatever its rule matches.
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Path parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `collection_id` | UUID string | Yes | - | Identifier of the collection. |
+
+Body: `application/json`
+
+| Field | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `product_id` | UUID string | Yes | - | Identifier of the product. |
+
+**Example**
+
+```json
+{
+  "product_id": "550e8400-e29b-41d4-a716-446655440000"
+}
+```
+
+**Response**
+
+`201` `application/json`
+
+```json
+{
+  "collection_id": "550e8400-e29b-41d4-a716-446655440000",
+  "product_id": "550e8400-e29b-41d4-a716-446655440000",
+  "slug": "forest-trail",
+  "title": "Forest trail"
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `collection_id` | UUID string | Identifier of the collection. |
+| `product_id` | UUID string | Identifier of the product. |
+| `slug` | string | The excluded product's slug. |
+| `title` | string | The excluded product's name. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `201` | Created |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `404` | No collection with this id or handle exists; No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one) |
+| `409` | A manual collection has no rule to exclude a product from; unpin the product instead; The product is pinned to this collection; unpin it before excluding it |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `collection_not_found` | 404 | null | - | No collection with this id or handle exists. |
+| `product_not_found` | 404 | null | - | No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one). |
+| `collection_has_no_rule` | 409 | null | - | A manual collection has no rule to exclude a product from; unpin the product instead. |
+| `product_is_pinned` | 409 | null | - | The product is pinned to this collection; unpin it before excluding it. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### GET /collections/{collection_id}/exclusions
+
+The products this collection's rule is told never to show (admin).
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Path parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `collection_id` | UUID string | Yes | - | Identifier of the collection. |
+
+Query parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `page` | integer | No | Min 1; Default `1` | 1-indexed page number. |
+| `page_size` | integer | No | Min 1; Max 100; Default `20` | Items per page. |
+
+**Pagination**
+
+This route returns a page of results. Send `page` (1-indexed) and `page_size` (default 20, max 100); a larger `page_size` is rejected with `422 validation_error`. `total` counts every matching record, not just this page, and `pages` is computed by the server: use it, do not derive it.
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "items": [
+    {
+      "collection_id": "550e8400-e29b-41d4-a716-446655440000",
+      "product_id": "550e8400-e29b-41d4-a716-446655440000",
+      "slug": "forest-trail",
+      "title": "Forest trail"
+    }
+  ],
+  "total": 1,
+  "page": 1,
+  "page_size": 20,
+  "pages": 1
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `items` | array of object | The records on this page. |
+| `items[].collection_id` | UUID string | Identifier of the collection. |
+| `items[].product_id` | UUID string | Identifier of the product. |
+| `items[].slug` | string | The excluded product's slug. |
+| `items[].title` | string | The excluded product's name. |
+| `total` | integer | Count of all matching records, not just this page. |
+| `page` | integer | 1-indexed page number. |
+| `page_size` | integer | Items per page. |
+| `pages` | integer | Total number of pages. Use this value, do not compute it. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `404` | No collection with this id or handle exists |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `collection_not_found` | 404 | null | - | No collection with this id or handle exists. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### DELETE /collections/{collection_id}/exclusions/{product_id}
+
+Let the rule show this product again (if it matches).
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Path parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `collection_id` | UUID string | Yes | - | Identifier of the collection. |
+| `product_id` | UUID string | Yes | - | Identifier of the product. |
+
+**Response**
+
+`204` with no body.
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `204` | Success, no body |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `404` | No collection with this id or handle exists; The product is not excluded from this collection |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `collection_not_found` | 404 | null | - | No collection with this id or handle exists. |
+| `exclusion_not_found` | 404 | null | - | The product is not excluded from this collection. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### PATCH /collections/{collection_id}
+
+Rename, re-slug, or change the rule (null removes it).
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Path parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `collection_id` | UUID string | Yes | - | Identifier of the collection. |
+
+Body: `application/json`
+
+| Field | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `slug` | string \| null | No | Min length 1; Max length 255; Pattern `^[a-z0-9]+(?:-[a-z0-9]+)*$` | New words for the URL. |
+| `title` | string \| null | No | Min length 1; Max length 255 | New name. |
+| `rule` | object \| null | No | - | Absent keeps the rule, an object sets or replaces it, `null` removes it. A change that would add or drop live products needs `confirm: true`. |
+| `rule.match` | enum string | No | One of: `all`, `any`; Default `"all"` | `all` (every condition must hold) or `any`. |
+| `rule.conditions` | array of object | Yes | Min 1 items; Max 10 items | 1 to 10 tests a product must pass. |
+| `rule.conditions[].field` | enum string | Yes | One of: `title`, `tag`, `option`, `price_minor`, `age_days`, `on_sale`, `available` | `title`, `tag`, `option`, `price_minor`, `age_days`, `on_sale` or `available`. |
+| `rule.conditions[].op` | enum string | Yes | One of: `contains`, `not_contains`, `equals`, `not_equals`, `starts_with`, `gte`, `lte`, `is` | Which comparison: text fields take `contains`, `not_contains`, `equals`, `starts_with` (`tag` takes `equals`/`not_equals`, `option` takes `equals`); numbers take `gte`/`lte`; booleans take `is`. |
+| `rule.conditions[].value` | string \| integer \| boolean | Yes | - | Text (1 to 100 characters), an integer, or true/false, depending on `field`. |
+| `rule.conditions[].name` | string \| null | No | Min length 1; Max length 100 | The option name; required for `option` conditions and not allowed otherwise. |
+| `confirm` | boolean | No | Default `false` | Send `true` to accept a rule change that adds or drops live products (the refusal reports the numbers). |
+| `pin_current_matches` | boolean | No | Default `false` | With `rule: null`, pin today's matches as members so nothing disappears. |
+
+**Example**
+
+```json
+{
+  "slug": null,
+  "title": "Spring posters 2027",
+  "rule": null,
+  "confirm": false,
+  "pin_current_matches": false
+}
+```
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "id": "550e8400-e29b-41d4-a716-446655440000",
+  "slug": "spring-posters",
+  "uid": "p4t8w6n2",
+  "handle": "spring-posters-p4t8w6n2",
+  "title": "Spring posters",
+  "kind": "smart",
+  "smart": true,
+  "rule": {
+    "match": "all",
+    "conditions": [
+      {
+        "field": "tag",
+        "op": "equals",
+        "value": "spring"
+      }
+    ]
+  },
+  "member_count": 0,
+  "exclusion_count": 0,
+  "banner": null,
+  "card": null,
+  "created_at": "2026-10-20T12:00:00Z",
+  "updated_at": "2026-10-20T12:00:00Z"
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | UUID string | Stable identifier. |
+| `slug` | string | Plain words for the URL. |
+| `uid` | string | Eight-character id minted once. |
+| `handle` | string | `<slug>-<uid>`, the canonical public path segment |
+| `title` | string | Collection name. |
+| `kind` | enum string | `manual` (no rule), `smart` (a rule and no pinned members) or `hybrid` (a rule plus pinned members, shown first). |
+| `smart` | boolean | True when the collection has a rule. |
+| `rule` | object \| null | The rule for smart and hybrid collections; null for manual ones. |
+| `member_count` | integer | Pinned members only; rule matches are not counted. |
+| `exclusion_count` | integer | Products the rule is told never to show. |
+| `banner` | object \| null | The wide picture, or null when there is nothing to show. |
+| `banner.slot` | enum string | `banner` or `card`. |
+| `banner.url` | string | The original image. |
+| `banner.alt` | string \| null | Alternative text; null when none. |
+| `banner.width` | integer \| null | Pixel width; null if unknown. |
+| `banner.height` | integer \| null | Pixel height; null if unknown. |
+| `banner.renditions` | array of object | Resized copies, filled in shortly after the image is set; show `url` until then. |
+| `banner.renditions[].width` | integer | Pixel width. |
+| `banner.renditions[].height` | integer | Pixel height. |
+| `banner.renditions[].url` | string | Address of this size. |
+| `banner.source` | enum string | `own` (set for this slot), `card` (a banner that falls back to the card picture) or `product` (the first product's picture, used when no card was set). |
+| `card` | object \| null | The tile picture, or null. |
+| `card.slot` | enum string | `banner` or `card`. |
+| `card.url` | string | The original image. |
+| `card.alt` | string \| null | Alternative text; null when none. |
+| `card.width` | integer \| null | Pixel width; null if unknown. |
+| `card.height` | integer \| null | Pixel height; null if unknown. |
+| `card.renditions` | array of object | Resized copies, filled in shortly after the image is set; show `url` until then. |
+| `card.renditions[].width` | integer | Pixel width. |
+| `card.renditions[].height` | integer | Pixel height. |
+| `card.renditions[].url` | string | Address of this size. |
+| `card.source` | enum string | `own` (set for this slot), `card` (a banner that falls back to the card picture) or `product` (the first product's picture, used when no card was set). |
+| `created_at` | ISO 8601 UTC string | UTC timestamp. |
+| `updated_at` | ISO 8601 UTC string | UTC timestamp. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `404` | No collection with this id or handle exists |
+| `409` | A rule change would add or drop live products and was not confirmed |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `collection_not_found` | 404 | null | - | No collection with this id or handle exists. |
+| `collection_change_unconfirmed` | 409 | null | - | A rule change would add or drop live products and was not confirmed. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+**Notes**
+
+A rule change that would add or drop live products is refused with `409 collection_change_unconfirmed` (the message reports the numbers) until repeated with `confirm: true`.
+
+### DELETE /collections/{collection_id}
+
+Delete the collection and its pinned members; the products are untouched.
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Path parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `collection_id` | UUID string | Yes | - | Identifier of the collection. |
+
+**Response**
+
+`204` with no body.
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `204` | Success, no body |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `404` | No collection with this id or handle exists |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `collection_not_found` | 404 | null | - | No collection with this id or handle exists. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### PUT /collections/{collection_id}/images/{slot}
+
+Set or replace the collection's `banner` (its own page) or `card` (the tile on the home and collections pages).
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Path parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `collection_id` | UUID string | Yes | - | Identifier of the collection. |
+| `slot` | enum string | Yes | One of: `banner`, `card` | `banner` (the wide picture on the collection page) or `card` (the tile on the home page and the collection list). |
+
+Body: `application/json`
+
+| Field | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `url` | string | Yes | Min length 1; Max length 2048 | https URL on the image host allowlist (same rule as product images). |
+| `alt` | string | Yes | Min length 1; Max length 255 | Required alternative text, 1 to 255 characters, not blank. |
+
+**Example**
+
+```json
+{
+  "url": "https://cdn.example.com/collections/spring-card.jpg",
+  "alt": "Rolling spring hills at sunrise"
+}
+```
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "id": "550e8400-e29b-41d4-a716-446655440000",
+  "slug": "spring-posters",
+  "uid": "p4t8w6n2",
+  "handle": "spring-posters-p4t8w6n2",
+  "title": "Spring posters",
+  "kind": "smart",
+  "smart": true,
+  "rule": {
+    "match": "all",
+    "conditions": [
+      {
+        "field": "tag",
+        "op": "equals",
+        "value": "spring"
+      }
+    ]
+  },
+  "member_count": 0,
+  "exclusion_count": 0,
+  "banner": null,
+  "card": null,
+  "created_at": "2026-10-20T12:00:00Z",
+  "updated_at": "2026-10-20T12:00:00Z"
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | UUID string | Stable identifier. |
+| `slug` | string | Plain words for the URL. |
+| `uid` | string | Eight-character id minted once. |
+| `handle` | string | `<slug>-<uid>`, the canonical public path segment |
+| `title` | string | Collection name. |
+| `kind` | enum string | `manual` (no rule), `smart` (a rule and no pinned members) or `hybrid` (a rule plus pinned members, shown first). |
+| `smart` | boolean | True when the collection has a rule. |
+| `rule` | object \| null | The rule for smart and hybrid collections; null for manual ones. |
+| `member_count` | integer | Pinned members only; rule matches are not counted. |
+| `exclusion_count` | integer | Products the rule is told never to show. |
+| `banner` | object \| null | The wide picture, or null when there is nothing to show. |
+| `banner.slot` | enum string | `banner` or `card`. |
+| `banner.url` | string | The original image. |
+| `banner.alt` | string \| null | Alternative text; null when none. |
+| `banner.width` | integer \| null | Pixel width; null if unknown. |
+| `banner.height` | integer \| null | Pixel height; null if unknown. |
+| `banner.renditions` | array of object | Resized copies, filled in shortly after the image is set; show `url` until then. |
+| `banner.renditions[].width` | integer | Pixel width. |
+| `banner.renditions[].height` | integer | Pixel height. |
+| `banner.renditions[].url` | string | Address of this size. |
+| `banner.source` | enum string | `own` (set for this slot), `card` (a banner that falls back to the card picture) or `product` (the first product's picture, used when no card was set). |
+| `card` | object \| null | The tile picture, or null. |
+| `card.slot` | enum string | `banner` or `card`. |
+| `card.url` | string | The original image. |
+| `card.alt` | string \| null | Alternative text; null when none. |
+| `card.width` | integer \| null | Pixel width; null if unknown. |
+| `card.height` | integer \| null | Pixel height; null if unknown. |
+| `card.renditions` | array of object | Resized copies, filled in shortly after the image is set; show `url` until then. |
+| `card.renditions[].width` | integer | Pixel width. |
+| `card.renditions[].height` | integer | Pixel height. |
+| `card.renditions[].url` | string | Address of this size. |
+| `card.source` | enum string | `own` (set for this slot), `card` (a banner that falls back to the card picture) or `product` (the first product's picture, used when no card was set). |
+| `created_at` | ISO 8601 UTC string | UTC timestamp. |
+| `updated_at` | ISO 8601 UTC string | UTC timestamp. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `404` | No collection with this id or handle exists |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `collection_not_found` | 404 | null | - | No collection with this id or handle exists. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### DELETE /collections/{collection_id}/images/{slot}
+
+Clear a slot, so its fallback applies again (card: the first product's picture; banner: the card).
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Path parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `collection_id` | UUID string | Yes | - | Identifier of the collection. |
+| `slot` | enum string | Yes | One of: `banner`, `card` | `banner` or `card`. |
+
+**Response**
+
+`204` with no body.
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `204` | Success, no body |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `404` | No collection with this id or handle exists |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `collection_not_found` | 404 | null | - | No collection with this id or handle exists. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### POST /media/upload-grant
+
+Signed PUT URL so a browser can send a large print file straight to storage, for one print position (`placement`) of a product (`product_id`).
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Body: `application/json`
+
+| Field | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `product_id` | UUID string | Yes | - | Identifier of the product. |
+| `placement` | string | Yes | Pattern `^[a-z0-9_]{1,32}$` | Print position, `[a-z0-9_]{1,32}`. |
+| `content_type` | string | Yes | Min length 1; Max length 128 | MIME type of the file to upload; the PUT must send the same `Content-Type`. |
+| `filename` | string | Yes | Min length 1; Max length 255 | informational only, not stored |
+
+**Example**
+
+```json
+{
+  "product_id": "550e8400-e29b-41d4-a716-446655440000",
+  "placement": "front",
+  "content_type": "image/png",
+  "filename": "sunset-front.png"
+}
+```
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "grant_id": "550e8400-e29b-41d4-a716-446655440000",
+  "product_id": "550e8400-e29b-41d4-a716-446655440000",
+  "placement": "front",
+  "storage_key": "uploads/550e8400-e29b-41d4-a716-446655440000.png",
+  "upload_url": "https://storage.example.com/uploads/550e8400...?X-Amz-Signature=...",
+  "expires_at": "2026-10-20T12:00:00Z",
+  "max_bytes": 104857600
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `grant_id` | UUID string | Identifier of the grant. |
+| `product_id` | UUID string | Identifier of the product. |
+| `placement` | string | The print position. |
+| `storage_key` | string | Where the file will be staged. |
+| `upload_url` | string | Signed PUT URL, valid 15 minutes. Send the file here directly. |
+| `expires_at` | ISO 8601 UTC string | finalize deadline; the signed URL itself lapses sooner |
+| `max_bytes` | integer | Largest file accepted (100 MiB). |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `404` | No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one) |
+| `422` | The print file failed a check (type, size, dimensions or content); A field failed validation |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+| `503` | Object storage could not be reached |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `product_not_found` | 404 | null | - | No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one). |
+| `artwork_rejected` | 422 | null | - | The print file failed a check (type, size, dimensions or content). The message says which. |
+| `validation_error` | 422 | null | - | A field failed validation. |
+| `storage_unavailable` | 503 | null | - | Object storage could not be reached. Nothing was saved; retry shortly. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+**Notes**
+
+Step 1 of 3 for files up to 100 MiB: get a signed PUT URL (valid 15 minutes), PUT the file straight to storage with the same `Content-Type`, then call finalize. Abandoned grants are expired, and their objects deleted, whenever a new grant is issued.
+
+### POST /media/upload-grant/{grant_id}/finalize
+
+Inspect an uploaded object and register it as the product's newest file at the grant's print position.
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Path parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `grant_id` | UUID string | Yes | - | Identifier of the grant. |
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "id": "550e8400-e29b-41d4-a716-446655440000",
+  "placement": "front",
+  "source": "own",
+  "content_type": "image/png",
+  "byte_size": 4200000,
+  "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "width_px": 4500,
+  "height_px": 5400,
+  "storage_key": "artworks/e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855.png",
+  "created_at": "2026-10-20T12:00:00Z",
+  "url": "https://example.com/path"
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | UUID string | Stable identifier. |
+| `placement` | string | Print position, e.g. `front`. |
+| `source` | string | "admin" (uploaded here) or "printify" (fetched by sync) |
+| `content_type` | string | MIME type of the file. |
+| `byte_size` | integer | File size in bytes. |
+| `sha256` | string | Content hash of the file. |
+| `width_px` | integer \| null | Pixel width; null for PDFs. |
+| `height_px` | integer \| null | Pixel height; null for PDFs. |
+| `storage_key` | string | Where the file lives in storage. |
+| `created_at` | ISO 8601 UTC string | UTC timestamp. |
+| `url` | string \| null | Short-lived signed link to the print file; None when storage is not configured. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `404` | No upload grant with this id exists |
+| `409` | The grant already reached a terminal state without producing artwork; Finalize was called before the bytes reached storage |
+| `410` | The upload grant expired before it was finalized; request a new one |
+| `422` | The print file failed a check (type, size, dimensions or content) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+| `503` | Object storage could not be reached |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `grant_not_found` | 404 | null | - | No upload grant with this id exists. |
+| `grant_rejected` | 409 | null | - | The grant already reached a terminal state without producing artwork. |
+| `upload_missing` | 409 | null | - | Finalize was called before the bytes reached storage. |
+| `grant_expired` | 410 | null | - | The upload grant expired before it was finalized; request a new one. |
+| `artwork_rejected` | 422 | null | - | The print file failed a check (type, size, dimensions or content). The message says which. |
+| `storage_unavailable` | 503 | null | - | Object storage could not be reached. Nothing was saved; retry shortly. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+**Notes**
+
+Step 3 of 3. Reads the stored object back and only then trusts it (size, signature against the declared type, pixel size, SHA-256), then registers it as the product's newest file at the grant's position. Idempotent, and must happen within an hour of the grant. A file that fails inspection is deleted and the grant becomes final (`grant_rejected` on any further call).
+
+## Error Codes
+
+Every error response uses one envelope:
+
+```json
+{
+  "error": {
+    "code": "invoice_not_found",
+    "message": "Human-readable text; do not parse it",
+    "field": null,
+    "meta": null
+  }
+}
+```
+
+`code` is the stable machine-readable value to switch on. `field` names the offending request field when one applies. `meta` carries extra structured data for some codes and is documented per code.
+
+### Domain-Wide Codes
+
+These can appear on any route in this domain that has the matching **Access** requirement.
+
+| Code | HTTP | When |
+|---|---|---|
+| `unauthenticated` | 401 | No `Authorization: Bearer` header, or it is malformed. |
+| `token_expired` | 401 | Access token expired. Refresh it and retry once. |
+| `invalid_token` | 401 | Token malformed, revoked or of the wrong type. Sign in again. |
+| `session_ended` | 401 | The session behind the token ended (logout, password change, disabled account). Sign in again. |
+| `forbidden_role` | 403 | The token is valid but belongs to the wrong kind of user for this route. |
+| `network_not_allowed` | 403 | The admin request came from outside the allowed network (`ADMIN_ALLOWED_IPS`). |
+| `validation_error` | 422 | A path, query or body value failed validation. `field` is the first failing field; `meta.errors` lists every failure as `{field, type, message}`. The submitted value is never echoed back. |
+| `payload_too_large` | 413 | The request body is over the size limit for the route. |
+| `rate_limited` | 429 | Too many requests. Wait for the number of seconds in the `Retry-After` header, then retry. `meta.limit` names the limit hit. |
+
+An unexpected server failure returns `500`. Its body is not guaranteed to use the envelope, so do not parse it and do not retry automatically; report the `X-Request-ID`.
+
+### Codes by Route
+
+Every route-specific code this domain returns, with the routes that can return it.
+
+| Code | HTTP | When | Routes |
+|---|---|---|---|
+| `admin_required` | 403 | The filter is only available to admins. | `GET /products`; `GET /search` |
+| `collection_not_found` | 404 | No collection with this id or handle exists. | `DELETE /collections/{collection_id}`; `DELETE /collections/{collection_id}/exclusions/{product_id}`; `DELETE /collections/{collection_id}/images/{slot}`; `DELETE /collections/{collection_id}/products/{product_id}`; `GET /collections/handle/{handle}`; `GET /collections/{collection_id}`; `GET /collections/{collection_id}/exclusions`; `GET /collections/{collection_id}/products`; `PATCH /collections/{collection_id}`; `POST /collections/{collection_id}/exclusions`; `POST /collections/{collection_id}/products`; `POST /recommendations/refresh`; `PUT /collections/{collection_id}/images/{slot}`; `PUT /collections/{collection_id}/products/order` |
+| `exclusion_not_found` | 404 | The product is not excluded from this collection. | `DELETE /collections/{collection_id}/exclusions/{product_id}` |
+| `grant_not_found` | 404 | No upload grant with this id exists. | `POST /media/upload-grant/{grant_id}/finalize` |
+| `member_not_found` | 404 | The product is not pinned to this collection. | `DELETE /collections/{collection_id}/products/{product_id}` |
+| `override_not_found` | 404 | No such recommendation override exists. | `DELETE /products/{product_id}/recommendation-overrides/{related_id}` |
+| `product_not_found` | 404 | No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one). | `DELETE /products/{product_id}`; `GET /products/handle/{handle}`; `GET /products/handle/{handle}/storefront`; `GET /products/{product_id}`; `GET /products/{product_id}/quality`; `GET /products/{product_id}/recommendation-overrides`; `GET /products/{product_id}/recommendations`; `PATCH /products/{product_id}`; `POST /collections/{collection_id}/exclusions`; `POST /collections/{collection_id}/products`; `POST /media/upload-grant`; `POST /products/{product_id}/archive`; `POST /products/{product_id}/artwork`; `POST /products/{product_id}/images`; `POST /products/{product_id}/images/renditions`; `POST /products/{product_id}/publish`; `POST /products/{product_id}/recommendation-overrides`; `POST /products/{product_id}/variants`; `POST /recommendations/refresh`; `PUT /products/{product_id}/recommendation-overrides/order`; `PUT /products/{product_id}/variants/order` |
+| `variant_not_found` | 404 | No variant with this id exists. | `DELETE /variants/{variant_id}`; `GET /variants/{variant_id}/price-history`; `PATCH /variants/{variant_id}` |
+| `collection_change_unconfirmed` | 409 | A rule change would add or drop live products and was not confirmed. | `PATCH /collections/{collection_id}` |
+| `collection_has_no_rule` | 409 | A manual collection has no rule to exclude a product from; unpin the product instead. | `POST /collections/{collection_id}/exclusions` |
+| `grant_rejected` | 409 | The grant already reached a terminal state without producing artwork. | `POST /media/upload-grant/{grant_id}/finalize` |
+| `illegal_transition` | 409 | The current status does not allow this change (for example publishing an archived product, or fulfilling an order that is not routed). | `DELETE /products/{product_id}`; `POST /products/{product_id}/archive`; `POST /products/{product_id}/publish` |
+| `product_archived` | 409 | The product is archived and can no longer be edited. | `PATCH /variants/{variant_id}`; `POST /products/{product_id}/variants`; `PUT /products/{product_id}/variants/order` |
+| `product_in_highlights` | 409 | The product is one of the store highlights (`meta.position` is its spot, 0 first). Ask the admin, then repeat with `remove_from_highlights: true`. | `PATCH /variants/{variant_id}`; `POST /products/{product_id}/archive` |
+| `product_is_excluded` | 409 | The product is excluded from this collection; remove the exclusion before pinning it. | `POST /collections/{collection_id}/products` |
+| `product_is_pinned` | 409 | The product is pinned to this collection; unpin it before excluding it. | `POST /collections/{collection_id}/exclusions` |
+| `product_not_sellable` | 409 | Publishing or listing is refused because something would be sold that cannot be fulfilled or loses money. `meta.reasons` lists what is missing: no sellable variant, a missing provider mapping or print files, or a price at or below known cost. | `PATCH /variants/{variant_id}`; `POST /products/{product_id}/publish` |
+| `upload_missing` | 409 | Finalize was called before the bytes reached storage. | `POST /media/upload-grant/{grant_id}/finalize` |
+| `variant_conflict` | 409 | A variant SKU or position collides with another variant of the product (including two in one request). | `PATCH /variants/{variant_id}`; `POST /products`; `POST /products/{product_id}/variants` |
+| `variant_not_deletable` | 409 | Only variants of draft products can be deleted. | `DELETE /variants/{variant_id}` |
+| `grant_expired` | 410 | The upload grant expired before it was finalized; request a new one. | `POST /media/upload-grant/{grant_id}/finalize` |
+| `payload_too_large` | 413 | The uploaded file or body is over the size limit. | `POST /products/{product_id}/artwork` |
+| `artwork_rejected` | 422 | The print file failed a check (type, size, dimensions or content). The message says which. | `POST /media/upload-grant`; `POST /media/upload-grant/{grant_id}/finalize`; `POST /products/{product_id}/artwork` |
+| `below_cost` | 422 | The price is at or below the provider's production cost; resend with `allow_below_cost: true` to confirm it is intended. | `PATCH /variants/{variant_id}` |
+| `currency_unavailable` | 422 | The requested currency has no fresh exchange rate, so prices cannot be shown in it. | `GET /search` |
+| `highlight_not_active` | 422 | A product in the list is not live (active), so it cannot be a highlight. `meta.product_ids` names the offenders. | `PUT /highlights` |
+| `highlight_unknown_product` | 422 | A product id in the list does not exist. `meta.product_ids` names the offenders. | `PUT /highlights` |
+| `image_variant_mismatch` | 422 | The image is linked to a variant that does not belong to this product. | `POST /products/{product_id}/images` |
+| `invalid_search_filter` | 422 | The search filters are not valid: too many tags or options, an `option` that is not `Name:Value`, a blank tag, or `min_price` above `max_price`. | `GET /collections/handle/{handle}`; `GET /products/handle/{handle}`; `GET /products/handle/{handle}/storefront`; `GET /search` |
+| `invalid_variant` | 422 | The variant would end up in an invalid state (for example a compare-at price below the price). | `PATCH /variants/{variant_id}` |
+| `member_order_mismatch` | 422 | `product_ids` must list every pinned member of the collection exactly once. | `PUT /collections/{collection_id}/products/order` |
+| `pin_order_mismatch` | 422 | The submitted order must list every pinned product exactly once; nothing changed. | `PUT /products/{product_id}/recommendation-overrides/order` |
+| `provider_owned_field` | 422 | The field is written by provider sync, so an edit here would be overwritten. | `PATCH /variants/{variant_id}` |
+| `recommendation_self` | 422 | A product cannot be recommended on its own page. | `POST /products/{product_id}/recommendation-overrides` |
+| `unconfirmed` | 422 | `confirmed` was not `true`, or the `reason` is too short. Unsafe actions need an explicit second intent. | `PATCH /variants/{variant_id}` |
+| `unsupported_currency` | 422 | The currency is not one of the supported display currencies (see `GET /api/v1/meta/currencies`). | `GET /highlights` |
+| `validation_error` | 422 | A field failed validation. | `GET /collections`; `GET /products`; `POST /media/upload-grant` |
+| `variant_order_mismatch` | 422 | `variant_ids` must list every variant of the product exactly once. | `PUT /products/{product_id}/variants/order` |
+| `storage_unavailable` | 503 | Object storage could not be reached. Nothing was saved; retry shortly. | `POST /media/upload-grant`; `POST /media/upload-grant/{grant_id}/finalize`; `POST /products/{product_id}/artwork` |
+
+## Changelog
+
+### 2026-10-20 NON-BREAKING
+
+**Changed**
+- Every route now has its own section with request fields, a response example and field table, status codes and error codes. No behavior changed.
+
+**Frontend Migration**
+- None required. The contract is unchanged; this only documents it in full.
+
+### 2026-10-22 (ratings) NON-BREAKING
+
+- Product responses (public and storefront) carry `rating_avg` (number \| null, null until a review is approved) and `rating_count` (integer). Read the reviews themselves from reviews.md.
+- `GET /catalog/search` accepts `min_rating` and `sort=rating`; `GET /catalog/products` accepts `min_rating`.
+- Nothing in the catalog API writes a rating; `rating_avg` and `rating_count` are computed from approved reviews.
+
+### 2026-10-20
+
+- New: collection `banner` and `card` pictures (`PUT`/`DELETE /collections/{id}/images/{slot}`); store highlights
+  (`GET /highlights`, `GET /highlights/curated`, `PUT /highlights`); archiving a highlighted product answers
+  409 `product_in_highlights`, and so does unlisting any of its variants; `POST /products/{id}/archive` and
+  `PATCH /variants/{id}` take an optional `remove_from_highlights`. Sync reports gain `warnings`.
+
+### 2026-10-19
+
+- New: `width`, `height` and `renditions` on every image; `POST /products/{id}/images/renditions`.
+
+### 2026-10-17
+
+- New: `has_artwork`, `artwork[]`, `artwork_missing_placements[]` on admin product responses;
+  `GET /products?artwork=missing|present`; `POST /products/{id}/artwork`. Printify import and
+  refresh now fetch the design files (reports gain `artwork_fetched` and `artwork_failed`).
+- The first refresh after deploy re-syncs every Printify product once (the artwork ids joined the
+  content hash), which also backfills their artwork.
+
+### 2026-10-16
+
+- Added `currency`, `compare_at_minor`, `unavailable_reason` per variant, and `available`,
+  `price_from_minor`, `currency` per product in the public view; added `?currency=`.
+
+## Behavior Notes
+
+Rules and background that sit behind the routes above. The route sections are the contract; these notes explain why it behaves that way.
+
+### Introduction
 
 Products, variants, images, artwork snapshots, collections, search, recommendations.
 
@@ -10,7 +5273,7 @@ return the same 404 `product_not_found` as an unknown product, and the list's
 `total` does not count them. All writes need the admin role (401 without a
 token, 403 for non-admins).
 
-## Handles: `<slug>-<uid>`
+### Handles: `<slug>-<uid>`
 
 Products and collections are addressed in public URLs by a **handle**, for example
 `/products/blue-mug-k3x9q2m7`. Every product and collection has two fields for it:
@@ -46,25 +5309,11 @@ Drafts and archived items answer exactly like a missing one (same `meta`, and th
 
 Imported (Printify) products get their slug from the title, with no suffix.
 
-## Products
-
-| Method | Path | Auth | Body | Success | Errors |
-|---|---|---|---|---|---|
-| POST | `/products` | admin | `ProductCreate` (slug, title, variants[]) | 201 product | 401/403, 409 `variant_conflict`, 422 |
-| GET | `/products?page=&page_size=&artwork=` | role-aware | none | 200 paginated (public: active only). `artwork=missing\|present` (admin only) keeps products without / with any print file | 403 `admin_required` (public with `artwork`), 422 `validation_error` |
-| GET | `/products/handle/{handle}` | role-aware | none | 200 product | 404 `product_not_found` with `meta.search_query` (also for non-active, public) |
-| GET | `/products/handle/{handle}/storefront` | none | none | 200 public view (active only) | 404 `product_not_found` with `meta.search_query` |
-| GET | `/products/{id}` | role-aware | none | 200 product | 404 `product_not_found` (also for non-active, public) |
-| PATCH | `/products/{id}` | admin | `ProductUpdate` (slug, title, description, metafields; never the uid) | 200 product | 401/403, 404, 422 |
-| POST | `/products/{id}/publish` | admin | none | 200 active | 401/403, 404, 409 `illegal_transition`, 409 `product_not_sellable` |
-| POST | `/products/{id}/archive` | admin | none | 200 archived | 401/403, 404, 409 `illegal_transition` |
-| DELETE | `/products/{id}` | admin | none | 204 (drafts only) | 401/403, 404, 409 `illegal_transition` |
-| POST | `/products/{id}/images` | admin | `ImageCreate` | 201 image | 401/403, 404, 422 `image_variant_mismatch` / validation |
-| POST | `/products/{id}/images/renditions` | admin | none | 202 `{queued: n}`. Rebuilds the resized copies of all the product's images | 401/403, 404 |
+### Products
 
 `page >= 1`, `1 <= page_size <= 100`; anything else is a 422 envelope.
 
-### Create and edit rules
+#### Create and edit rules
 
 Every write on this page by an admin (products, variants, images, collections, artwork, upload grants) is
 recorded in the admin audit log (`GET /admin/team/audit-log`, owners) with the admin, the target and what
@@ -94,7 +5343,7 @@ an edit that changes nothing, leaves no row.
   `IMAGE_HOST_ALLOWLIST`. **With neither configured, every image URL is
   rejected** (fail closed). Max length 2048.
 
-### Status machine and the publish gate
+#### Status machine and the publish gate
 
 `draft → active | archived`, `active → archived`; archived is terminal. Status
 changes take a row lock, so a concurrent publish and archive cannot both win.
@@ -117,15 +5366,7 @@ is its spot, 0 first). The UI should ask the admin, then repeat the call with th
 `{"remove_from_highlights": true}`, which takes it off the highlights and archives it in one step (the other
 highlights keep their spots). Without a body the call behaves as before for any product that is not highlighted.
 
-## Variants
-
-| Method | Path | Auth | Body | Success | Errors |
-|---|---|---|---|---|---|
-| POST | `/products/{id}/variants` | admin | `VariantAdd` (sku, title, price_minor, position?) | 201 variant | 401/403, 404, 409 `variant_conflict`/`product_archived`, 422 |
-| PATCH | `/variants/{id}` | admin | `VariantUpdate` | 200 variant | 401/403, 404 `variant_not_found`, 409 `product_archived`/`variant_conflict`/`product_not_sellable`, 422 `unconfirmed`/`below_cost`/`provider_owned_field`/`invalid_variant` |
-| DELETE | `/variants/{id}` | admin | none | 204 (draft products only) | 401/403, 404, 409 `variant_not_deletable` |
-| PUT | `/products/{id}/variants/order` | admin | `{variant_ids: [...]}` the complete new order | 200 variants in order | 401/403, 404, 409 `product_archived`, 422 `variant_order_mismatch` |
-| GET | `/variants/{id}/price-history?page=&page_size=` | admin | none | 200 paginated audit rows, newest first. Row: `{id, variant_id, product_id, sku, old_price_minor, new_price_minor, old_compare_at_minor, new_compare_at_minor, actor, reason, created_at}` (the compare-at values are null when unset) | 401/403, 404 |
+### Variants
 
 - **SKU is identity** and cannot be changed. `position` defaults to the end;
   reordering swaps safely (send every variant id once).
@@ -151,7 +5392,7 @@ highlights keep their spots). Without a body the call behaves as before for any 
   overwritten by sync and is refused (422 `provider_owned_field`); so is
   `price_minor` while `sync.manage_price` is on.
 
-## Storefront view and the sellable rule
+### Storefront view and the sellable rule
 
 The public view lists only **listed** variants (not retired by the provider,
 not hidden locally) and tells you which of them can be bought right now:
@@ -167,25 +5408,19 @@ not hidden locally) and tells you which of them can be bought right now:
 variant with `available: false` is shown but cannot be carted or bought.
 `options` contain only values some listed variant still uses.
 
-## Artwork
+### Artwork
 
 Artwork is a **product's print files**, one current file per print position (`front`, `back`,
 `neck_label`, ...). It belongs to the product, never to a variant, and it is product information
 only: checkout does not freeze it and fulfillment never sends it to a provider (what gets printed is
 the variant's provider mapping, see fulfillment.md).
 
-| Method | Path | Auth | Body | Success | Errors |
-|---|---|---|---|---|---|
-| POST | `/products/{id}/artwork?placement=front` | admin, multipart file (up to 10 MiB) | none | 201 product artwork | 403, 404 `product_not_found`, 413 `payload_too_large`, 422 `artwork_rejected`, 503 `storage_unavailable` |
-| POST | `/media/upload-grant` | admin | `{product_id, placement, content_type, filename}` | 200 `{grant_id, product_id, placement, storage_key, upload_url, expires_at, max_bytes}` | 401/403, 404 `product_not_found`, 422 `validation_error` / `artwork_rejected`, 503 `storage_unavailable` |
-| POST | `/media/upload-grant/{grant_id}/finalize` | admin | none | 201 product artwork (200 if it already existed) | 404 `grant_not_found`, 409 `upload_missing`/`grant_rejected`, 410 `grant_expired`, 422 `artwork_rejected`, 503 `storage_unavailable` |
-
 There is no variant artwork and no per-order artwork: `POST /variants/{id}/artwork`,
 `GET /orders/{id}/artwork` and `variant_id` on a grant were removed. A grant issued for a variant
 before that is refused at finalize (`409 grant_rejected`, the staged file is deleted); ask for a new
 one with `product_id`. Rows written under the old model stay in the database, unread.
 
-### Product artwork (the print file, not the mockup)
+#### Product artwork (the print file, not the mockup)
 
 Admin product responses carry the actual design files alongside the mockup `images`:
 
@@ -212,7 +5447,7 @@ Where the files come from:
   upload grant, see "Large files" below). The newest upload per position is current, and a Printify
   sync never replaces an admin upload. History is kept as revisions.
 
-### What an upload must satisfy
+#### What an upload must satisfy
 
 - Type: png / jpeg / webp / tiff / pdf, at most 100 MiB. **A direct upload through the API
   (`POST /products/{id}/artwork`) is limited to 10 MiB**: a larger file gets `422 artwork_rejected`
@@ -235,7 +5470,7 @@ for another position of the same product, create that position's own asset row p
 object. Uploading the bytes that are already a position's current file returns the existing asset
 (idempotent). Uploading older bytes again creates a new revision and becomes the current file.
 
-### Large files: grant, upload, finalize
+#### Large files: grant, upload, finalize
 
 1. `POST /media/upload-grant` with `{product_id, placement, content_type, filename}` returns a
    signed PUT URL (valid for 15 minutes) and a `grant_id`. The browser must send the same
@@ -262,27 +5497,9 @@ prefix (for example one day) as a backstop for anything left behind.
 failing; its message is generic and never names configuration or backend
 errors. `artwork_rejected` (422) always means the upload itself is unacceptable.
 
-## Collections
+### Collections
 
-| Method | Path | Auth | Body | Success | Errors |
-|---|---|---|---|---|---|
-| POST | `/collections` | admin | `CollectionCreate` | 201 | 401/403, 422 |
-| GET | `/collections?page=&page_size=` | none | none | 200 paginated | 422 `validation_error` |
-| GET | `/collections/{id}` | none | none | 200 collection | 404 `collection_not_found` |
-| GET | `/collections/handle/{handle}` | none | none | 200 collection | 404 `collection_not_found` with `meta.search_query` |
-| PATCH | `/collections/{id}` | admin | `CollectionUpdate` | 200 collection | 401/403, 404, 409 `collection_change_unconfirmed`, 422 |
-| DELETE | `/collections/{id}` | admin | none | 204 | 401/403, 404 `collection_not_found` |
-| GET | `/collections/{id}/products?page=&page_size=` | role-aware | none | 200 paginated products | 404, 422 |
-| POST | `/collections/{id}/products` | admin | `{product_id, position?}` | 201 member (200 if already in) | 401/403, 404, 422 |
-| PUT | `/collections/{id}/products/order` | admin | `{product_ids: [...]}` | 200 members in the new order | 401/403, 404, 422 `member_order_mismatch` |
-| GET | `/collections/{id}/exclusions?page=&page_size=` | admin | none | 200 paginated `{collection_id, product_id, slug, title}` | 401/403, 404 |
-| POST | `/collections/{id}/exclusions` | admin | `{product_id}` | 201 exclusion (200 if already excluded) | 401/403, 404, 409 `collection_has_no_rule` / `product_is_pinned` |
-| DELETE | `/collections/{id}/exclusions/{product_id}` | admin | none | 204 | 401/403, 404 `exclusion_not_found` |
-| DELETE | `/collections/{id}/products/{product_id}` | admin | none | 204 | 401/403, 404 `member_not_found` |
-| PUT | `/collections/{id}/images/{slot}` | admin | `{url, alt}` | 200 collection | 401/403, 404 `collection_not_found`, 422 (unknown slot, missing or blank `alt`, URL not https or host not allowed) |
-| DELETE | `/collections/{id}/images/{slot}` | admin | none | 204 (also when the slot was empty) | 401/403, 404 `collection_not_found`, 422 unknown slot |
-
-### Pictures: `banner` and `card`
+#### Pictures: `banner` and `card`
 
 A collection has two picture slots. The `banner` is the wide picture at the top of the collection's own page.
 The `card` is the tile picture for the home page and the `/collections` list. Collection responses carry both as
@@ -306,7 +5523,7 @@ The `card` is the tile picture for the home page and the `/collections` list. Co
   lend a picture. With no picture of its own and no product with a picture, the field is `null`.
 - Deleting a collection deletes its pictures.
 
-### Kinds
+#### Kinds
 
 A collection has **pinned members** (products added by hand, in `position` order),
 optionally a **rule**, and, when it has a rule, **exclusions** (products the rule must never
@@ -331,7 +5548,7 @@ Product reads follow the same visibility as everywhere else: the public sees onl
 products in the storefront view, admins see every product in full, and the `total` never
 counts what the caller cannot see.
 
-### Editing
+#### Editing
 
 `PATCH /collections/{id}` takes any of `slug`, `title`, `rule`, plus `confirm` and
 `pin_current_matches`; at least one of slug, title or rule is required. Slugs are mutable
@@ -360,14 +5577,14 @@ included) is pinned as a member, in the order the collection showed them, so the
 identical before and after and no `confirm` is needed. It is only valid together with
 `"rule": null`. To go back, set a rule again; the pinned products stay pinned (a hybrid).
 
-### Ordering
+#### Ordering
 
 `POST /collections/{id}/products` without `position` appends after the last member. `PUT
 /collections/{id}/products/order` sets the whole order: `product_ids` must list every pinned
 member exactly once, else `422 member_order_mismatch` and nothing changes. Products a rule
 adds are not members and always follow the pinned ones.
 
-### Exclusions
+#### Exclusions
 
 `POST /collections/{id}/exclusions` with `{"product_id": ...}` stops a rule from showing that
 product, whatever it matches, for the public and for admins alike. It holds when the product
@@ -385,12 +5602,12 @@ again (if it still matches).
 - Excluded products are not counted in the `collection_change_unconfirmed` numbers, which
   only count what shoppers would see appear or disappear.
 
-### Deleting
+#### Deleting
 
 Its handle stops resolving (404, with the search hint described above); the slug itself is free to use again.
 Its slug can be reused.
 
-### Rules
+#### Rules
 
 A rule is `{"match": "all" | "any", "conditions": [...]}` with 1 to 10 conditions, each
 `{field, op, value}` (plus `name` for `option`):
@@ -415,16 +5632,10 @@ The database evaluates the rule and pages the result, so reading a smart collect
 the same however large the catalog is, and membership is always current (nothing is stored).
 A stored rule that no longer validates matches nothing.
 
-## Store highlights
+### Store highlights
 
 The (at most 8) products the store features in its highlight spots. An admin picks them; the public list is
 always safe to render.
-
-| Method | Path | Auth | Body | Success | Errors |
-|---|---|---|---|---|---|
-| GET | `/highlights?currency=` | none (admins see the full product) | none | 200 `{items, curated_count}` | 422 `unsupported_currency` |
-| GET | `/highlights/curated` | admin | none | 200 the raw picks `[{position, product_id, handle, title, status, live}]` | 401/403 |
-| PUT | `/highlights` | admin | `{product_ids: [...]}` the complete list, first spot first | 200 the new raw picks | 401/403, 422 `highlight_unknown_product` / `highlight_not_active` (`error.meta.product_ids` names the offenders), 422 for more than 8 or a repeated id |
 
 - **Replace whole.** `PUT` replaces the list atomically; an empty list clears it. A refused call changes nothing.
   Only `active` products can be highlighted. The limit of 8 is also enforced by the database.
@@ -453,27 +5664,11 @@ always safe to render.
   `{id, kind: "highlight_removed", product_id, product_title, position, message}` (empty when nothing was removed);
   the availability sweep result has the same list.
 
-## Recommendations
+### Recommendations
 
 Products to show beside a product, in a cart, on an account and on the home page. They come from what customers
 bought together, from products alike in title and tags, and from what is selling lately, and each one says why it
 is there. A background refresh (ops.md) does the heavy work, so reads are a few keyed lookups.
-
-| Method | Path | Auth | Notes |
-|---|---|---|---|
-| GET | `/catalog/products/{id}/recommendations?limit=&currency=` | none | Beside a product. `limit` 1 to 24, default 8. 404 `product_not_found` for a product the public cannot see |
-| GET | `/catalog/recommendations/trending?limit=&currency=` | none | Home page |
-| GET | `/catalog/recommendations/cart?limit=&currency=` | customer | Goes with what is in the caller's active cart, never what is in it. With no cart, the general list |
-| GET | `/catalog/recommendations/me?limit=&currency=` | customer | From the caller's own purchases, never what they own. `personalized: false` when they have none |
-| POST | `/catalog/products/{id}/view` | none | Anonymous view beacon. Always 204 |
-| GET | `/catalog/products/{id}/recommendation-overrides?page=&page_size=` | admin | Pins and exclusions on this product's page |
-| PUT | `/catalog/products/{id}/recommendation-overrides/order` | admin | `{related_ids: [...]}`: every pinned product exactly once, in the order they lead. 200 the pins in the new order, 404 `product_not_found`, 422 `pin_order_mismatch` |
-| POST | `/catalog/recommendations/refresh` | admin | Refresh now for a group of products (see Forcing a refresh). 200 done, 202 queued |
-| POST | `/catalog/products/{id}/recommendation-overrides` | admin | `{related_id, action: "pin" \| "exclude"}`. 201 added, 200 changed or unchanged. 404 `product_not_found`, 422 `recommendation_self` |
-| DELETE | `/catalog/products/{id}/recommendation-overrides/{related_id}` | admin | 204, 404 `override_not_found` |
-| GET | `/catalog/recommendations/status` | admin | How current things are, and how many products the refund guard is holding back |
-| GET | `/catalog/recommendations/quality?held_back=&page=&page_size=` | admin | Products with refunds, worst first (see Refund guard) |
-| GET | `/catalog/products/{id}/quality?days=` | admin | One product's refund rate by reason and by variant. `days` 7 to 365, default 180. 404 `product_not_found` |
 
 Every list is `{"items": [{"reason": {"source", "times"?}, "product": ...}], "personalized": bool}`, the product in
 the same storefront view (and `currency`) as the product list. `source` says why:
@@ -516,7 +5711,7 @@ Pins are ordered by `position`: a new pin goes to the end, and `PUT .../recommen
 order (every pinned product exactly once, else 422 `pin_order_mismatch` and nothing changes). Changes to one product's
 pins are applied one after the other, so pins added at the same moment never share a place.
 
-### Refund guard
+#### Refund guard
 
 A product that customers keep getting refunds for stops being recommended: it is dropped from product pages, carts,
 account picks and trending. It is **never hidden from sale, search or its own page**, and an admin pin still shows
@@ -553,7 +5748,7 @@ treat the defaults as a starting point and tune them.
 colour or print before it shows on the whole product. It returns the same numbers as the list row plus `average_rate`, `thresholds`, `days`, `by_reason` (`{key, refunds, units}`: approved refund requests and refunded units, not reason weighted) and `by_variant` (`{variant_id, title, sold, refunded}`, worst first). `GET /catalog/recommendations/status` reports
 `held_back_products`, `refund_rate_average` and `refunds_counted_through`.
 
-### Forcing a refresh
+#### Forcing a refresh
 
 The refresh normally runs by itself (see Freshness). `POST /catalog/recommendations/refresh` makes it happen now for
 a group of products, for example after a bulk edit of tags or when one product's list looks wrong.
@@ -608,7 +5803,7 @@ at most 1000 a day.
 `uncounted_orders` (waiting, capped at 1000), `trending_built_at`, `trending_stale`, `trending_listed`,
 `live_products`, `live_products_with_similar`, `oldest_similar`, `products_with_sales_or_views` and `pairs`.
 
-## Audit trail
+### Audit trail
 
 Every catalog write by an admin (recommendation overrides included) leaves one row in the admin audit log, in the same transaction as the
 write, naming the acting admin (id and email). A refused or no-op call (a 409 awaiting `confirm`, a 404, a
@@ -650,21 +5845,15 @@ the extra fields shown.
 
 Search records nothing in the audit log: it is a read, and the anonymous term counts are described under Search.
 
-## Search
+### Search
 
 Full-text product search that runs in the database (PostgreSQL full text and trigrams): no search service to
 run, nothing to keep in sync. It is public and role-aware like the product list: shoppers see live products in
 the storefront view, admins also see the rest (`status=`).
 
-| Method | Path | Notes |
-|---|---|---|
-| GET | `/catalog/search` | Ranked, paginated, filterable. Public. |
-| GET | `/catalog/suggest?q=` | As-you-type: up to 8 live product titles and up to 5 popular searches. Public. |
-| GET | `/catalog/search/insights?days=&limit=&min_count=` | What shoppers search for and what finds nothing. Admin. |
-
 Search and suggest use the default read limit (200 a minute per address); clients should debounce as-you-type calls.
 
-### Query
+#### Query
 
 `q` is cleaned (Unicode normalized, control characters and extra spaces removed, cut at 100 characters). What
 it understands:
@@ -684,7 +5873,7 @@ that starts with the query, then products that can be bought, are on sale, or ar
 
 Without `q` the endpoint lists products, newest first, so filters work on their own.
 
-### Filters, sort, facets
+#### Filters, sort, facets
 
 | Parameter | Meaning |
 |---|---|
@@ -709,7 +5898,7 @@ Facets: `tags` (top 20), `options` (per option name, top 12 values; values that 
 Errors: 422 `invalid_search_filter` (too many filters, `option` not `Name:Value`, blank tag, `min_price` above
 `max_price`), 403 `admin_required` for `status` from a non-admin.
 
-### What is remembered
+#### What is remembered
 
 Each first-page public search adds one to a count for **(day, term)**, and to a second count if it found nothing.
 That is all that is stored: no account, address, device, session, filters, results or time of day, so a row cannot
@@ -724,7 +5913,7 @@ sentence is not stored at all, and a failed count never fails the search. The da
 shown. The totals (`searches`, `zero_result_searches`, `distinct_terms`) include them. `/suggest` offers a past search only after 5 or more searches, mostly finding
 results.
 
-### Operating it
+#### Operating it
 
 Migration `d81a3c5e7f20` enables `pg_trgm` and `unaccent` (trusted extensions: a database owner can create them), adds
 two stored generated columns on `products` (`search_vector`, `search_text`) with GIN indexes, and the
@@ -733,7 +5922,7 @@ changes. Adding them rewrites `products` once. They are not on the ORM model;
 `alembic/env.py` leaves them out of autogenerate. `domains/catalog/search_index.py` holds the SQL, shared by the
 migration and the Postgres test schema.
 
-## Currency on storefront reads
+### Currency on storefront reads
 
 Every public product read (`GET /products`, `/products/{id}`, `/products/handle/{handle}`,
 `/products/handle/{handle}/storefront`, collection products) takes `?currency=USD|EUR|GBP|NGN`
@@ -752,18 +5941,7 @@ always the USD base.
 - `unavailable_reason` is one of `not_listed`, `retired`, `out_of_stock`, `not_priced`,
   `currency_unavailable`; it is `null` when `available` is true. Same rule as cart and checkout.
 
-### Changelog 2026-10-22 (ratings) NON-BREAKING
-
-- Product responses (public and storefront) carry `rating_avg` (number \| null, null until a review is approved) and `rating_count` (integer). Read the reviews themselves from reviews.md.
-- `GET /catalog/search` accepts `min_rating` and `sort=rating`; `GET /catalog/products` accepts `min_rating`.
-- Nothing in the catalog API writes a rating; `rating_avg` and `rating_count` are computed from approved reviews.
-
-### Changelog 2026-10-16
-
-- Added `currency`, `compare_at_minor`, `unavailable_reason` per variant, and `available`,
-  `price_from_minor`, `currency` per product in the public view; added `?currency=`.
-
-## Resized images (`renditions`)
+### Resized images (`renditions`)
 
 Every image in a product response (`images[]`, on admin and storefront reads) carries the original and
 web-sized copies:
@@ -789,22 +5967,3 @@ web-sized copies:
   A changed source gets new URLs, so never cache the product JSON for as long.
 - The source host must be on `IMAGE_HOST_ALLOWLIST` (or be the R2 public host). **Add Printify's mockup
   host there**, or imported mockups stay unresized.
-
-### Changelog 2026-10-20
-
-- New: collection `banner` and `card` pictures (`PUT`/`DELETE /collections/{id}/images/{slot}`); store highlights
-  (`GET /highlights`, `GET /highlights/curated`, `PUT /highlights`); archiving a highlighted product answers
-  409 `product_in_highlights`, and so does unlisting any of its variants; `POST /products/{id}/archive` and
-  `PATCH /variants/{id}` take an optional `remove_from_highlights`. Sync reports gain `warnings`.
-
-### Changelog 2026-10-19
-
-- New: `width`, `height` and `renditions` on every image; `POST /products/{id}/images/renditions`.
-
-### Changelog 2026-10-17
-
-- New: `has_artwork`, `artwork[]`, `artwork_missing_placements[]` on admin product responses;
-  `GET /products?artwork=missing|present`; `POST /products/{id}/artwork`. Printify import and
-  refresh now fetch the design files (reports gain `artwork_fetched` and `artwork_failed`).
-- The first refresh after deploy re-syncs every Printify product once (the artwork ids joined the
-  content hash), which also backfills their artwork.
