@@ -476,7 +476,7 @@ def test_with_both_logo_files_a_light_and_a_dark_image_are_used(monkeypatch):
     monkeypatch.setenv("EMAIL_LOGO_DARK_URL", "https://cdn.example.com/logo-dark.png")
     html = render("order_cancelled", SAMPLE_CONTEXTS["order_cancelled"])[1]
     assert (
-        'class="logo-light" src="https://cdn.example.com/logo.png" width="168" height="40" alt="Paintacles"'
+        'class="logo-light" src="https://cdn.example.com/logo.png" width="227" height="40" alt="Paintacles"'
         in html
     )
     assert 'class="logo-dark" src="https://cdn.example.com/logo-dark.png"' in html
