@@ -8,11 +8,17 @@ from html import escape
 
 from core.config import ConfigError, frontend_base_url
 
-TAGLINE = "Art, printed to order."
+TAGLINE = "Own the moment."
 INTRO = (
-    "Paintacles is a made to order print shop. Every piece is printed after you order it, "
-    "with the design and size you chose, then sent to you. Nothing waits on a shelf, and "
-    "nothing is made that nobody asked for."
+    (
+        "Paintacles is a seasonal design storefront. We sell finished products carrying designs "
+        "made for the people and moments you love, so the times you share become something you "
+        "can keep."
+    ),
+    (
+        "Browse the collection, pick what fits the moment, and it arrives ready to give or "
+        "enjoy. There is nothing to upload and nothing to customise: the designs are already made."
+    ),
 )
 ABOUT_API = (
     "You have reached the API behind the shop. It runs the catalog, checkout, accounts and "
@@ -55,8 +61,7 @@ _PAGE = """<!doctype html>
   <div class="mark" aria-hidden="true"></div>
   <h1>Paintacles</h1>
   <p class="tag">{tagline}</p>
-  <p>{intro}</p>
-  <p class="api">{about_api}</p>
+{intro}  <p class="api">{about_api}</p>
 {cta}  <footer>API status: <a href="/health">operational</a></footer>
 </main>
 </body>
@@ -71,6 +76,5 @@ def landing_html() -> str:
     except ConfigError:
         shop = ""
     cta = f'  <a class="cta" href="{escape(shop, quote=True)}">Visit the shop</a>\n' if shop else ""
-    return _PAGE.format(
-        tagline=escape(TAGLINE), intro=escape(INTRO), about_api=escape(ABOUT_API), cta=cta
-    )
+    intro = "".join(f"  <p>{escape(paragraph)}</p>\n" for paragraph in INTRO)
+    return _PAGE.format(tagline=escape(TAGLINE), intro=intro, about_api=escape(ABOUT_API), cta=cta)

@@ -56,3 +56,9 @@ def test_docs_are_off_in_production_and_on_elsewhere(import_main_as):
         )
     app = import_main_as("production").app
     assert (app.docs_url, app.redoc_url, app.openapi_url) == (None, None, None)
+
+
+def test_the_copy_keeps_to_the_brand_rules():
+    html = landing.landing_html().lower()
+    for banned in ("print on demand", "print-on-demand", "printify", "printful"):
+        assert banned not in html
