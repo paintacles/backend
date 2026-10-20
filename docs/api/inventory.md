@@ -2,7 +2,7 @@
 
 ## Overview
 
-The Inventory domain keeps one location row per print provider (Printify, Printful) and the latest stock level the shop knows for each SKU at each provider. The storefront reads availability here; admin tooling and provider webhooks write the snapshots. Levels are synced snapshots, never live provider reads, so a number can be a little behind the provider.
+The Inventory domain keeps one location row per print provider (Printify, Printful) and the latest stock level the shop knows for each SKU at each provider. The storefront reads availability here; the per-provider levels are an admin diagnostic, and admin tooling and provider webhooks write the snapshots. Levels are synced snapshots, never live provider reads, so a number can be a little behind the provider.
 
 ## Base URL
 
@@ -14,7 +14,7 @@ All routes in this document are relative to this base unless a path starts with 
 
 ## Authentication
 
-1 route(s) need an admin access token (from `POST /api/v1/admin/auth/login`). Admin requests can also be refused by the network allowlist. 3 route(s) are public or use a shared secret instead of a token; each route's **Access** line says which.
+2 route(s) need an admin access token (from `POST /api/v1/admin/auth/login`). Admin requests can also be refused by the network allowlist. 2 route(s) are public or use a shared secret instead of a token; each route's **Access** line says which.
 
 Every route states its requirement in its **Access** line. A missing, expired or invalid token returns `401`; a valid token of the wrong kind returns `403 forbidden_role`. Codes are listed under Domain-Wide Codes.
 
@@ -205,9 +205,9 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 
 ### GET /levels/{sku}
 
-Lists the per-provider stock level rows for a SKU, with the time each snapshot was written.
+Admin: lists the per-provider stock level rows for a SKU, with the time each snapshot was written, so staff can see where stock sits and how fresh the sync is.
 
-**Access:** Public (no token)  
+**Access:** Admin Bearer token (any role)  
 **Rate limit:** `200/minute`
 
 **Request**
@@ -267,6 +267,8 @@ This route returns a page of results. Send `page` (1-indexed) and `page_size` (d
 | Code | When |
 |---|---|
 | `200` | Success |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
 | `422` | Request validation failed (`validation_error`) |
 | `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
 | `500` | Unexpected server error; the body may not use the error envelope |
@@ -330,6 +332,15 @@ Every route-specific code this domain returns, with the routes that can return i
 
 ## Changelog
 
+### 2026-10-20 BREAKING
+
+**Changed**
+- Inventory `GET /levels/{sku}`: now requires an admin access token. It was public.
+
+**Frontend Migration**
+- The storefront must not call `GET /inventory/levels/{sku}`; it now answers `401` without a token and `403` for a customer token. Use `GET /inventory/availability/{sku}` or the `available` flag on catalog and cart responses.
+- Admin screens call it with the admin Bearer token.
+
 ### 2026-10-20 NON-BREAKING
 
 **Changed**
@@ -345,5 +356,5 @@ Rules and background that sit behind the routes above. The route sections are th
 ### Introduction
 
 One location row per provider (`printify`, `printful`). Levels are synced
-snapshots (webhooks + bounded polling), never live reads. Reads public;
-sync requires admin.
+snapshots (webhooks + bounded polling), never live reads. Availability and
+locations are public; levels and sync require an admin.

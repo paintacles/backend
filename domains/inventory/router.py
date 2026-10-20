@@ -70,9 +70,11 @@ async def levels(
     request: Request,
     sku: str,
     params: PaginationParams = Depends(pagination),
+    payload: TokenPayload = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> PaginatedResponse[LevelResponse]:
     _ = request
+    _ = payload
     rows = await service.levels(db, sku)
     start = (params.page - 1) * params.page_size
     items = [
