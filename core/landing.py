@@ -1,0 +1,76 @@
+"""The page at the API's root address: a short hello for anyone who opens it in a browser.
+
+Static and self-contained (no scripts, no external fonts or images), so it can be served
+from any deploy and never depends on the database. The copy is the constants below.
+"""
+
+from html import escape
+
+from core.config import ConfigError, frontend_base_url
+
+TAGLINE = "Art, printed to order."
+INTRO = (
+    "Paintacles is a made to order print shop. Every piece is printed after you order it, "
+    "with the design and size you chose, then sent to you. Nothing waits on a shelf, and "
+    "nothing is made that nobody asked for."
+)
+ABOUT_API = (
+    "You have reached the API behind the shop. It runs the catalog, checkout, accounts and "
+    "order tracking for the storefront, so there is nothing to click here."
+)
+
+_PAGE = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Paintacles</title>
+<meta name="description" content="{tagline}">
+<meta name="robots" content="noindex">
+<style>
+  :root {{ --bg:#f4f1ec; --fg:#1e1d1c; --muted:#606981; --navy:#2e3a59; --amber:#db7c0c; --line:#e5e3e1; }}
+  @media (prefers-color-scheme: dark) {{
+    :root {{ --bg:#1e1d1c; --fg:#f4f1ec; --muted:#a9afbf; --navy:#c6cad3; --line:#343331; }}
+  }}
+  * {{ box-sizing: border-box; }}
+  body {{ margin:0; min-height:100vh; display:grid; place-items:center; padding:24px 16px;
+    background:var(--bg); color:var(--fg);
+    font:16px/1.6 'Hanken Grotesk','Segoe UI',Arial,Helvetica,sans-serif; }}
+  main {{ max-width:34rem; }}
+  .mark {{ width:3rem; height:.25rem; background:var(--amber); border-radius:2px; margin-bottom:1.5rem; }}
+  h1 {{ margin:0 0 .25rem; font:600 2.75rem/1.1 'Fraunces',Georgia,'Times New Roman',serif;
+    color:var(--navy); letter-spacing:-.01em; }}
+  .tag {{ margin:0 0 1.5rem; font:italic 1.25rem/1.4 'Fraunces',Georgia,serif; color:var(--amber); }}
+  p {{ margin:0 0 1rem; }}
+  .api {{ color:var(--muted); }}
+  .cta {{ display:inline-block; margin:.5rem 0 2rem; padding:.7rem 1.25rem; border-radius:6px;
+    background:var(--navy); color:var(--bg); text-decoration:none; font-weight:600; }}
+  .cta:focus-visible {{ outline:3px solid #055c9d; outline-offset:2px; }}
+  footer {{ padding-top:1rem; border-top:1px solid var(--line); font-size:.875rem; color:var(--muted); }}
+  footer a {{ color:inherit; }}
+</style>
+</head>
+<body>
+<main>
+  <div class="mark" aria-hidden="true"></div>
+  <h1>Paintacles</h1>
+  <p class="tag">{tagline}</p>
+  <p>{intro}</p>
+  <p class="api">{about_api}</p>
+{cta}  <footer>API status: <a href="/health">operational</a></footer>
+</main>
+</body>
+</html>
+"""
+
+
+def landing_html() -> str:
+    """The page, with a link to the storefront when FRONTEND_BASE_URL is usable."""
+    try:
+        shop = frontend_base_url()
+    except ConfigError:
+        shop = ""
+    cta = f'  <a class="cta" href="{escape(shop, quote=True)}">Visit the shop</a>\n' if shop else ""
+    return _PAGE.format(
+        tagline=escape(TAGLINE), intro=escape(INTRO), about_api=escape(ABOUT_API), cta=cta
+    )
