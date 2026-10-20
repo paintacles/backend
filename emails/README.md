@@ -17,7 +17,7 @@ called "Paste your code"), then paste the whole file. Send a test to yourself be
 ## Replace before sending
 
 - **Logo:** `your-cdn.com/paintacles-logo.png` (light) and `paintacles-logo-dark.png` (cream lettering
-  for dark mode), both shown at 168 x 40, so export them at 336 x 80.
+  for dark mode), both shown at 227 x 40, so export them at 453 x 80.
 - **Images:** the digest uses `newsletter-story-1.jpg` to `-3.jpg` (1120 x 630) and `pick-1.jpg`,
   `pick-2.jpg` (544 x 544). The collection uses `collection-1.jpg` to `-3.jpg` (320 x 400).
   Host them anywhere public over https and swap the `your-cdn.com` URLs. Give each image real alt text.
