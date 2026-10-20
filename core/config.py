@@ -6,6 +6,7 @@ Full settings (pydantic-settings) come with the first vertical slice.
 import base64
 import ipaddress
 import os
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
@@ -455,6 +456,44 @@ def api_base_url(environ: Mapping[str, str] | None = None) -> str:
     if raw and app_env(env_map) not in ("local", "test") and not raw.startswith("https://"):
         raise ConfigError("API_BASE_URL must use https outside local and test")
     return raw
+
+
+# Origins no legitimate pattern for the shop's own hosts may match. A pattern that does is
+# a wildcard in disguise, and with credentialed CORS that would let any site call the API.
+_FOREIGN_ORIGIN_PROBES = (
+    "https://attacker.example",
+    "http://attacker.example",
+    "https://attacker.example.com",
+)
+
+
+def cors_origin_regex(environ: Mapping[str, str] | None = None) -> str | None:
+    """Origin pattern for hosts that change per deploy (a frontend's preview URLs), or None.
+
+    Opt-in with CORS_ALLOW_REGEX (1/true/yes) and never in production, where CORS_ORIGINS
+    is the whole allowlist. The pattern comes from CORS_ORIGIN_REGEX and must match the
+    entire origin (Starlette uses fullmatch). A pattern that also matches a foreign host is
+    refused. It adds to CORS_ORIGINS and does not replace it."""
+    env_map = os.environ if environ is None else environ
+    if (env_map.get("CORS_ALLOW_REGEX") or "").strip().lower() not in ("1", "true", "yes"):
+        return None
+    if is_production(env_map):
+        raise ConfigError("CORS_ALLOW_REGEX must be off when ENV is production")
+    pattern = (env_map.get("CORS_ORIGIN_REGEX") or "").strip()
+    if not pattern:
+        raise ConfigError("CORS_ORIGIN_REGEX is required when CORS_ALLOW_REGEX is on")
+    try:
+        compiled = re.compile(pattern)
+    except re.error:
+        raise ConfigError("CORS_ORIGIN_REGEX is not a valid regular expression") from None
+    if any(compiled.fullmatch(probe) for probe in _FOREIGN_ORIGIN_PROBES):
+        raise ConfigError("CORS_ORIGIN_REGEX matches foreign hosts: anchor it to your own domain")
+    return pattern
+
+
+def assert_cors_regex_safe(environ: Mapping[str, str] | None = None) -> None:
+    """Startup guard: the preview-origin pattern is off in production and, when on, tight."""
+    cors_origin_regex(environ)
 
 
 def admin_allowed_networks(
