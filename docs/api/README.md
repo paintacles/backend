@@ -3,6 +3,11 @@
 Base: `/api/v1`. Errors are always `{"error": {"code", "message", "field?", "meta?"}}`.
 Lists are always `{items, total, page, page_size, pages}`.
 Mutating checkout/payment routes require `Idempotency-Key` semantics (see orders).
+Timestamps (`created_at`, `updated_at` and the other `*_at` fields) are ISO 8601 UTC; every stored resource carries `created_at`, and `updated_at` where it can change.
+
+`openapi.json` at the repo root is the machine-readable contract (every route, parameter and schema). It is generated from the code with `python scripts/export_openapi.py`, and a test fails when the committed file is stale. The domain docs below say what the schema cannot: who may call a route, error codes, side effects and rules.
+
+Two unversioned probes sit outside `/api/v1`: `GET /health` answers `{"status": "ok"}` while the process is up, and `GET /ready` answers `{"status": "ready"}` once it can reach the database, `503 {"status": "not_ready"}` otherwise. Neither needs authentication.
 
 | Domain | Doc |
 |---|---|
