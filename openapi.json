@@ -4963,6 +4963,100 @@
         }
       }
     },
+    "/api/v1/admin/analytics/insights/{name}": {
+      "get": {
+        "tags": [
+          "admin-analytics"
+        ],
+        "summary": "Read Insight",
+        "operationId": "read_insight_api_v1_admin_analytics_insights__name__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/InsightName"
+            }
+          },
+          {
+            "name": "start",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Start"
+            }
+          },
+          {
+            "name": "end",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "End"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InsightResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/analytics/visits": {
+      "post": {
+        "tags": [
+          "analytics"
+        ],
+        "summary": "Report Visit",
+        "operationId": "report_visit_api_v1_analytics_visits_post",
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          }
+        }
+      }
+    },
     "/api/v1/admin/review-queue": {
       "get": {
         "tags": [
@@ -12545,6 +12639,58 @@
         }
       }
     },
+    "/internal/sync/prune-visits": {
+      "post": {
+        "tags": [
+          "internal"
+        ],
+        "summary": "Pull Prune Visits",
+        "description": "Serverless mirror of the daily deletion of anonymous visit tallies past 26 months.",
+        "operationId": "pull_prune_visits_internal_sync_prune_visits_post",
+        "parameters": [
+          {
+            "name": "X-Task-Secret",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Task-Secret"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Pull Prune Visits Internal Sync Prune Visits Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/internal/sync/wishlist-digest": {
       "post": {
         "tags": [
@@ -17953,6 +18099,102 @@
         ],
         "title": "InjectRequest",
         "description": "Record a review the customer sent by email. `customer_consented` must be true: the admin\nconfirms the customer agreed to it being published under their name."
+      },
+      "InsightName": {
+        "type": "string",
+        "enum": [
+          "sales_by_collection",
+          "orders_by_country",
+          "refunds_by_reason",
+          "ship_days_by_country",
+          "delivery_days_by_country",
+          "visits_by_device",
+          "visits_by_country"
+        ],
+        "title": "InsightName"
+      },
+      "InsightResponse": {
+        "properties": {
+          "name": {
+            "$ref": "#/components/schemas/InsightName"
+          },
+          "unit": {
+            "$ref": "#/components/schemas/InsightUnit"
+          },
+          "start": {
+            "type": "string",
+            "format": "date",
+            "title": "Start"
+          },
+          "end": {
+            "type": "string",
+            "format": "date",
+            "title": "End"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/InsightRow"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "unit",
+          "start",
+          "end",
+          "items"
+        ],
+        "title": "InsightResponse"
+      },
+      "InsightRow": {
+        "properties": {
+          "group": {
+            "type": "string",
+            "title": "Group"
+          },
+          "month": {
+            "type": "string",
+            "title": "Month"
+          },
+          "count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Count"
+          },
+          "withheld": {
+            "type": "boolean",
+            "title": "Withheld"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "group",
+          "month",
+          "count",
+          "withheld"
+        ],
+        "title": "InsightRow"
+      },
+      "InsightUnit": {
+        "type": "string",
+        "enum": [
+          "orders",
+          "refunds",
+          "days",
+          "visits"
+        ],
+        "title": "InsightUnit"
       },
       "InviteRequest": {
         "properties": {
