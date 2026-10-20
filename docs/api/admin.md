@@ -119,8 +119,6 @@ Read routes need any admin; writes are reasoned + confirmed and audited.
 |---|---|---|---|---|
 | GET | `/orders` | `status_filter`, `email` (prefix), `number` (prefix), `since`, `until`, `page`, `page_size` | 200 paginated `{id, order_number, status, currency, total_minor, customer_id, customer_email, fulfillment_release_at, created_at}` | 422 `invalid_status` |
 | GET | `/orders/{id}` | none | 200 everything: provider, full price breakdown, items with cost, the whole event ledger with actors, payments, refund requests, shipment, invoice number, and the recipient's phone (**that read is logged** against the customer) | 404 `order_not_found` |
-
-Order detail fields: `items` hold `{sku, title, quantity, unit_minor, cost_minor, cost_currency}` (the cost fields are null until the provider cost is known); `payments` hold `{id, status, amount_minor, currency, provider, provider_ref (the gateway's reference, null before a charge exists), failure_code, created_at}`; `refund_requests` hold `{id, payment_id, amount_minor, reason, status, requested_by, decided_by, created_at}`; `shipment` is `{status, provider, provider_order_id, carrier, tracking_number, tracking_url}` or null before routing; `invoice_number` is null until an invoice exists.
 | POST | `/orders/{id}/cancel` | `{reason, confirmed}` | 200 `{order_id, status}`. Unpaid or paid-and-not-yet-printing; a paid one is refunded in full automatically (same as the customer's cancel) | 404, 409 `order_in_production` (use the fulfillment cancel), 422 `unconfirmed` |
 | POST | `/customers/{id}/sign-out` | `{reason, confirmed}` | 204. Ends every session | 404 `customer_not_found` |
 | POST | `/customers/{id}/unlock` | `{reason, confirmed}` | 204. Lifts the wrong-password pause | 404 |
@@ -132,6 +130,8 @@ Order detail fields: `items` hold `{sku, title, quantity, unit_minor, cost_minor
 | POST | `/ops/dead-letters/{id}/replay` | `{reason, confirmed}` | 204. Queues a failed email again | 404, 409 `replay_unavailable`, 422 |
 | GET | `/notify/suppressions?email=&page=` | none | 200 paginated `{id, email, reason, created_at}` | n/a |
 | POST | `/notify/suppressions/{id}/lift` | `{reason, confirmed}` | 204. Allows mail to the address again | 404 `suppression_not_found`, 422 |
+
+Order detail fields: `items` hold `{sku, title, quantity, unit_minor, cost_minor, cost_currency}` (the cost fields are null until the provider cost is known); `payments` hold `{id, status, amount_minor, currency, provider, provider_ref (the gateway's reference, null before a charge exists), failure_code, created_at}`; `refund_requests` hold `{id, payment_id, amount_minor, reason, status, requested_by, decided_by, created_at}`; `shipment` is `{status, provider, provider_order_id, carrier, tracking_number, tracking_url}` or null before routing; `invoice_number` is null until an invoice exists.
 
 What an admin can do where, in one place: **catalog** (catalog.md: products, variants, artwork, collections,
 Printify import/refresh), **orders** (above, plus override-total, force-fulfilled, cancel-after-route),

@@ -15,7 +15,7 @@ from core.config import order_hold_minutes
 from core.db import get_db
 from core.dependencies import require_customer
 from core.errors import AppError
-from core.pagination import PaginatedResponse, PaginationParams
+from core.pagination import PaginatedResponse, PaginationParams, pagination
 from core.rate_limit import limit
 from core.security import TokenPayload
 from domains.customers.errors import AddressNotFoundError, EmailNotVerifiedError
@@ -498,13 +498,11 @@ async def _summaries(db: AsyncSession, orders: list) -> dict[UUID, FulfillmentSu
 @limit("default")
 async def list_orders(
     request: Request,
-    page: int = 1,
-    page_size: int = 20,
     payload: TokenPayload = Depends(require_customer),
+    params: PaginationParams = Depends(pagination),
     db: AsyncSession = Depends(get_db),
 ) -> PaginatedResponse[OrderResponse]:
     _ = request
-    params = PaginationParams(page=page, page_size=page_size)
     items, total = await service.list_orders(db, UUID(payload.sub), params.page, params.page_size)
     summaries = await _summaries(db, items)
     return PaginatedResponse.build(
