@@ -106,8 +106,11 @@ async def main() -> None:
     ]:
         check(f"map {raw}", adapter.map_status(raw, False) == want, adapter.map_status(raw, False))
     event = adapter.parse_webhook(
-        {"id": "e", "type": "order:updated",
-         "resource": {"id": "x", "type": "order", "data": {"status": "in-production"}}}
+        {
+            "id": "e",
+            "type": "order:updated",
+            "resource": {"id": "x", "type": "order", "data": {"status": "in-production"}},
+        }
     )
     check("webhook updated parses", event is not None and event.status_raw == "in-production")
     assert event is not None

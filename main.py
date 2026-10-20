@@ -9,37 +9,66 @@ import os
 
 import sentry_sdk
 from fastapi import FastAPI, Response, status
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 from sqlalchemy import text
 
+from core.boot import run_boot_checks
 from core.config import ENV
 from core.db import engine
-from core.errors import AppError, app_error_handler
+from core.errors import AppError, app_error_handler, validation_error_handler
 from core.headers import SecureHeadersMiddleware
 from core.logging import configure as configure_logging
 from core.logging import get_logger
-from core.middleware import RequestIDMiddleware
-from core.rate_limit import limiter, rate_limit_handler
+from core.middleware import BodyLimitMiddleware, RequestIDMiddleware
+from core.rate_limit import STORAGE_SOURCE, limiter, rate_limit_handler, shared_limiter
+from core.sentry import scrub_event
+from domains.account.router import router as account_router
+from domains.admin.auth_router import router as admin_auth_router
+from domains.admin.console_router import router as admin_console_router
 from domains.admin.router import router as admin_router
+from domains.admin.team_router import router as admin_team_router
+from domains.analytics.router import router as analytics_router
+from domains.analytics.visit_router import router as analytics_visit_router
+from domains.billing.router import router as billing_router
+from domains.catalog.highlight_router import router as highlight_router
+from domains.catalog.recommendation_router import router as recommendation_router
 from domains.catalog.router import router as catalog_router
 from domains.customers.router import router as customers_router
 from domains.fulfillment.router import router as fulfillment_router
 from domains.inventory.router import router as inventory_router
+from domains.meta.router import router as meta_router
+from domains.notify.router import router as notify_router
 from domains.ops.router import router as ops_router
 from domains.orders.router import router as orders_router
+from domains.payments.admin_router import router as payments_admin_router
 from domains.payments.router import router as payments_router
+from domains.promotions.router import admin_router as promotions_admin_router
+from domains.promotions.router import customer_router as promotions_customer_router
+from domains.reviews.admin_router import router as reviews_admin_router
+from domains.reviews.router import router as reviews_router
 from domains.webhooks.router import router as webhooks_router
+from domains.wishlist.router import router as wishlist_router
 
 configure_logging(os.getenv("LOG_LEVEL", "INFO"))
 log = get_logger("paintacles.main")
+
+# Fail closed at boot: production refuses to start with a critical setting missing or
+# inconsistent (core/boot.py); every other environment logs the same problems as warnings.
+run_boot_checks()
 
 if dsn := os.getenv("SENTRY_DSN", ""):
     sentry_sdk.init(
         dsn=dsn,
         environment=ENV,
         traces_sample_rate=float(os.getenv("SENTRY_TRACES_SAMPLE_RATE", "0.1")),
+        # Card routes: nothing from a request body or a stack frame may be shipped.
+        send_default_pii=False,
+        max_request_body_size="never",
+        include_local_variables=False,
+        before_send=scrub_event,
     )
     log.info("sentry enabled")
 else:
@@ -48,10 +77,25 @@ else:
 app = FastAPI(title="Paintacles API", version="0.1.0")
 
 app.state.limiter = limiter
+if shared_limiter is not limiter:
+    log.info(
+        "rate limits for auth, checkout, card and webhooks are shared through Redis (from %s)",
+        STORAGE_SOURCE,
+    )
+elif ENV == "production":
+    log.warning(
+        "no shared Redis for rate limits (set TASK_BROKER_URL or RATE_LIMIT_STORAGE_URI to "
+        "a non-local redis:// or rediss:// URL): limits count per process, which on "
+        "serverless means per instance (approximate, not a hard ceiling)"
+    )
 app.add_exception_handler(RateLimitExceeded, rate_limit_handler)  # type: ignore[arg-type]
 app.add_exception_handler(AppError, app_error_handler)
+app.add_exception_handler(RequestValidationError, validation_error_handler)  # type: ignore[arg-type]
 
 origins = [o.strip() for o in os.getenv("CORS_ORIGINS", "").split(",") if o.strip()]
+# Added first, so it is the innermost user middleware: its 413 still gets CORS, security
+# headers and the request id from the layers added after it.
+app.add_middleware(BodyLimitMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=origins,  # empty allowlist = no cross-origin access
@@ -82,10 +126,28 @@ async def ready(response: Response) -> dict[str, str]:
 
 
 app.include_router(catalog_router, prefix="/api/v1")
+app.include_router(recommendation_router, prefix="/api/v1")
+app.include_router(highlight_router, prefix="/api/v1")
+app.include_router(admin_auth_router, prefix="/api/v1")
+app.include_router(admin_team_router, prefix="/api/v1")
+app.include_router(admin_console_router, prefix="/api/v1")
+app.include_router(analytics_router, prefix="/api/v1")
+app.include_router(analytics_visit_router, prefix="/api/v1")
 app.include_router(admin_router, prefix="/api/v1")
 app.include_router(customers_router, prefix="/api/v1")
+app.include_router(promotions_customer_router, prefix="/api/v1")
+app.include_router(promotions_admin_router, prefix="/api/v1")
+app.include_router(notify_router, prefix="/api/v1")
+app.include_router(account_router, prefix="/api/v1")
+app.include_router(meta_router, prefix="/api/v1")
 app.include_router(orders_router, prefix="/api/v1")
+app.include_router(wishlist_router, prefix="/api/v1")
+app.include_router(reviews_router, prefix="/api/v1")
+app.include_router(reviews_admin_router, prefix="/api/v1")
+# Admin first: the literal /payments/admin/... must win over /payments/{payment_id}/...
+app.include_router(payments_admin_router, prefix="/api/v1")
 app.include_router(payments_router, prefix="/api/v1")
+app.include_router(billing_router, prefix="/api/v1")
 app.include_router(inventory_router, prefix="/api/v1")
 app.include_router(fulfillment_router, prefix="/api/v1")
 app.include_router(webhooks_router, prefix="/api/v1")

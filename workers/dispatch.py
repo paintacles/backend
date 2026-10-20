@@ -5,26 +5,53 @@ the order — a rolled-back order never notifies). Worker mode relays outbox
 rows to Redis tasks on a schedule; route mode executes them inline on pull.
 """
 
+import uuid
+from datetime import UTC, datetime
+
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.logging import get_logger
+from domains.notify import service as notify_service
+from domains.notify import unsubscribe
+from domains.notify.registry import TEMPLATE_META
+from domains.notify.rendering import render
 from domains.ops import service as ops_service
-from shared.notify_templates import render
+from shared.money import format_money
+
+log = get_logger("paintacles.notify")
 
 
-async def enqueue_order_confirmation(
+async def _send(
     db: AsyncSession,
-    *,
-    order_id: object,
-    order_number: str,
-    total_minor: int,
+    dedupe: str,
+    template: str,
     to_email: str,
     to_name: str,
-) -> None:
-    subject, html, text = render(
-        "order_confirmation",
-        {"order_number": order_number, "name": to_name, "total": str(total_minor)},
+    context: dict,
+    customer_id: uuid.UUID | None = None,
+) -> bool:
+    """The one way an email reaches the outbox: every message passes the same gate (deleted
+    account, suppressed address, the customer's choices) before anything is queued. True when
+    it was queued, False when the gate stopped it."""
+    if to_email.endswith("@deleted.invalid"):
+        return False  # the account was deleted: there is nobody to write to
+    reason = await notify_service.skip_reason(
+        db, template=template, to_email=to_email, customer_id=customer_id
     )
-    dedupe = f"order:{order_id}:confirmation"
+    if reason is not None:
+        log.info("notify.skipped template=%s reason=%s", template, reason)
+        return False
+    meta = TEMPLATE_META[template]
+    unsubscribe_url = None
+    if not meta.mandatory and customer_id is not None:
+        # Optional mail carries its own way out: a link in the body, and the one-click header
+        # when the API's public address is configured.
+        context = {
+            **context,
+            "unsubscribe_url": unsubscribe.link_for_page(customer_id, meta.category),
+        }
+        unsubscribe_url = unsubscribe.link_for_one_click(customer_id, meta.category)
+    subject, html, text = render(template, context)
     await ops_service.enqueue(
         db,
         "notify.send_email",
@@ -35,6 +62,328 @@ async def enqueue_order_confirmation(
             "subject": subject,
             "html": html,
             "text": text,
+            "unsubscribe_url": unsubscribe_url,
+            "template": template,
         },
         dedupe_key=dedupe,
+    )
+    return True
+
+
+async def enqueue_order_confirmation(
+    db: AsyncSession,
+    *,
+    order_id: object,
+    order_number: str,
+    total_minor: int,
+    currency: str,
+    release_at: datetime,
+    hold_minutes: int,
+    to_email: str,
+    to_name: str,
+) -> None:
+    """ "Payment received": what happens next and until when the order can be cancelled.
+    Written with the payment confirmation, so a rolled-back payment sends nothing."""
+    await _send(
+        db,
+        f"order:{order_id}:confirmation",
+        "order_confirmation",
+        to_email,
+        to_name,
+        {
+            "order_number": order_number,
+            "name": to_name,
+            "total": format_money(total_minor, currency),
+            "hold_minutes": hold_minutes,
+            "release_at": release_at.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC"),
+        },
+    )
+
+
+async def enqueue_order_shipped(
+    db: AsyncSession,
+    *,
+    order_id: object,
+    order_number: str,
+    to_email: str,
+    to_name: str,
+    carrier: str | None,
+    tracking_number: str | None,
+    tracking_url: str | None,
+    customer_id: uuid.UUID | None = None,
+) -> None:
+    await _send(
+        db,
+        f"order:{order_id}:shipped",
+        "order_shipped",
+        to_email,
+        to_name,
+        {
+            "order_number": order_number,
+            "carrier": carrier or "",
+            "tracking": tracking_number or "",
+            "tracking_url": tracking_url or "",
+        },
+        customer_id,
+    )
+
+
+async def enqueue_order_delivered(
+    db: AsyncSession,
+    *,
+    order_id: object,
+    order_number: str,
+    to_email: str,
+    to_name: str,
+    customer_id: uuid.UUID | None = None,
+) -> None:
+    await _send(
+        db,
+        f"order:{order_id}:delivered",
+        "order_delivered",
+        to_email,
+        to_name,
+        {"order_number": order_number},
+        customer_id,
+    )
+
+
+async def enqueue_order_cancelled(
+    db: AsyncSession,
+    *,
+    order_id: object,
+    order_number: str,
+    to_email: str,
+    to_name: str,
+    refunded: bool,
+) -> None:
+    await _send(
+        db,
+        f"order:{order_id}:cancelled",
+        "order_cancelled",
+        to_email,
+        to_name,
+        {"order_number": order_number, "refunded": refunded},
+    )
+
+
+async def enqueue_promotion_email(
+    db: AsyncSession,
+    *,
+    template: str,
+    dedupe: str,
+    customer_id: uuid.UUID,
+    to_email: str,
+    to_name: str,
+    context: dict,
+) -> None:
+    """Promotional mail about an offer or a reward. Promotional, so it goes through the same gate
+    as every optional message: only to a customer who agreed to promotional email, never to a
+    suppressed address, and with its way out in the body and the headers."""
+    await _send(db, dedupe, template, to_email, to_name, {**context, "name": to_name}, customer_id)
+
+
+async def enqueue_cart_reminder(
+    db: AsyncSession,
+    *,
+    dedupe: str,
+    customer_id: uuid.UUID,
+    to_email: str,
+    to_name: str,
+    context: dict,
+) -> bool:
+    """The one reminder about a cart left alone. Promotional, so it goes through the same gate as
+    every optional message (opt-in, suppression list, unsubscribe link). True when queued."""
+    return await _send(
+        db, dedupe, "cart_reminder", to_email, to_name, {**context, "name": to_name}, customer_id
+    )
+
+
+async def enqueue_wishlist_digest(
+    db: AsyncSession,
+    *,
+    dedupe: str,
+    customer_id: uuid.UUID,
+    to_email: str,
+    to_name: str,
+    context: dict,
+) -> bool:
+    """The weekly list of saved items that are back in stock. Optional (the customer's
+    `wishlist_alerts` choice), so it goes through the same gate as every optional message and
+    carries its own unsubscribe link, which switches off this email and nothing else. The key
+    names the ISO week, so a customer gets at most one per week. True when queued."""
+    return await _send(
+        db, dedupe, "wishlist_digest", to_email, to_name, {**context, "name": to_name}, customer_id
+    )
+
+
+async def enqueue_review_request(
+    db: AsyncSession,
+    *,
+    dedupe: str,
+    customer_id: uuid.UUID,
+    to_email: str,
+    to_name: str,
+    context: dict,
+    reminder: bool = False,
+) -> bool:
+    """The "how did it turn out" email for a delivered order (or its one reminder). Optional (the
+    customer's `reviews` choice); it offers nothing and recommends nothing. True when queued."""
+    return await _send(
+        db,
+        dedupe,
+        "review_reminder" if reminder else "review_request",
+        to_email,
+        to_name,
+        {**context, "name": to_name},
+        customer_id,
+    )
+
+
+async def enqueue_review_thanks(
+    db: AsyncSession,
+    *,
+    dedupe: str,
+    customer_id: uuid.UUID,
+    to_email: str,
+    to_name: str,
+    context: dict,
+) -> bool:
+    """Thanks for a submitted review. Optional (`reviews`); once per submission."""
+    return await _send(
+        db, dedupe, "review_thanks", to_email, to_name, {**context, "name": to_name}, customer_id
+    )
+
+
+async def enqueue_review_added(
+    db: AsyncSession, *, dedupe: str, to_email: str, to_name: str, context: dict
+) -> None:
+    """Tell a customer an admin recorded their emailed feedback as a review. Mandatory: it is a
+    record of something done in their name, whatever their email choices."""
+    await _send(db, dedupe, "review_added", to_email, to_name, {**context, "name": to_name})
+
+
+async def enqueue_receipt(
+    db: AsyncSession,
+    *,
+    invoice_id: object,
+    to_email: str,
+    to_name: str,
+    context: dict,
+) -> None:
+    """Receipt email, atomic with the invoice (outbox row commits or rolls back with it)."""
+    await _send(
+        db,
+        f"invoice:{invoice_id}:receipt",
+        "order_receipt",
+        to_email,
+        to_name,
+        {**context, "name": to_name},
+    )
+
+
+async def enqueue_credit_note(
+    db: AsyncSession,
+    *,
+    credit_note_id: object,
+    to_email: str,
+    to_name: str,
+    context: dict,
+) -> None:
+    await _send(
+        db, f"credit-note:{credit_note_id}:issued", "credit_note_issued", to_email, to_name, context
+    )
+
+
+async def enqueue_refund_decision(
+    db: AsyncSession,
+    *,
+    request_id: object,
+    approved: bool,
+    to_email: str,
+    to_name: str,
+    context: dict,
+) -> None:
+    """Tell the customer how their refund request was decided, atomically with the decision.
+    One email per request outcome (the dedupe key includes the outcome)."""
+    outcome = "approved" if approved else "declined"
+    await _send(
+        db,
+        f"refund-request:{request_id}:{outcome}",
+        f"refund_{outcome}",
+        to_email,
+        to_name,
+        context,
+    )
+
+
+async def enqueue_charge_returned(
+    db: AsyncSession,
+    *,
+    review_id: object,
+    refund_txn_id: object,
+    kind: str,
+    to_email: str,
+    to_name: str,
+    context: dict,
+) -> None:
+    """Tell the customer an unexpected charge on their card is being returned, atomically with
+    the operator's decision. One email per refund decision (a refund the provider fails and an
+    operator re-decides gets its own)."""
+    _ = kind
+    await _send(
+        db,
+        f"payment-review:{review_id}:{refund_txn_id}",
+        "charge_returned",
+        to_email,
+        to_name,
+        context,
+    )
+
+
+async def enqueue_account_email(
+    db: AsyncSession,
+    *,
+    kind: str,
+    dedupe: str,
+    to_email: str,
+    to_name: str,
+    **context: object,
+) -> None:
+    """Account emails (verify, reset, notices). `kind` is the template without its
+    `account_` prefix. The outbox row keeps the rendered message, so a link in it is live
+    until it expires: keep their lifetimes short.
+
+    `dedupe` decides how often the same event may email: a key built from the thing itself
+    (a token row, an account id) sends once, however often it is queued; a key with a random
+    suffix (notices of a password change, a lockout, an export) sends every time the event
+    happens, which is what those mean."""
+    await _send(
+        db,
+        f"account:{dedupe}",
+        f"account_{kind}",
+        to_email,
+        to_name,
+        {"name": to_name, **context},
+    )
+
+
+async def enqueue_admin_email(
+    db: AsyncSession,
+    *,
+    kind: str,
+    dedupe: str,
+    to_email: str,
+    to_name: str,
+    **context: object,
+) -> None:
+    """Admin console emails (invitation, authenticator re-enrolment, password recovery). `kind`
+    is the template without its `admin_` prefix."""
+    await _send(
+        db,
+        f"admin:{dedupe}",
+        f"admin_{kind}",
+        to_email,
+        to_name,
+        {"name": to_name, **context},
     )

@@ -7,7 +7,9 @@ import pytest
 
 from domains.catalog import printify_sync
 
-RAW = Path(__file__).parent.parent / ".printify_raw" / "product.69cc23178b0a6595e1041a36.v1.raw.json"
+RAW = (
+    Path(__file__).parent.parent / ".printify_raw" / "product.69cc23178b0a6595e1041a36.v1.raw.json"
+)
 
 
 @pytest.fixture(scope="module")
@@ -39,7 +41,7 @@ def test_description_clean_separates_size_guide(raw):
 
 def test_slug_pattern(raw):
     norm = printify_sync.normalize_product(raw, None)
-    slug = printify_sync.slug_for(norm["printify_product_id"], norm["title"])
+    slug = printify_sync.slug_for(norm["title"])
     import re
 
     assert re.match(r"^[a-z0-9]+(?:-[a-z0-9]+)*$", slug)
@@ -122,13 +124,13 @@ async def test_public_view_hides_provider(db, raw):
 
 async def test_storefront_route_filters_and_gates(client, db, raw):
     product, _ = await printify_sync.import_printify_product(db, raw, None)
-    r = await client.get(f"/api/v1/catalog/products/slug/{product.slug}/storefront")
+    r = await client.get(f"/api/v1/catalog/products/handle/{product.handle}/storefront")
     assert r.status_code == 404  # draft → hidden
     from domains.catalog.models import ProductStatus
 
     product.status = ProductStatus.ACTIVE
     db.add(product)
-    r = await client.get(f"/api/v1/catalog/products/slug/{product.slug}/storefront")
+    r = await client.get(f"/api/v1/catalog/products/handle/{product.handle}/storefront")
     assert r.status_code == 200
     blob = r.text
     assert "blueprint" not in blob and "printify_product_id" not in blob
@@ -155,7 +157,15 @@ async def test_availability_sweep_updates_flags_and_levels(db, monkeypatch, raw)
     monkeypatch.setattr(registry, "get", lambda name: _FakePrintifyAdapter(changed))
 
     report = await run_printify_availability_sweep(db)
-    assert report == {"swept": 1, "flags_changed": 2, "levels_written": 99, "failed": 0}
+    # The disabled variant's SKU is written too (as 0): a stale level would keep
+    # telling provider selection that stock exists.
+    assert report == {
+        "swept": 1,
+        "flags_changed": 2,
+        "levels_written": 100,
+        "failed": 0,
+        "warnings": [],
+    }
 
     from domains.catalog import service as catalog_service
     from domains.inventory import service as inventory_service
@@ -163,6 +173,8 @@ async def test_availability_sweep_updates_flags_and_levels(db, monkeypatch, raw)
     fresh = await catalog_service.get_by_id(db, product.id)
     by_pid = {(v.attributes or {})["provider_variant_id"]: v for v in fresh.variants}
     assert by_pid[str(enabled[0]["id"])].attributes["provider_enabled"] is False
+    gone_total, _ = await inventory_service.availability(db, by_pid[str(enabled[0]["id"])].sku)
+    assert gone_total == 0
     total, _ = await inventory_service.availability(db, by_pid[str(enabled[1]["id"])].sku)
     assert total == (0 if not enabled[1]["is_available"] else 999)
 
@@ -171,7 +183,11 @@ async def test_availability_sweep_empty_is_credential_free(db):
     from workers.tasks.sync import run_printify_availability_sweep
 
     assert await run_printify_availability_sweep(db) == {
-        "swept": 0, "flags_changed": 0, "levels_written": 0, "failed": 0,
+        "swept": 0,
+        "flags_changed": 0,
+        "levels_written": 0,
+        "failed": 0,
+        "warnings": [],
     }
 
 
@@ -227,14 +243,19 @@ async def test_publish_succeeded_enqueues_refresh(db, monkeypatch, raw):
     )
     assert (applied, note) == (True, "applied")
     rows = (await db.execute(select(TaskOutbox))).scalars().all()
-    assert len(rows) == 1 and rows[0].task_name == "sync.printify_refresh"
+    rows = [r for r in rows if r.task_name == "sync.printify_refresh"]
+    assert len(rows) == 1
     assert rows[0].payload == {"product_id": str(product.id)}
 
     applied, _ = await webhooks_service.ingest(
         db, "printify", _publish_body("product:publish:started"), actor="test"
     )
     assert applied is True
-    n = await db.scalar(select(func.count()).select_from(TaskOutbox))
+    n = await db.scalar(
+        select(func.count())
+        .select_from(TaskOutbox)
+        .where(TaskOutbox.task_name == "sync.printify_refresh")
+    )
     assert n == 1  # started records only, enqueues nothing
 
 
@@ -293,3 +314,9 @@ async def test_mirror_backfills_existing_rows_once(db, monkeypatch, raw):
     report2 = await printify_sync.apply_content_sync(db, product, raw, None, mirror_images=True)
     assert report2["unchanged"] is True  # stable now: no refetch, no rewrite
     assert calls == []
+
+
+async def test_imported_products_get_a_clean_slug_and_a_uid(db, raw):
+    first, _ = await printify_sync.import_printify_product(db, raw, None)
+    assert first.slug == printify_sync.slug_for(first.title)
+    assert first.handle == f"{first.slug}-{first.uid}" and len(first.uid) == 8

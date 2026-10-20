@@ -1,32 +1,49 @@
 """Fulfillment logic: paid-gated routing, guarded provider updates.
 
 Money gate: route() calls payments.assert_paid first — no confirmed
-payment, no provider call, no partial rows. Routing is idempotent per
+payment, no provider call, no partial rows. Hold gate: a paid order is not
+routed before fulfillment_release_at (release_order does it on schedule; an
+admin needs an explicit early-release confirmation). Routing is idempotent per
 order (existing fulfillment returns as-is). Provider updates only move
 along the allow-list; anything else is recorded, never applied.
 """
 
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from core.crypto import decrypt_field
+from core.logging import get_logger
 from domains.fulfillment import repository
 from domains.fulfillment.adapters import registry
 from domains.fulfillment.errors import (
     CancelNotAllowedError,
     FulfillmentNotFoundError,
+    HoldActiveError,
+    HoldNotElapsedError,
     IllegalFulfillmentTransitionError,
     MissingPrintFilesError,
+    MissingProviderRefsError,
     MissingVariantMapError,
 )
 from domains.fulfillment.models import Fulfillment, FulfillmentStatus
+from domains.ops import service as ops_service
 from domains.orders import service as orders_service
 from domains.orders.errors import OrderNotFoundError
 from domains.orders.models import Order, OrderStatus
 from domains.payments import service as payments_service
-from shared.providers import CreateOrder, FulfillmentLine, Recipient
+from shared.providers import (
+    CreateOrder,
+    FulfillmentLine,
+    ProviderLineUnmapped,
+    ProviderRateLimited,
+    Recipient,
+)
+
+log = get_logger("paintacles.fulfillment")
 
 _TRANSITIONS: dict[FulfillmentStatus, set[FulfillmentStatus]] = {
     FulfillmentStatus.CREATED: {FulfillmentStatus.ROUTED, FulfillmentStatus.CANCELLED},
@@ -46,44 +63,126 @@ _TRANSITIONS: dict[FulfillmentStatus, set[FulfillmentStatus]] = {
 _ADAPTER_STATES = {s.value for s in FulfillmentStatus}
 
 
-async def _load_order(db: AsyncSession, order_id: UUID) -> Order:
-    result = await db.execute(
-        select(Order).options(selectinload(Order.items)).where(Order.id == order_id)
-    )
+async def _load_order(db: AsyncSession, order_id: UUID, *, lock: bool = False) -> Order:
+    stmt = select(Order).options(selectinload(Order.items)).where(Order.id == order_id)
+    if lock:
+        # Held until the transaction ends: cancel and the release to print take this same
+        # lock, so a customer cancelling and the order going to print cannot interleave.
+        stmt = stmt.with_for_update().execution_options(populate_existing=True)
+    result = await db.execute(stmt)
     order = result.scalar_one_or_none()
     if order is None:
         raise OrderNotFoundError(order_id)
     return order
 
 
-async def route(db: AsyncSession, order_id: UUID, actor: str) -> Fulfillment:
+def _snapshot_phone(address: dict) -> str | None:
+    """The recipient phone from the order's frozen address (stored encrypted)."""
+    if address.get("phone_enc"):
+        return decrypt_field(address["phone_enc"], "order.shipping_phone")
+    return address.get("phone")
+
+
+_RECIPIENT_KEYS = ("address_to", "recipient", "shipping_address", "shipping")
+_PERSONAL = ("phone", "email", "first_name", "last_name", "address1", "address2", "zip")
+
+
+def _redact_recipient(raw: object) -> object:
+    """Provider payloads echo the recipient; keep the evidence, drop the personal data."""
+    if isinstance(raw, dict):
+        out = {}
+        for key, value in raw.items():
+            if key in _RECIPIENT_KEYS and isinstance(value, dict):
+                out[key] = {k: ("[redacted]" if k in _PERSONAL else v) for k, v in value.items()}
+            else:
+                out[key] = _redact_recipient(value)
+        return out
+    if isinstance(raw, list):
+        return [_redact_recipient(item) for item in raw]
+    return raw
+
+
+def _aware(moment: datetime) -> datetime:
+    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
+
+
+async def route(
+    db: AsyncSession,
+    order_id: UUID,
+    actor: str,
+    *,
+    early_release: bool = False,
+    now: datetime | None = None,
+) -> Fulfillment:
+    """Send a paid order to its provider, once it has waited out the production hold.
+
+    Takes the order row lock first and re-checks everything under it. Automatic actors may
+    not route before `fulfillment_release_at`; an admin may, only with `early_release`,
+    and the bypass is ledgered.
+    """
+    order = await _load_order(db, order_id, lock=True)
     existing = await repository.get_for_order(db, order_id)
     if existing is not None:
         return existing
-
-    order = await _load_order(db, order_id)
     if order.status != OrderStatus.PAID:
         raise IllegalFulfillmentTransitionError(order.status.value, "routed")
+    bypassed = False
+    release_at = order.fulfillment_release_at
+    if release_at is not None and _aware(release_at) > (now or datetime.now(UTC)):
+        if not actor.startswith("admin:"):
+            raise HoldNotElapsedError(release_at)
+        if not early_release:
+            raise HoldActiveError(release_at)
+        bypassed = True
     await payments_service.assert_paid(db, order_id)
 
     adapter = registry.get(order.provider)
     lines: list[FulfillmentLine] = []
+    files_source: dict[str, str] = {}
     for item in order.items:
         if item.variant_id is None:
-            # Legacy line whose variant was deleted: unroutable, loudly.
+            # The variant was deleted after the sale: unroutable, loudly.
             raise MissingVariantMapError(item.sku, order.provider)
-        mapping = await repository.get_map(db, item.variant_id, order.provider)
-        if mapping is None:
+        # What existed at checkout is frozen: the mapping is editable, and an order
+        # already sold must not print differently because someone changed it later.
+        frozen = await repository.get_frozen_print_file(db, item.id)
+        provider_variant_id = frozen.provider_variant_id if frozen else None
+        mapped_files = [str(u) for u in frozen.urls] if frozen else []
+        refs = dict(frozen.provider_refs or {}) if frozen else {}
+        mapped_source = "map_snapshot" if frozen else "map_live"
+        if not provider_variant_id or not mapped_files or not refs:
+            # Something was missing when the order was placed. An operator mapping it afterwards is the repair for a paid
+            # order that cannot otherwise be fulfilled, so the live mapping may supply
+            # ONLY what is missing, and the record says so.
+            live = await repository.get_map(db, item.variant_id, order.provider)
+            if live is not None:
+                completed = False
+                if not refs and live.provider_refs:
+                    refs = dict(live.provider_refs)
+                    completed = True
+                if not provider_variant_id:
+                    provider_variant_id = live.provider_variant_id
+                    completed = True
+                if not mapped_files:
+                    mapped_files = [str(u) for u in (live.print_files or {}).get("urls", [])]
+                    completed = completed or bool(mapped_files)
+                if completed and frozen is not None:
+                    mapped_source = "map_completed"
+        if not provider_variant_id:
             raise MissingVariantMapError(str(item.variant_id), order.provider)
-        files = [str(u) for u in mapping.print_files.get("urls", [])]
+        # What gets printed comes from the provider mapping alone. Artwork (the product's
+        # print files) is for product info; it is never read here or at checkout.
+        files = mapped_files
+        files_source[item.sku] = mapped_source
         if adapter.name != "test" and not files:
             raise MissingPrintFilesError(item.variant_id)
         lines.append(
             FulfillmentLine(
                 sku=item.sku,
                 quantity=item.quantity,
-                provider_variant_id=mapping.provider_variant_id,
+                provider_variant_id=provider_variant_id,
                 files=files,
+                provider_refs=refs,
             )
         )
 
@@ -91,24 +190,29 @@ async def route(db: AsyncSession, order_id: UUID, actor: str) -> Fulfillment:
     # Shipping method is standard (1) until checkout offers express/economy;
     # per-variant eligibility lives in variant attributes (express_eligible,
     # economy_eligible) for that future choice. Recorded for audit.
-    created = await adapter.create_order(
-        CreateOrder(
-            external_id=str(order.id),
-            recipient=Recipient(
-                name=f"{addr.get('first_name', '')} {addr.get('last_name', '')}".strip()
-                or "Customer",
-                address1=addr.get("line1", ""),
-                address2=addr.get("line2"),
-                city=addr.get("city", ""),
-                province=addr.get("province"),
-                postal_code=addr.get("postal_code", ""),
-                country=addr.get("country", "US"),
-                phone=addr.get("phone"),
+    try:
+        created = await adapter.create_order(
+            CreateOrder(
+                external_id=str(order.id),
+                recipient=Recipient(
+                    name=f"{addr.get('first_name', '')} {addr.get('last_name', '')}".strip()
+                    or "Customer",
+                    address1=addr.get("line1", ""),
+                    address2=addr.get("line2"),
+                    city=addr.get("city", ""),
+                    province=addr.get("province"),
+                    postal_code=addr.get("postal_code", ""),
+                    country=addr.get("country", "US"),
+                    phone=_snapshot_phone(addr),
+                ),
+                lines=lines,
             ),
-            lines=lines,
-        ),
-        **({"shipping_method": 1} if adapter.name == "printify" else {}),
-    )
+            **({"shipping_method": 1} if adapter.name == "printify" else {}),
+        )
+    except ProviderLineUnmapped as exc:
+        # Raised before any request was sent: the order stays paid and unrouted, and the
+        # operator sees exactly which line lacks which provider reference.
+        raise MissingProviderRefsError(exc.sku, order.provider, exc.reason) from exc
     fulfillment = Fulfillment(
         order_id=order.id,
         provider=order.provider,
@@ -117,7 +221,11 @@ async def route(db: AsyncSession, order_id: UUID, actor: str) -> Fulfillment:
         tracking_number=created.tracking_number,
         tracking_url=created.tracking_url,
         carrier=created.carrier,
-        raw={"create": created.raw, "shipping_method": 1 if order.provider == "printify" else None},
+        raw={
+            "create": _redact_recipient(created.raw),
+            "shipping_method": 1 if order.provider == "printify" else None,
+            "files_source": files_source,
+        },
     )
     await repository.save(db, fulfillment)
     await orders_service.mark_routed(db, order.id, actor)
@@ -136,7 +244,143 @@ async def route(db: AsyncSession, order_id: UUID, actor: str) -> Fulfillment:
     )
     result = await repository.get_for_order(db, order_id)
     assert result is not None
+    await _reconcile_shipping(db, order, result, refreshed.raw)
+    if bypassed:
+        await orders_service.record_adjustment(db, order.id, actor, {"hold_bypassed_by": actor})
     return result
+
+
+async def _reconcile_shipping(
+    db: AsyncSession, order: Order, fulfillment: Fulfillment, provider_raw: dict | None
+) -> None:
+    """Keep what we quoted next to what the provider charged, and say so when we under-quoted."""
+    quote = (order.price_breakdown or {}).get("shipping_quote") or {}
+    quoted = quote.get("provider_usd_minor")
+    charged = (provider_raw or {}).get("total_shipping")
+    fulfillment.raw = {
+        **(fulfillment.raw or {}),
+        "shipping": {
+            "quoted_usd_minor": quoted,
+            "provider_charged_usd_minor": charged,
+            "source": quote.get("source"),
+        },
+    }
+    await repository.save(db, fulfillment)
+    if isinstance(quoted, int) and isinstance(charged, int) and charged > quoted:
+        await ops_service.record_failure(
+            db,
+            "shipping.underquoted",
+            str(order.id),
+            f"provider charged {charged} for shipping but {quoted} was quoted",
+            {"order_id": str(order.id), "quoted": quoted, "charged": charged},
+        )
+
+
+# -- the automatic release ------------------------------------------------------------------
+
+RELEASE_BATCH = 5  # small: each release holds the order lock across a provider call
+_BACKOFF_BASE = timedelta(minutes=5)
+_BACKOFF_CAP = timedelta(hours=6)
+
+
+async def release_order(db: AsyncSession, order_id: UUID, now: datetime | None = None) -> str:
+    """Send one held order to print if (and only if) it is due. Returns what happened:
+    noop, not_due, manual, review, retry_later or ambiguous or routed.
+
+    Failures where nothing was sent are retried later with backoff. A failure whose outcome
+    is unknown (the request may have reached the provider) is NEVER retried automatically:
+    a retry could create a second provider order, so the order is left for an admin.
+    """
+    from domains.payments import repository as payments_repo
+
+    now = now or datetime.now(UTC)
+    order = await _load_order(db, order_id, lock=True)
+    if order.status != OrderStatus.PAID:
+        return "noop"
+    release_at = order.fulfillment_release_at
+    if release_at is None:
+        return "manual"  # handed to a person (ambiguous release, or cleared by an admin)
+    if _aware(release_at) > now:
+        return "not_due"
+    if await repository.get_for_order(db, order_id) is not None:
+        return "noop"
+    # Ambiguity goes to a person, never to an automatic action.
+    rationale = (order.price_breakdown or {}).get("provider_rationale", "")
+    if rationale.startswith("no provider holds stock"):
+        return "review"
+    payment = await payments_repo.get_payment_for_order(db, order_id)
+    if payment is not None and await payments_repo.has_open_case(db, payment.id):
+        return "review"
+    try:
+        async with db.begin_nested():
+            await route(db, order_id, "system:auto-release", now=now)
+    except (
+        MissingProviderRefsError,
+        MissingVariantMapError,
+        MissingPrintFilesError,
+        ProviderRateLimited,
+    ) as exc:
+        row = await ops_service.record_failure(
+            db,
+            "fulfillment.auto_release",
+            str(order_id),
+            f"{type(exc).__name__}: {exc}",
+            {"order_id": str(order_id)},
+        )
+        delay = min(_BACKOFF_BASE * (2**row.attempts), _BACKOFF_CAP)
+        order = await _load_order(db, order_id, lock=True)
+        order.fulfillment_release_at = now + delay
+        await db.flush()
+        await ops_service.enqueue_once(
+            db,
+            "fulfillment.release_order",
+            {"order_id": str(order_id)},
+            dedupe_key=f"order:{order_id}:release",
+        )
+        return "retry_later"
+    except Exception as exc:  # noqa: BLE001 - unknown outcome: stop automating, tell a person
+        await ops_service.record_failure(
+            db,
+            "fulfillment.auto_release_ambiguous",
+            str(order_id),
+            f"{type(exc).__name__}: {exc}",
+            {"order_id": str(order_id)},
+        )
+        order = await _load_order(db, order_id, lock=True)
+        order.fulfillment_release_at = None
+        await db.flush()
+        return "ambiguous"
+    return "routed"
+
+
+async def release_due(
+    db: AsyncSession, limit: int = RELEASE_BATCH, now: datetime | None = None
+) -> dict:
+    """Backstop sweep: release every held order whose time has come (the per-order task is the
+    primary path; this catches a lost task)."""
+    now = now or datetime.now(UTC)
+    ids = (
+        (
+            await db.execute(
+                select(Order.id)
+                .where(
+                    Order.status == OrderStatus.PAID,
+                    Order.fulfillment_release_at.is_not(None),
+                    Order.fulfillment_release_at <= now,
+                )
+                .order_by(Order.fulfillment_release_at, Order.id)
+                .limit(limit)
+                .with_for_update(skip_locked=True)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    counts: dict[str, int] = {}
+    for order_id in ids:
+        outcome = await release_order(db, order_id, now)
+        counts[outcome] = counts.get(outcome, 0) + 1
+    return {"examined": len(ids), **counts}
 
 
 async def apply_update(
@@ -163,7 +407,7 @@ async def apply_update(
         mapped = "shipped"
     fulfillment.raw = {
         **(fulfillment.raw or {}),
-        "last_report": raw or {},
+        "last_report": _redact_recipient(raw or {}),
         "last_status_raw": status_raw,
     }
     if tracking_number:
@@ -192,17 +436,74 @@ async def apply_update(
             {"rejected_transition": f"{fulfillment.status.value}->{target.value}"},
         )
         return fulfillment
+    previous = fulfillment.status
     fulfillment.status = target
     await repository.save(db, fulfillment)
     if target == FulfillmentStatus.FULFILLED or target == FulfillmentStatus.SHIPPED:
-        await orders_service.mark_fulfilled(db, fulfillment.order_id, actor)
+        # A provider may report fulfilled and then shipped: the order is already fulfilled
+        # by the first report, and a second transition would be illegal.
+        order = await _load_order(db, fulfillment.order_id)
+        if order.status != OrderStatus.FULFILLED:
+            await orders_service.mark_fulfilled(db, fulfillment.order_id, actor)
+        if target == FulfillmentStatus.SHIPPED and previous != FulfillmentStatus.SHIPPED:
+            await _email_customer(db, fulfillment, "shipped")
     elif target == FulfillmentStatus.DELIVERED:
         await orders_service.record_adjustment(db, fulfillment.order_id, actor, {"delivered": True})
+        await _email_customer(db, fulfillment, "delivered")
+        await _open_review_window(db, fulfillment.order_id)
     elif target == FulfillmentStatus.CANCELLED:
         await orders_service.record_adjustment(
             db, fulfillment.order_id, actor, {"fulfillment_cancelled_by_provider": True}
         )
     return fulfillment
+
+
+async def _open_review_window(db: AsyncSession, order_id: UUID) -> None:
+    """Delivery lets the customer review what they received. A failure here is recorded and
+    never blocks the delivery update: the provider will not resend it, and a missing review
+    window is recoverable (an admin can record a review by hand), a lost delivery is not."""
+    from domains.ops import service as ops_service
+    from domains.reviews import service as reviews_service
+
+    try:
+        async with db.begin_nested():
+            await reviews_service.open_requests_for_order(db, order_id)
+    except Exception as exc:
+        log.exception("reviews.open_requests failed order=%s", order_id)
+        await ops_service.record_failure(
+            db, "reviews.open_requests", str(order_id), f"{type(exc).__name__}: {exc}", {}
+        )
+
+
+async def _email_customer(db: AsyncSession, fulfillment: Fulfillment, kind: str) -> None:
+    """Shipped / delivered notice, written with the status change (deduped per order)."""
+    from workers import dispatch
+
+    order = await _load_order(db, fulfillment.order_id)
+    contact = await orders_service.customer_contact(db, order.customer_id)
+    if contact is None:
+        return
+    if kind == "shipped":
+        await dispatch.enqueue_order_shipped(
+            db,
+            order_id=order.id,
+            order_number=order.order_number,
+            to_email=contact[0],
+            to_name=contact[1],
+            carrier=fulfillment.carrier,
+            tracking_number=fulfillment.tracking_number,
+            tracking_url=fulfillment.tracking_url,
+            customer_id=order.customer_id,
+        )
+    else:
+        await dispatch.enqueue_order_delivered(
+            db,
+            order_id=order.id,
+            order_number=order.order_number,
+            to_email=contact[0],
+            to_name=contact[1],
+            customer_id=order.customer_id,
+        )
 
 
 async def cancel(db: AsyncSession, order_id: UUID, actor: str) -> Fulfillment:
@@ -243,6 +544,13 @@ async def get_for_customer(db: AsyncSession, customer_id: UUID, order_id: UUID) 
 
 
 async def upsert_variant_map(
-    db: AsyncSession, variant_id: UUID, provider: str, provider_variant_id: str, print_files: dict
+    db: AsyncSession,
+    variant_id: UUID,
+    provider: str,
+    provider_variant_id: str,
+    print_files: dict,
+    provider_refs: dict | None = None,
 ):
-    return await repository.upsert_map(db, variant_id, provider, provider_variant_id, print_files)
+    return await repository.upsert_map(
+        db, variant_id, provider, provider_variant_id, print_files, provider_refs
+    )

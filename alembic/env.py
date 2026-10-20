@@ -27,16 +27,23 @@ from core.base import Base
 # Explicit registration order. Preserved as slices land; autogenerate
 # diffs depend on every built slice being imported here exactly once.
 MODELS_MODULES: tuple[str, ...] = (
+    "domains.admin.models",
     "domains.catalog.models",
     "domains.catalog.artwork_models",
+    "domains.catalog.recommendation_models",
     "domains.customers.models",
     "domains.inventory.models",
     "domains.notify.models",
     "domains.ops.models",
     "domains.orders.models",
+    "domains.promotions.models",  # after orders: grants and redemptions FK orders
     "domains.payments.models",
+    "domains.billing.models",  # after payments: credit_notes FK payment_transactions
     "domains.fulfillment.models",
     "domains.webhooks.models",
+    "domains.reviews.models",  # after orders and catalog: it references both
+    "domains.wishlist.models",  # after catalog and customers: it references both
+    "domains.analytics.models",  # references nothing
 )
 
 
@@ -61,6 +68,17 @@ _register_models()
 target_metadata = Base.metadata
 
 
+def include_object(obj, name, type_, reflected, compare_to) -> bool:
+    """Product search's generated columns and indexes exist only in PostgreSQL and are not on
+    the ORM model (domains/catalog/search_index.py); without this autogenerate would try to
+    drop them."""
+    from domains.catalog import search_index
+
+    generated_column = type_ == "column" and name in search_index.GENERATED_COLUMNS
+    generated_index = type_ == "index" and name in search_index.GENERATED_INDEXES
+    return not (reflected and (generated_column or generated_index))
+
+
 def run_migrations_offline() -> None:
     context.configure(
         url=config.get_main_option("sqlalchemy.url"),
@@ -69,6 +87,7 @@ def run_migrations_offline() -> None:
         dialect_opts={"paramstyle": "named"},
         compare_type=True,
         compare_server_default=True,
+        include_object=include_object,
     )
     with context.begin_transaction():
         context.run_migrations()
@@ -80,6 +99,7 @@ def do_run_migrations(connection: Connection) -> None:
         target_metadata=target_metadata,
         compare_type=True,
         compare_server_default=True,
+        include_object=include_object,
     )
     with context.begin_transaction():
         context.run_migrations()

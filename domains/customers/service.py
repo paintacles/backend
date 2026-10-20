@@ -5,25 +5,52 @@ both ways); email changes re-check uniqueness excluding self; the default
 address switch clears siblings in the same unit as the write.
 """
 
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from core.security import Role, ahash_password, averify_password, issue_token
-from domains.customers import repository
-from domains.customers.errors import AddressNotFoundError, EmailTakenError, InvalidCredentialsError
+from core.security import ahash_password
+from domains.customers import account_service, repository
+from domains.customers.errors import (
+    AccountLockedError,
+    AddressInvalidError,
+    AddressNotFoundError,
+    BirthdayLockedError,
+    EmailTakenError,
+    InvalidCredentialsError,
+)
 from domains.customers.models import Address, Customer
 from domains.customers.schemas import (
     AddressCreate,
     AddressUpdate,
     CustomerUpdate,
+    EmailPreferencesUpdate,
+    OnboardingRequest,
+    OnboardingStatus,
     PasswordChange,
+    PreferencesUpdate,
     RegisterRequest,
 )
+from domains.notify import service as notify_service
+from domains.notify.registry import (
+    ACCOUNT_SECURITY,
+    MARKETING,
+    ORDER_MONEY,
+    ORDER_UPDATES,
+    REVIEWS,
+    WISHLIST_ALERTS,
+)
+from shared import geo
+
+# What a customer cannot switch off, for the preferences screen to say so.
+ALWAYS_SENT = (ORDER_MONEY, ACCOUNT_SECURITY)
 
 
-async def register(db: AsyncSession, data: RegisterRequest) -> tuple[Customer, str]:
+async def register(
+    db: AsyncSession, data: RegisterRequest, client: account_service.ClientInfo | None = None
+) -> tuple[Customer, account_service.Tokens]:
     if await repository.email_taken(db, data.email):
         raise EmailTakenError(data.email)
     customer = Customer(
@@ -31,20 +58,36 @@ async def register(db: AsyncSession, data: RegisterRequest) -> tuple[Customer, s
         password_hash=await ahash_password(data.password),
         first_name=data.first_name,
         last_name=data.last_name,
+        phone=data.phone,
+        preferred_currency=data.preferred_currency,
+        marketing_emails=data.marketing_emails,
+        marketing_consent_at=datetime.now(UTC) if data.marketing_emails else None,
     )
     try:
         await repository.save(db, customer)
     except IntegrityError as exc:
         await db.rollback()
         raise EmailTakenError(data.email) from exc
-    return customer, issue_token(customer.id, Role.CUSTOMER)
+    # One email does both jobs: it welcomes the customer and carries the confirmation link.
+    await account_service.send_email_verification(db, customer, welcome=True)
+    return customer, await account_service.start_session(db, customer.id, client)
 
 
-async def login(db: AsyncSession, email: str, password: str) -> tuple[Customer, str]:
+async def login(
+    db: AsyncSession,
+    email: str,
+    password: str,
+    client: account_service.ClientInfo | None = None,
+) -> tuple[Customer, account_service.Tokens]:
     customer = await repository.get_by_email(db, email)
-    if customer is None or not await averify_password(customer.password_hash, password):
+    if customer is None:
+        await account_service.burn_password_check(password)
         raise InvalidCredentialsError()
-    return customer, issue_token(customer.id, Role.CUSTOMER)
+    try:
+        await account_service.check_password(db, customer, password)
+    except AccountLockedError:
+        raise InvalidCredentialsError() from None  # sign-in never says which accounts exist
+    return customer, await account_service.start_session(db, customer.id, client)
 
 
 async def get_profile(db: AsyncSession, customer_id: UUID) -> Customer:
@@ -54,12 +97,37 @@ async def get_profile(db: AsyncSession, customer_id: UUID) -> Customer:
     return customer
 
 
+async def onboarding_status(db: AsyncSession, customer: Customer) -> OnboardingStatus:
+    has_address = await repository.count_addresses(db, customer.id) > 0
+    verified = customer.email_verified_at is not None
+    return OnboardingStatus(
+        has_address=has_address, email_verified=verified, complete=has_address and verified
+    )
+
+
+async def complete_onboarding(
+    db: AsyncSession, customer_id: UUID, data: OnboardingRequest
+) -> Customer:
+    """The first (default) address; replaying it updates that address instead of adding
+    another."""
+    customer = await get_profile(db, customer_id)
+    payload = data.address.model_dump()
+    payload["is_default"] = True
+    existing = await repository.get_default_address(db, customer_id)
+    if existing is None:
+        await create_address(db, customer_id, AddressCreate(**payload))
+    else:
+        await repository.clear_default(db, customer_id)
+        for field, value in payload.items():
+            setattr(existing, field, value)
+        if not existing.phone:
+            existing.phone = customer.phone
+        await repository.save(db, existing)
+    return customer
+
+
 async def update_profile(db: AsyncSession, customer_id: UUID, data: CustomerUpdate) -> Customer:
     customer = await get_profile(db, customer_id)
-    if data.email is not None and data.email != customer.email:
-        if await repository.email_taken(db, data.email, except_id=customer.id):
-            raise EmailTakenError(data.email)
-        customer.email = data.email
     if data.first_name is not None:
         customer.first_name = data.first_name
     if data.last_name is not None:
@@ -70,20 +138,116 @@ async def update_profile(db: AsyncSession, customer_id: UUID, data: CustomerUpda
     return customer
 
 
-async def change_password(db: AsyncSession, customer_id: UUID, data: PasswordChange) -> None:
+async def update_preferences(
+    db: AsyncSession, customer_id: UUID, data: PreferencesUpdate
+) -> Customer:
+    customer = await get_profile(db, customer_id)
+    if data.preferred_currency is not None:
+        customer.preferred_currency = data.preferred_currency
+    if data.marketing_emails is not None:
+        _set_marketing(customer, data.marketing_emails)
+    if "birthday_month" in data.model_fields_set:
+        _set_birthday(customer, data.birthday_month)
+    await repository.save(db, customer)
+    return customer
+
+
+BIRTHDAY_LOCK = timedelta(days=365)
+
+
+def birthday_can_change_after(customer: Customer) -> datetime | None:
+    """When the birthday month may next be changed, or None if it can be now."""
+    if customer.birthday_set_at is None:
+        return None
+    unlocked = _aware(customer.birthday_set_at) + BIRTHDAY_LOCK
+    return unlocked if unlocked > datetime.now(UTC) else None
+
+
+def _aware(moment: datetime) -> datetime:
+    return moment.replace(tzinfo=UTC) if moment.tzinfo is None else moment
+
+
+def _set_birthday(customer: Customer, month: int | None) -> None:
+    """Clearing is always allowed and keeps the time it was last set, so clearing and setting
+    again does not get around the once-a-year limit. Setting the same month is a no-op."""
+    if month is None:
+        customer.birthday_month = None
+        return
+    if month == customer.birthday_month:
+        return
+    locked_until = birthday_can_change_after(customer)
+    if locked_until is not None:
+        raise BirthdayLockedError(locked_until)
+    customer.birthday_month = month
+    customer.birthday_set_at = datetime.now(UTC)
+
+
+def _set_marketing(customer: Customer, enabled: bool) -> None:
+    """The one place marketing consent changes, so its timestamp can never disagree with it."""
+    if enabled != customer.marketing_emails:
+        customer.marketing_emails = enabled
+        customer.marketing_consent_at = datetime.now(UTC) if enabled else None
+
+
+async def get_email_preferences(db: AsyncSession, customer_id: UUID) -> dict:
+    await get_profile(db, customer_id)  # unknown or deleted accounts read as gone
+    return await _email_preferences(db, customer_id)
+
+
+async def _email_preferences(db: AsyncSession, customer_id: UUID) -> dict:
+    choices = await notify_service.customer_preferences(db, customer_id)
+    return {**choices, "always_sent": list(ALWAYS_SENT)}
+
+
+async def update_email_preferences(
+    db: AsyncSession, customer_id: UUID, data: EmailPreferencesUpdate
+) -> dict:
+    customer = await get_profile(db, customer_id)
+    if data.marketing is not None:
+        _set_marketing(customer, data.marketing)
+        await repository.save(db, customer)
+    for category in (ORDER_UPDATES, REVIEWS, WISHLIST_ALERTS):
+        choice = getattr(data, category)
+        if choice is not None:
+            await notify_service.set_category(db, customer_id, category, choice)
+    return await _email_preferences(db, customer_id)
+
+
+async def unsubscribe(db: AsyncSession, customer_id: UUID, category: str) -> None:
+    """Switch one optional category off, from a signed link. Never switches anything on, and an
+    account that is gone is a quiet success (the link is signed, so there is nothing to probe)."""
     customer = await repository.get_customer(db, customer_id)
-    if customer is None or not await averify_password(
-        customer.password_hash, data.current_password
-    ):
+    if customer is None:
+        return
+    if category == MARKETING:
+        _set_marketing(customer, False)
+        await repository.save(db, customer)
+    else:
+        await notify_service.set_category(db, customer_id, category, False)
+
+
+async def change_password(
+    db: AsyncSession, customer_id: UUID, data: PasswordChange, keep_session: UUID | None
+) -> None:
+    """Every other session ends; the one that made the change stays signed in."""
+    customer = await repository.get_customer(db, customer_id)
+    if customer is None:
         raise InvalidCredentialsError()
+    await account_service.check_password(db, customer, data.current_password)
     customer.password_hash = await ahash_password(data.new_password)
     await repository.save(db, customer)
+    await account_service.end_other_sessions(db, customer.id, keep_session, "password_change")
+    await account_service.send_password_changed_notice(db, customer)
 
 
 async def create_address(db: AsyncSession, customer_id: UUID, data: AddressCreate) -> Address:
+    values = data.model_dump()
+    if not values["phone"]:
+        # One phone, saved once: an address without its own number uses the account's.
+        values["phone"] = (await get_profile(db, customer_id)).phone
     if data.is_default:
         await repository.clear_default(db, customer_id)
-    address = Address(customer_id=customer_id, **data.model_dump())
+    address = Address(customer_id=customer_id, **values)
     await repository.save(db, address)
     return address
 
@@ -105,6 +269,7 @@ async def update_address(
     for field, value in patch.items():
         if value is not None:
             setattr(address, field, value)
+    _check_country_rules(address)
     if make_default:
         await repository.clear_default(db, customer_id)
         address.is_default = True
@@ -119,3 +284,16 @@ async def delete_address(db: AsyncSession, customer_id: UUID, address_id: UUID) 
     if address is None:
         raise AddressNotFoundError(address_id)
     await repository.delete(db, address)
+
+
+def _check_country_rules(address: Address) -> None:
+    """The merged address must satisfy its country's rules: a PATCH of only the country can
+    leave an old postal code or province invalid, and the schema cannot see stored values."""
+    try:
+        address.postal_code = geo.validate_postal(address.country, address.postal_code)
+    except ValueError as exc:
+        raise AddressInvalidError("postal_code", str(exc)) from None
+    try:
+        address.province = geo.validate_province(address.country, address.province)
+    except ValueError as exc:
+        raise AddressInvalidError("province", str(exc)) from None

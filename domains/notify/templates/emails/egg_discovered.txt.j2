@@ -1,0 +1,10 @@
+{% set subject = "You discovered a hidden reward" ~ ((" in " ~ place) if place else "") %}
+{% set preheader = "Only a few people ever find this one. It is saved in your account." %}
+Hi {{ name }}, you just discovered a hidden reward{% if place %} in {{ place }}{% endif %}: {{ title }}, {{ value }}.
+
+Only a few people ever find this one. It is saved in your account, only for you. Use the code {{ code }} at checkout before {{ ends_on }}.
+{% if link|safe_url %}
+
+{{ link|safe_url }}
+{% endif %}
+{% include "partials/marketing_footer.txt.j2" %}

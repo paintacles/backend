@@ -2,31 +2,193 @@
 read-only fields (ids, timestamps) appear only on responses.
 """
 
+import json
+import os
 from datetime import datetime
+from typing import Literal
+from urllib.parse import urlsplit
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import (
+    AliasChoices,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    StrictStr,
+    field_validator,
+    model_validator,
+)
+
+from core.pagination import PaginatedResponse
+from domains.catalog.artwork_schemas import ProductArtworkResponse
 
 SLUG_PATTERN = r"^[a-z0-9]+(?:-[a-z0-9]+)*$"
+
+# Postgres INT4 ceiling: price/position columns are Integer, so anything larger
+# would pass validation here and then fail in the database as a 500.
+INT4_MAX = 2_147_483_647
+
+# Sync-owned keys. Printify sync writes these; clients must never forge them,
+# because the sweep, the webhook refresh and the publish gate trust them.
+RESERVED_METAFIELD_KEYS = frozenset({"provider", "sync", "images_meta", "version"})
+RESERVED_VARIANT_ATTRS = frozenset(
+    {
+        "provider",
+        "provider_variant_id",
+        "provider_enabled",
+        "provider_available",
+        "provider_price_minor",
+        "cost_minor",
+        "grams",
+        "express_eligible",
+        "economy_eligible",
+    }
+)
+MAX_DESCRIPTION_CHARS = 20_000
+MAX_METAFIELDS_BYTES = 16_384
+MAX_ATTRIBUTES_BYTES = 4_096
+
+
+def _json_size(value: dict) -> int:
+    return len(json.dumps(value, separators=(",", ":"), default=str).encode())
+
+
+def check_metafields(value: dict | None) -> dict | None:
+    if value is None:
+        return value
+    reserved = sorted(RESERVED_METAFIELD_KEYS & value.keys())
+    if reserved:
+        raise ValueError(f"reserved metafield keys are sync-owned: {reserved}")
+    if _json_size(value) > MAX_METAFIELDS_BYTES:
+        raise ValueError(f"metafields exceed {MAX_METAFIELDS_BYTES} bytes")
+    return value
+
+
+def _allowed_image_hosts() -> set[str]:
+    """Hosts product images may be served from. Evaluated per call so config
+    changes (and tests) take effect without a restart."""
+    hosts = {
+        h.strip().lower() for h in os.getenv("IMAGE_HOST_ALLOWLIST", "").split(",") if h.strip()
+    }
+    base_host = urlsplit(os.getenv("R2_PUBLIC_BASE", "")).hostname
+    if base_host:
+        hosts.add(base_host.lower())
+    return hosts
+
+
+# Where Printify keeps the design files it prints from (a different host from its mockups).
+DEFAULT_ARTWORK_HOSTS = ("pfy-prod-image-storage.s3.us-east-2.amazonaws.com",)
+
+
+def _allowed_artwork_hosts() -> set[str]:
+    """Hosts the Printify sync may download design files from: ARTWORK_HOST_ALLOWLIST
+    (comma separated) when set, even to nothing, else Printify's own storage bucket."""
+    raw = os.getenv("ARTWORK_HOST_ALLOWLIST")
+    if raw is None:
+        return set(DEFAULT_ARTWORK_HOSTS)
+    return {h.strip().lower() for h in raw.split(",") if h.strip()}
 
 
 class VariantCreate(BaseModel):
     sku: str = Field(..., min_length=1, max_length=128)
     title: str = Field(..., min_length=1, max_length=255)
-    price_minor: int = Field(..., ge=0)
-    compare_at_minor: int | None = Field(None, ge=0)
+    price_minor: int = Field(..., ge=1, le=INT4_MAX)
+    compare_at_minor: int | None = Field(None, ge=0, le=INT4_MAX)
     attributes: dict = Field(default_factory=dict)
-    position: int = Field(0, ge=0)
+    position: int = Field(0, ge=0, le=10_000)
 
     model_config = ConfigDict(str_strip_whitespace=True)
 
+    @field_validator("attributes")
+    @classmethod
+    def _attributes_safe(cls, value: dict) -> dict:
+        reserved = sorted(RESERVED_VARIANT_ATTRS & value.keys())
+        if reserved:
+            raise ValueError(f"reserved variant attributes are sync-owned: {reserved}")
+        if _json_size(value) > MAX_ATTRIBUTES_BYTES:
+            raise ValueError(f"attributes exceed {MAX_ATTRIBUTES_BYTES} bytes")
+        return value
+
+    @model_validator(mode="after")
+    def _compare_at_not_below_price(self) -> VariantCreate:
+        if self.compare_at_minor is not None and self.compare_at_minor < self.price_minor:
+            raise ValueError("compare_at_minor must be >= price_minor")
+        return self
+
+
+class VariantAdd(VariantCreate):
+    """Add a variant to an existing product. `position` defaults to the end."""
+
+    position: int | None = Field(None, ge=0, le=10_000)
+
 
 class VariantUpdate(BaseModel):
+    """Edit a variant. Only fields you send change. SKU is identity and immutable.
+
+    - `attributes` is a top-level merge: keys you send are set, a null value deletes
+      the key (so `{"listed": false}` withdraws a variant from sale).
+    - `compare_at_minor: null` clears the compare-at price.
+    - Changing the price of a variant on a LIVE product needs `reason` and
+      `confirmed: true`; going to or below production cost also needs
+      `allow_below_cost: true`.
+    """
+
     title: str | None = Field(None, min_length=1, max_length=255)
-    price_minor: int | None = Field(None, ge=0)
-    compare_at_minor: int | None = Field(None, ge=0)
+    price_minor: int | None = Field(None, ge=1, le=INT4_MAX)
+    compare_at_minor: int | None = Field(None, ge=0, le=INT4_MAX)
     attributes: dict | None = None
-    position: int | None = Field(None, ge=0)
+    position: int | None = Field(None, ge=0, le=10_000)
+    reason: str | None = Field(None, min_length=10, max_length=1000)
+    confirmed: bool = False
+    allow_below_cost: bool = False
+    # Unlisting any variant of a store highlight is refused (409
+    # `product_in_highlights`); true takes the product off the highlights and does it.
+    remove_from_highlights: bool = False
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    @field_validator("attributes")
+    @classmethod
+    def _attributes_safe(cls, value: dict | None) -> dict | None:
+        if value is None:
+            return value
+        reserved = sorted(RESERVED_VARIANT_ATTRS & value.keys())
+        if reserved:
+            raise ValueError(f"reserved variant attributes are sync-owned: {reserved}")
+        if _json_size(value) > MAX_ATTRIBUTES_BYTES:
+            raise ValueError(f"attributes exceed {MAX_ATTRIBUTES_BYTES} bytes")
+        return value
+
+    @model_validator(mode="after")
+    def _no_null_for_required(self) -> VariantUpdate:
+        for name in ("title", "price_minor", "attributes", "position"):
+            if name in self.model_fields_set and getattr(self, name) is None:
+                raise ValueError(f"{name} cannot be null")
+        return self
+
+
+class VariantOrder(BaseModel):
+    """The complete new order of a product's variants, first to last."""
+
+    variant_ids: list[UUID] = Field(..., min_length=1, max_length=100)
+
+
+class PriceChangeResponse(BaseModel):
+    id: UUID
+    variant_id: UUID | None
+    product_id: UUID | None
+    sku: str
+    old_price_minor: int
+    new_price_minor: int
+    old_compare_at_minor: int | None
+    new_compare_at_minor: int | None
+    actor: str
+    reason: str | None
+    created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
 
 
 class VariantResponse(BaseModel):
@@ -44,14 +206,45 @@ class VariantResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+def check_image_url(value: str) -> str:
+    parts = urlsplit(value.strip())
+    if parts.scheme != "https" or not parts.hostname or parts.username or parts.password:
+        raise ValueError("image url must be https without credentials")
+    # Fail closed: with no allowlist configured nothing is accepted.
+    if parts.hostname.lower() not in _allowed_image_hosts():
+        raise ValueError("image host is not allowed")
+    return value.strip()
+
+
+class ArchiveRequest(BaseModel):
+    """Optional body of an archive. A product that is one of the store highlights is refused
+    (409 `product_in_highlights`) unless this asks to take it off them as part of archiving."""
+
+    remove_from_highlights: bool = False
+
+
 class ImageCreate(BaseModel):
-    url: str = Field(..., min_length=1)
+    url: str = Field(..., min_length=1, max_length=2048)
     alt: str | None = Field(None, max_length=255)
     variant_id: UUID | None = None
-    position: int = Field(0, ge=0)
+    position: int = Field(0, ge=0, le=INT4_MAX)
+
+    @field_validator("url")
+    @classmethod
+    def _url_allowed(cls, value: str) -> str:
+        return check_image_url(value)
+
+
+class RenditionResponse(BaseModel):
+    width: int
+    height: int
+    url: str
 
 
 class ImageResponse(BaseModel):
+    """`url` is the original. `renditions` (smallest first, WebP) fill in shortly after the image
+    is added; use them for `srcset` and fall back to `url` while the list is empty."""
+
     id: UUID
     product_id: UUID
     variant_id: UUID | None
@@ -59,6 +252,9 @@ class ImageResponse(BaseModel):
     alt: str | None
     position: int
     created_at: datetime
+    width: int | None = Field(None, validation_alias=AliasChoices("width", "width_px"))
+    height: int | None = Field(None, validation_alias=AliasChoices("height", "height_px"))
+    renditions: list[RenditionResponse] = Field(default_factory=list)
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -66,48 +262,278 @@ class ImageResponse(BaseModel):
 class ProductCreate(BaseModel):
     slug: str = Field(..., min_length=1, max_length=255, pattern=SLUG_PATTERN)
     title: str = Field(..., min_length=1, max_length=255)
-    description: str | None = None
+    description: str | None = Field(None, max_length=MAX_DESCRIPTION_CHARS)
     metafields: dict = Field(default_factory=dict)
     variants: list[VariantCreate] = Field(default_factory=list, max_length=100)
 
     model_config = ConfigDict(str_strip_whitespace=True)
 
+    @field_validator("metafields")
+    @classmethod
+    def _metafields_safe(cls, value: dict) -> dict:
+        return check_metafields(value) or {}
+
 
 class ProductUpdate(BaseModel):
+    # Words in the URL only; the uid in the handle keeps every old link working.
+    slug: str | None = Field(None, min_length=1, max_length=255, pattern=SLUG_PATTERN)
     title: str | None = Field(None, min_length=1, max_length=255)
-    description: str | None = None
+    description: str | None = Field(None, max_length=MAX_DESCRIPTION_CHARS)
     metafields: dict | None = None
+
+    @field_validator("metafields")
+    @classmethod
+    def _metafields_safe(cls, value: dict | None) -> dict | None:
+        return check_metafields(value)
 
 
 class ProductResponse(BaseModel):
     id: UUID
     slug: str
+    uid: str
+    handle: str  # `<slug>-<uid>`, the canonical public path segment
     title: str
     description: str | None
     status: str
     metafields: dict
     variants: list[VariantResponse] = Field(default_factory=list)
     images: list[ImageResponse] = Field(default_factory=list)
+    # The print files themselves, not the mockups in `images`. Admin views only.
+    has_artwork: bool = False
+    artwork: list[ProductArtworkResponse] = Field(default_factory=list)
+    artwork_missing_placements: list[str] = Field(default_factory=list)
+    # Average of approved reviews (null until one is approved) and how many there are.
+    rating_avg: float | None = None
+    rating_count: int = 0
     created_at: datetime
     updated_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class SearchResponse(PaginatedResponse[ProductResponse | dict]):
+    """A page of search results. `fuzzy` says nothing matched exactly and these are the close
+    matches (typo tolerance); `suggestion` is the corrected query when one is clear."""
+
+    query: str
+    sort: str
+    fuzzy: bool = False
+    suggestion: str | None = None
+    facets: dict | None = None
+
+
+class SuggestedProduct(BaseModel):
+    title: str
+    slug: str
+    handle: str
+
+
+class SuggestResponse(BaseModel):
+    query: str
+    queries: list[str]  # popular searches that start with the text
+    products: list[SuggestedProduct]
+
+
+class SearchTermCount(BaseModel):
+    term: str
+    searches: int
+    zero_results: int
+
+
+class SearchInsightsResponse(BaseModel):
+    days: int
+    min_count: int
+    searches: int
+    zero_result_searches: int
+    distinct_terms: int
+    top: list[SearchTermCount]
+    zero_results: list[SearchTermCount]
+
+
+_TEXT_FIELD_OPS = {
+    "title": {"contains", "not_contains", "equals", "starts_with"},
+    "tag": {"equals", "not_equals"},
+    "option": {"equals"},
+}
+_INT_FIELD_OPS = {"price_minor": {"gte", "lte"}, "age_days": {"gte", "lte"}}
+_BOOL_FIELDS = {"on_sale", "available"}
+AGE_DAYS_MAX = 3650
+
+
+class CollectionCondition(BaseModel):
+    """One test a product must pass to belong to a smart collection.
+
+    - title: text match on the product title (contains | not_contains | equals | starts_with)
+    - tag: the product carries (equals) or lacks (not_equals) this tag in metafields.tags
+    - option: a sellable variant has option `name` set to `value` (equals), e.g. Size = Large
+    - price_minor: the product's lowest sellable variant price (gte | lte)
+    - age_days: days since the product was created (lte: new arrivals, gte: older than)
+    - on_sale: a sellable variant has a compare-at price above its price (is true | false)
+    - available: at least one variant can be bought right now (is true | false)
+    """
+
+    field: Literal["title", "tag", "option", "price_minor", "age_days", "on_sale", "available"]
+    op: Literal[
+        "contains", "not_contains", "equals", "not_equals", "starts_with", "gte", "lte", "is"
+    ]
+    # Strict: lax mode would quietly turn `true` into 1 or 5 into "5" before we look.
+    value: StrictStr | StrictInt | StrictBool
+    name: str | None = Field(None, min_length=1, max_length=100)  # option only
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    @model_validator(mode="after")
+    def _field_op_value_agree(self) -> CollectionCondition:
+        if (self.name is not None) != (self.field == "option"):
+            raise ValueError("name is required for option conditions and not allowed otherwise")
+        if self.field in _TEXT_FIELD_OPS:
+            if self.op not in _TEXT_FIELD_OPS[self.field]:
+                allowed = ", ".join(sorted(_TEXT_FIELD_OPS[self.field]))
+                raise ValueError(f"{self.field} supports {allowed}")
+            if not isinstance(self.value, str) or not 1 <= len(self.value) <= 100:
+                raise ValueError(f"{self.field} needs a text value of 1 to 100 characters")
+        elif self.field in _INT_FIELD_OPS:
+            if self.op not in _INT_FIELD_OPS[self.field]:
+                raise ValueError(f"{self.field} supports gte, lte")
+            if isinstance(self.value, bool) or not isinstance(self.value, int):
+                raise ValueError(f"{self.field} needs an integer value")
+            ceiling = INT4_MAX if self.field == "price_minor" else AGE_DAYS_MAX
+            if not 0 <= self.value <= ceiling:
+                raise ValueError(f"{self.field} must be between 0 and {ceiling}")
+        else:
+            if self.op != "is":
+                raise ValueError(f"{self.field} supports is")
+            if not isinstance(self.value, bool):
+                raise ValueError(f"{self.field} needs true or false")
+        return self
+
+
+class CollectionRule(BaseModel):
+    """Membership computed from product data: `all` conditions, or `any` of them."""
+
+    match: Literal["all", "any"] = "all"
+    conditions: list[CollectionCondition] = Field(..., min_length=1, max_length=10)
 
 
 class CollectionCreate(BaseModel):
     slug: str = Field(..., min_length=1, max_length=255, pattern=SLUG_PATTERN)
     title: str = Field(..., min_length=1, max_length=255)
-    rule: dict | None = None
+    rule: CollectionRule | None = None  # set: smart; absent: manual (members added by hand)
 
     model_config = ConfigDict(str_strip_whitespace=True)
+
+
+class CollectionUpdate(BaseModel):
+    """Partial update; only the fields sent change.
+
+    `rule` is tri-state: absent keeps the rule, an object sets or replaces it, and an
+    explicit null removes it. A rule change that would add or drop live products is refused
+    until it is repeated with `confirm: true` (the refusal reports the numbers).
+    `pin_current_matches` goes with removing a rule: it keeps today's matches by pinning them
+    as members, so nothing disappears.
+    """
+
+    slug: str | None = Field(None, min_length=1, max_length=255, pattern=SLUG_PATTERN)
+    title: str | None = Field(None, min_length=1, max_length=255)
+    rule: CollectionRule | None = None
+    confirm: bool = False
+    pin_current_matches: bool = False
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    @model_validator(mode="after")
+    def _meaningful(self) -> CollectionUpdate:
+        sent = self.model_fields_set
+        if not sent & {"slug", "title", "rule"}:
+            raise ValueError("nothing to update: send slug, title or rule")
+        for key in ("slug", "title"):
+            if key in sent and getattr(self, key) is None:
+                raise ValueError(f"{key} cannot be null")
+        if self.pin_current_matches and not ("rule" in sent and self.rule is None):
+            raise ValueError("pin_current_matches only applies when rule is set to null")
+        return self
+
+
+class CollectionImageSet(BaseModel):
+    """Sets one slot (banner or card). The alt text is required: it is what a screen reader
+    says and what shows when the picture does not load."""
+
+    url: str = Field(..., min_length=1, max_length=2048)
+    alt: str = Field(..., min_length=1, max_length=255)
+
+    @field_validator("url")
+    @classmethod
+    def _url_allowed(cls, value: str) -> str:
+        return check_image_url(value)
+
+    @field_validator("alt")
+    @classmethod
+    def _alt_not_blank(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("alt text cannot be blank")
+        return value
+
+
+class CollectionImageResponse(BaseModel):
+    """`source` says where the picture came from: `own` (set for this slot), `card` (a banner
+    that falls back to the card picture) or `product` (the first product's picture, used when
+    no card was set). `renditions` fill in shortly after an image is set; show `url` until
+    then."""
+
+    slot: Literal["banner", "card"]
+    url: str
+    alt: str | None
+    width: int | None
+    height: int | None
+    renditions: list[RenditionResponse]
+    source: Literal["own", "card", "product"]
 
 
 class CollectionResponse(BaseModel):
     id: UUID
     slug: str
+    uid: str
+    handle: str  # `<slug>-<uid>`, the canonical public path segment
     title: str
+    # manual: no rule. smart: a rule and no pinned members. hybrid: a rule plus pinned members,
+    # which are always shown first and then the products the rule matches (less any excluded).
+    kind: Literal["manual", "smart", "hybrid"]
+    smart: bool  # has a rule (smart or hybrid)
     rule: dict | None
+    member_count: int  # pinned members only; rule matches are not counted
+    exclusion_count: int  # products the rule is told never to show
+    banner: CollectionImageResponse | None = None  # None only when there is nothing to show
+    card: CollectionImageResponse | None = None
     created_at: datetime
     updated_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class CollectionMemberAdd(BaseModel):
+    product_id: UUID
+    position: int | None = Field(None, ge=0, le=10_000)  # absent: after the current last
+
+
+class CollectionMemberResponse(BaseModel):
+    collection_id: UUID
+    product_id: UUID
+    position: int
+
+
+class CollectionMemberOrder(BaseModel):
+    """The complete new order of a collection's pinned members, first to last."""
+
+    product_ids: list[UUID] = Field(..., min_length=1, max_length=5000)
+
+
+class CollectionExclusionAdd(BaseModel):
+    product_id: UUID
+
+
+class CollectionExclusionResponse(BaseModel):
+    collection_id: UUID
+    product_id: UUID
+    slug: str
+    title: str

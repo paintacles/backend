@@ -28,6 +28,10 @@ secure_headers = Secure(
 
 _HEADERS: dict[str, str] = dict(secure_headers.headers)
 
+# Money surfaces carry 3DS URLs, invoices and card metadata: never cacheable by
+# browsers, proxies or CDNs.
+_NO_STORE_PREFIXES = ("/api/v1/payments", "/api/v1/billing")
+
 
 class SecureHeadersMiddleware:
     """Set security headers on every response. No exempts, no branches."""
@@ -40,11 +44,15 @@ class SecureHeadersMiddleware:
             await self.app(scope, receive, send)
             return
 
+        no_store = scope.get("path", "").startswith(_NO_STORE_PREFIXES)
+
         async def send_with_headers(message: Message) -> None:
             if message["type"] == "http.response.start":
                 headers = dict(message.get("headers", []))
                 for name, value in _HEADERS.items():
                     headers[name.lower().encode()] = value.encode()
+                if no_store:
+                    headers[b"cache-control"] = b"no-store"
                 message["headers"] = list(headers.items())
             await send(message)
 

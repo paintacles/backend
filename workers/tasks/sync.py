@@ -7,6 +7,8 @@ Catalog availability pull (provider catalog → inventory levels) is a
 follow-up slice: it needs provider catalog endpoints pinned per adapter.
 """
 
+from datetime import UTC, datetime, timedelta
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,6 +17,7 @@ from domains.fulfillment import service as fulfillment_service
 from domains.fulfillment.adapters import registry
 from domains.fulfillment.models import Fulfillment, FulfillmentStatus
 from domains.ops import service as ops_service
+from domains.payments import service as payments_service
 from workers.taskiq_app import broker
 
 TERMINAL = {FulfillmentStatus.DELIVERED, FulfillmentStatus.CANCELLED}
@@ -93,42 +96,66 @@ async def run_printify_availability_sweep(
     from domains.catalog import repository as catalog_repo
 
     adapter = None
-    products, _ = await catalog_repo.list_products(db, 200, 0)
-    linked = [
-        p
-        for p in products
-        if ((p.metafields or {}).get("provider", {}) or {}).get("printify_product_id")
-    ]
-    linked.sort(key=lambda p: ((p.metafields or {}).get("sync", {}) or {}).get(
-        "availability_checked_at"
-    ) or "")
+    # Whole catalog, one light page at a time (no variant/image loads): only the
+    # ids and sync timestamps are needed to pick the least-recently-checked.
+    linked: list[tuple[str, object, str]] = []
+    async for page in catalog_repo.iter_products(db, detail=False):
+        for p in page:
+            meta = p.metafields or {}
+            printify_id = (meta.get("provider", {}) or {}).get("printify_product_id")
+            if printify_id:
+                checked = (meta.get("sync", {}) or {}).get("availability_checked_at") or ""
+                linked.append((checked, p.id, str(printify_id)))
+    linked.sort(key=lambda item: (item[0], str(item[1])))
     if not linked:
-        return {"swept": 0, "flags_changed": 0, "levels_written": 0, "failed": 0}
+        return {"swept": 0, "flags_changed": 0, "levels_written": 0, "failed": 0, "warnings": []}
     adapter = registry.get("printify")  # fail fast → caller dead-letters
     swept = flags_changed = levels_written = failed = 0
-    for product in linked[:limit]:
+    warnings: list[dict] = []
+
+    async def dead_letter(product_id: object, exc: Exception) -> None:
+        await ops_service.record_failure(
+            db,
+            "sync.printify_availability",
+            str(product_id),
+            f"{type(exc).__name__}: {exc}",
+            {"product_id": str(product_id)},
+        )
+
+    # Phase 1: provider fetches, no locks held. Network time must never sit
+    # inside a row lock that admin edits and publishes are waiting on.
+    fetched: list[tuple[object, dict]] = []
+    for _checked, product_id, printify_id in linked[:limit]:
         swept += 1
         try:
-            pid = product.metafields["provider"]["printify_product_id"]
-            raw = await adapter.get_shop_product(printify_product_id=str(pid))
+            fetched.append(
+                (product_id, await adapter.get_shop_product(printify_product_id=printify_id))
+            )
+        except Exception as exc:  # noqa: BLE001 — boundary: per-product dead letter
+            failed += 1
+            await dead_letter(product_id, exc)
+
+    # Phase 2: database work only. Lock + fresh read: the admin refresh writes
+    # the same metafields JSON, and the lock lasts until the caller commits.
+    for product_id, raw in fetched:
+        try:
+            product = await catalog_repo.get_product(db, product_id, for_update=True)
+            if product is None:
+                continue  # deleted since the scan
             report = await printify_sync.apply_availability_sync(db, product, raw)
             flags_changed += report["flags_changed"]
             levels_written += report["levels_written"]
+            warnings.extend(report["warnings"])
         except Exception as exc:  # noqa: BLE001 — boundary: per-product dead letter
             failed += 1
-            await ops_service.record_failure(
-                db,
-                "sync.printify_availability",
-                str(product.id),
-                f"{type(exc).__name__}: {exc}",
-                {"product_id": str(product.id)},
-            )
+            await dead_letter(product_id, exc)
     await db.flush()
     return {
         "swept": swept,
         "flags_changed": flags_changed,
         "levels_written": levels_written,
         "failed": failed,
+        "warnings": warnings,
     }
 
 
@@ -180,3 +207,459 @@ async def run_refresh_wrapper(product_id: str) -> dict:
 
 
 printify_refresh = broker.task(task_name="sync.printify_refresh")(run_refresh_wrapper)
+
+
+async def run_reconcile_payments(
+    db: AsyncSession, limit: int = payments_service.RECONCILE_BATCH
+) -> dict:
+    """Payment and refund sweep: the webhook-miss backstop (also backfills recent
+    missing invoices). One function behind both runners: the taskiq cron task
+    (worker mode) and POST /internal/sync/reconcile-payments (route mode).
+    Flushes only; the caller owns the commit."""
+    return await payments_service.reconcile(db, limit=limit)
+
+
+async def run_payments_wrapper() -> dict:
+    async with async_session_factory() as session:
+        try:
+            report = await run_reconcile_payments(session)
+            await session.commit()
+            return report
+        except Exception as exc:
+            await session.rollback()
+            await ops_service.record_failure(
+                session, "sync.reconcile_payments", "sweep", f"{type(exc).__name__}: {exc}", {}
+            )
+            await session.commit()
+            raise
+
+
+reconcile_payments = broker.task(task_name="sync.reconcile_payments")(run_payments_wrapper)
+
+
+SHIPPING_BATCH = 5  # pairs per run: Printify catalog calls are limited to 60 a minute
+
+
+async def run_printify_shipping_sync(db: AsyncSession, limit: int = SHIPPING_BATCH) -> dict:
+    """Refresh saved Printify shipping rates (the fallback for live quotes): the least
+    recently synced (blueprint, print provider) pairs first. Flushes only; the caller owns
+    the commit. Same function behind the daily cron and POST /internal/sync/printify-shipping."""
+    from datetime import UTC, datetime
+
+    from domains.fulfillment import shipping
+
+    if not await _has_printify_maps(db):
+        return {"synced": 0, "failed": 0, "pending": 0}
+    return await shipping.sync_profiles(db, registry.get("printify"), datetime.now(UTC), limit)
+
+
+async def _has_printify_maps(db: AsyncSession) -> bool:
+    from domains.fulfillment import repository as fulfillment_repo
+
+    return bool(await fulfillment_repo.printify_pairs(db))
+
+
+async def run_shipping_wrapper() -> dict:
+    async with async_session_factory() as session:
+        try:
+            report = await run_printify_shipping_sync(session)
+            await session.commit()
+            return report
+        except Exception as exc:
+            await ops_service.record_failure(
+                session, "sync.printify_shipping", "sweep", f"{type(exc).__name__}: {exc}", {}
+            )
+            await session.commit()
+            raise
+
+
+printify_shipping = broker.task(task_name="sync.printify_shipping")(run_shipping_wrapper)
+
+
+async def run_release_order(order_id: str) -> dict:
+    """Release one held order to print if it is due (own session). The primary path: the
+    outbox row written when the payment was confirmed runs this at the release time."""
+    from uuid import UUID
+
+    async with async_session_factory() as session:
+        try:
+            outcome = await fulfillment_service.release_order(session, UUID(order_id))
+            await session.commit()
+            return {"order_id": order_id, "outcome": outcome}
+        except Exception as exc:
+            await session.rollback()
+            await ops_service.record_failure(
+                session,
+                "fulfillment.release_order",
+                order_id,
+                f"{type(exc).__name__}: {exc}",
+                {"order_id": order_id},
+            )
+            await session.commit()
+            raise
+
+
+release_order = broker.task(task_name="fulfillment.release_order")(run_release_order)
+
+
+async def run_release_held_orders(db: AsyncSession) -> dict:
+    """Backstop sweep behind the per-order release. Flushes only; the caller owns the commit."""
+    return await fulfillment_service.release_due(db)
+
+
+async def run_release_wrapper() -> dict:
+    async with async_session_factory() as session:
+        try:
+            report = await run_release_held_orders(session)
+            await session.commit()
+            return report
+        except Exception as exc:
+            await session.rollback()
+            await ops_service.record_failure(
+                session, "sync.release_held_orders", "sweep", f"{type(exc).__name__}: {exc}", {}
+            )
+            await session.commit()
+            raise
+
+
+release_held_orders = broker.task(task_name="sync.release_held_orders")(run_release_wrapper)
+
+
+OUTBOX_RETENTION = timedelta(days=14)
+
+
+async def run_purge_outbox(db: AsyncSession) -> dict:
+    """The daily clean-up of data that should not be kept: finished outbox rows past retention
+    (they hold rendered emails), search term counts past theirs and sync warnings read long ago. Flushes only."""
+    from core.config import search_log_retention_days, sync_warning_retention_days
+    from domains.catalog import search_repository
+
+    return {
+        "purged": await ops_service.purge_finished(db, OUTBOX_RETENTION),
+        "search_terms_purged": await search_repository.purge_terms(db, search_log_retention_days()),
+        "sync_warnings_purged": await ops_service.purge_read_warnings(
+            db, datetime.now(UTC) - timedelta(days=sync_warning_retention_days())
+        ),
+    }
+
+
+async def run_purge_wrapper() -> dict:
+    async with async_session_factory() as session:
+        try:
+            report = await run_purge_outbox(session)
+            await session.commit()
+            return report
+        except Exception as exc:
+            await session.rollback()
+            await ops_service.record_failure(
+                session, "sync.purge_outbox", "sweep", f"{type(exc).__name__}: {exc}", {}
+            )
+            await session.commit()
+            raise
+
+
+purge_outbox = broker.task(task_name="sync.purge_outbox")(run_purge_wrapper)
+
+
+async def run_abandon_carts(db: AsyncSession) -> dict:
+    """Mark active carts with items that nobody has touched for `CART_ABANDON_DAYS` as
+    abandoned. Nothing is deleted; the cart returns when the customer next asks for one.
+    Flushes only; the caller owns the commit."""
+    from core.config import cart_abandon_days
+    from domains.orders import repository as orders_repository
+
+    cutoff = datetime.now(UTC) - timedelta(days=cart_abandon_days())
+    return {"abandoned": await orders_repository.mark_carts_abandoned(db, cutoff)}
+
+
+async def run_abandon_carts_wrapper() -> dict:
+    async with async_session_factory() as session:
+        try:
+            report = await run_abandon_carts(session)
+            await session.commit()
+            return report
+        except Exception as exc:
+            await session.rollback()
+            await ops_service.record_failure(
+                session, "sync.abandon_carts", "sweep", f"{type(exc).__name__}: {exc}", {}
+            )
+            await session.commit()
+            raise
+
+
+abandon_carts = broker.task(task_name="sync.abandon_carts")(run_abandon_carts_wrapper)
+
+
+async def run_cart_reminders(db: AsyncSession) -> dict:
+    """Queue the one reminder for each cart left alone for `CART_REMINDER_HOURS`. Bounded,
+    idempotent, flushes only; the caller owns the commit."""
+    from domains.orders import reminders
+
+    return await reminders.run(db, datetime.now(UTC))
+
+
+async def run_cart_reminders_wrapper() -> dict:
+    async with async_session_factory() as session:
+        try:
+            report = await run_cart_reminders(session)
+            await session.commit()
+            return report
+        except Exception as exc:
+            await session.rollback()
+            await ops_service.record_failure(
+                session, "sync.cart_reminders", "sweep", f"{type(exc).__name__}: {exc}", {}
+            )
+            await session.commit()
+            raise
+
+
+cart_reminders = broker.task(task_name="sync.cart_reminders")(run_cart_reminders_wrapper)
+
+
+async def run_review_requests(db: AsyncSession) -> dict:
+    """Queue the review request and reminder emails that are due. Bounded, idempotent, flushes
+    only; the caller owns the commit."""
+    from domains.reviews import sweeps
+
+    return await sweeps.run_requests(db, datetime.now(UTC))
+
+
+async def run_review_requests_wrapper() -> dict:
+    async with async_session_factory() as session:
+        try:
+            report = await run_review_requests(session)
+            await session.commit()
+            return report
+        except Exception as exc:
+            await session.rollback()
+            await ops_service.record_failure(
+                session, "sync.review_requests", "sweep", f"{type(exc).__name__}: {exc}", {}
+            )
+            await session.commit()
+            raise
+
+
+review_requests = broker.task(task_name="sync.review_requests")(run_review_requests_wrapper)
+
+
+async def run_review_aggregates(db: AsyncSession) -> dict:
+    """Check every product's rating counters against its approved reviews and repair drift."""
+    from domains.reviews import sweeps
+
+    return await sweeps.run_reconcile(db)
+
+
+async def run_review_aggregates_wrapper() -> dict:
+    async with async_session_factory() as session:
+        try:
+            report = await run_review_aggregates(session)
+            await session.commit()
+            return report
+        except Exception as exc:
+            await session.rollback()
+            await ops_service.record_failure(
+                session, "sync.review_aggregates", "sweep", f"{type(exc).__name__}: {exc}", {}
+            )
+            await session.commit()
+            raise
+
+
+review_aggregates = broker.task(task_name="sync.review_aggregates")(run_review_aggregates_wrapper)
+
+
+async def run_prune_visits(db: AsyncSession) -> dict:
+    """Delete anonymous visit tallies older than the 26 month retention window."""
+    from domains.analytics import service as analytics_service
+
+    return await analytics_service.prune_visits(db)
+
+
+async def run_prune_visits_wrapper() -> dict:
+    async with async_session_factory() as session:
+        try:
+            report = await run_prune_visits(session)
+            await session.commit()
+            return report
+        except Exception as exc:
+            await session.rollback()
+            await ops_service.record_failure(
+                session, "sync.prune_visits", "sweep", f"{type(exc).__name__}: {exc}", {}
+            )
+            await session.commit()
+            raise
+
+
+prune_visits = broker.task(task_name="sync.prune_visits")(run_prune_visits_wrapper)
+
+
+async def run_wishlist_digest(db: AsyncSession) -> dict:
+    """Queue this hour's "back in stock" emails for saved items. Does nothing outside Saturday
+    10:00 to 15:59 UTC, so an hourly caller can run it every hour of the week. Bounded,
+    idempotent, flushes only; the caller owns the commit."""
+    from domains.wishlist import digest
+
+    return await digest.run(db, datetime.now(UTC))
+
+
+async def run_wishlist_digest_wrapper() -> dict:
+    async with async_session_factory() as session:
+        try:
+            report = await run_wishlist_digest(session)
+            await session.commit()
+            return report
+        except Exception as exc:
+            await session.rollback()
+            await ops_service.record_failure(
+                session, "sync.wishlist_digest", "sweep", f"{type(exc).__name__}: {exc}", {}
+            )
+            await session.commit()
+            raise
+
+
+wishlist_digest = broker.task(task_name="sync.wishlist_digest")(run_wishlist_digest_wrapper)
+
+
+async def run_expire_promotions(db: AsyncSession) -> dict:
+    """Mark ended promotions and unused coupons past their expiry `expired`. Status only:
+    nothing is deleted, and customers already see these as archived without waiting for it.
+    Flushes only; the caller owns the commit."""
+    from domains.promotions import service as promotions_service
+
+    return await promotions_service.expire_due(db)
+
+
+async def run_expire_promotions_wrapper() -> dict:
+    async with async_session_factory() as session:
+        try:
+            report = await run_expire_promotions(session)
+            await session.commit()
+            return report
+        except Exception as exc:
+            await session.rollback()
+            await ops_service.record_failure(
+                session, "sync.expire_promotions", "sweep", f"{type(exc).__name__}: {exc}", {}
+            )
+            await session.commit()
+            raise
+
+
+expire_promotions = broker.task(task_name="sync.expire_promotions")(run_expire_promotions_wrapper)
+
+
+async def run_promotion_rewards(db: AsyncSession) -> dict:
+    """One pass of everything that finds customers for promotions: announcements, loyalty
+    coupons, hidden finds and reminders. Bounded, idempotent, flushes only."""
+    from domains.promotions import rewards
+
+    return await rewards.run(db)
+
+
+async def run_promotion_rewards_wrapper() -> dict:
+    async with async_session_factory() as session:
+        try:
+            report = await run_promotion_rewards(session)
+            await session.commit()
+            return report
+        except Exception as exc:
+            await session.rollback()
+            await ops_service.record_failure(
+                session, "sync.promotion_rewards", "sweep", f"{type(exc).__name__}: {exc}", {}
+            )
+            await session.commit()
+            raise
+
+
+promotion_rewards = broker.task(task_name="sync.promotion_rewards")(run_promotion_rewards_wrapper)
+
+
+async def run_notify_health(db: AsyncSession) -> dict:
+    """Raise an error-level alert when emails keep failing. Failures are individually
+    dead-lettered; this is what notices when they pile up (a revoked key, no credits left).
+    Reads only; the caller owns the commit."""
+    from core.config import notify_alert_threshold
+    from core.logging import get_logger
+
+    since = datetime.now(UTC) - timedelta(hours=1)
+    failing = await ops_service.count_recent_failures(db, "notify.send_email", since)
+    threshold = notify_alert_threshold()
+    alert = failing >= threshold
+    if alert:
+        get_logger("paintacles.notify").error(
+            "notify.failure_spike failing=%d threshold=%d window=1h", failing, threshold
+        )
+    return {"failing": failing, "threshold": threshold, "alert": alert}
+
+
+async def run_notify_health_wrapper() -> dict:
+    async with async_session_factory() as session:
+        try:
+            report = await run_notify_health(session)
+            await session.commit()
+            return report
+        except Exception as exc:
+            await session.rollback()
+            await ops_service.record_failure(
+                session, "sync.notify_health", "sweep", f"{type(exc).__name__}: {exc}", {}
+            )
+            await session.commit()
+            raise
+
+
+notify_health = broker.task(task_name="sync.notify_health")(run_notify_health_wrapper)
+
+
+async def run_image_renditions(db: AsyncSession) -> dict:
+    """Resize pending product images (one batch; chains itself while work remains)."""
+    from domains.catalog import image_service
+
+    return await image_service.process_pending(db)
+
+
+async def run_image_renditions_wrapper() -> dict:
+    async with async_session_factory() as session:
+        try:
+            report = await run_image_renditions(session)
+            await session.commit()
+            return report
+        except Exception as exc:
+            await session.rollback()
+            await ops_service.record_failure(
+                session, "catalog.image_renditions", "sweep", f"{type(exc).__name__}: {exc}", {}
+            )
+            await session.commit()
+            raise
+
+
+image_renditions = broker.task(task_name="catalog.image_renditions")(run_image_renditions_wrapper)
+
+
+async def run_recommendations_refresh(db: AsyncSession) -> dict:
+    """Count newly paid orders, fold in views, rebuild trending, refresh stale similar lists.
+    Bounded per run; each step fails alone (see domains/catalog/recommendation_jobs)."""
+    from domains.catalog import recommendation_jobs
+
+    return await recommendation_jobs.run_refresh(db)
+
+
+async def run_recommendations_wrapper() -> dict:
+    async with async_session_factory() as session:
+        try:
+            report = await run_recommendations_refresh(session)
+            await session.commit()
+            return report
+        except Exception as exc:
+            await session.rollback()
+            await ops_service.record_failure(
+                session,
+                "catalog.recommendations_refresh",
+                "sweep",
+                f"{type(exc).__name__}: {exc}",
+                {},
+            )
+            await session.commit()
+            raise
+
+
+recommendations_refresh = broker.task(task_name="catalog.recommendations_refresh")(
+    run_recommendations_wrapper
+)

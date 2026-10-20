@@ -17,8 +17,11 @@ from domains.fulfillment.errors import (
     AlreadyRoutedError,
     CancelNotAllowedError,
     FulfillmentNotFoundError,
+    HoldActiveError,
+    HoldNotElapsedError,
     IllegalFulfillmentTransitionError,
     MissingPrintFilesError,
+    MissingProviderRefsError,
     MissingVariantMapError,
 )
 from domains.fulfillment.schemas import (
@@ -37,19 +40,29 @@ router = APIRouter(prefix="/fulfillment", tags=["fulfillment"])
 async def route_order(
     request: Request,
     order_id: UUID,
+    confirm_early_release: bool = False,
     payload: TokenPayload = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> FulfillmentResponse:
     _ = request
     try:
-        return await service.route(db, order_id, actor=f"admin:{payload.sub}")
+        return await service.route(
+            db, order_id, actor=f"admin:{payload.sub}", early_release=confirm_early_release
+        )
     except OrderNotFoundError as exc:
         raise AppError(status.HTTP_404_NOT_FOUND, "order_not_found", str(exc)) from exc
+    except (HoldActiveError, HoldNotElapsedError) as exc:
+        raise AppError(
+            status.HTTP_409_CONFLICT,
+            "hold_active",
+            str(exc),
+            meta={"release_at": exc.release_at.isoformat()},
+        ) from exc
     except (IllegalFulfillmentTransitionError, AlreadyRoutedError) as exc:
         raise AppError(status.HTTP_409_CONFLICT, "route_not_allowed", str(exc)) from exc
     except OrderNotPayableError as exc:
         raise AppError(status.HTTP_409_CONFLICT, "order_not_paid", str(exc)) from exc
-    except (MissingVariantMapError, MissingPrintFilesError) as exc:
+    except (MissingVariantMapError, MissingPrintFilesError, MissingProviderRefsError) as exc:
         raise AppError(status.HTTP_409_CONFLICT, "unroutable", str(exc)) from exc
 
 
@@ -98,5 +111,10 @@ async def upsert_variant_map(
     _ = request
     _ = payload
     return await service.upsert_variant_map(
-        db, body.variant_id, body.provider, body.provider_variant_id, body.print_files
+        db,
+        body.variant_id,
+        body.provider,
+        body.provider_variant_id,
+        body.print_files,
+        body.provider_refs,
     )

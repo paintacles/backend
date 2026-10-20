@@ -1,0 +1,7 @@
+{% extends "layouts/message.html.j2" %}
+{% import "macros/ui.html.j2" as ui with context %}
+{% set eyebrow = "Order update" %}
+{% set heading = "Order " ~ order_number ~ " cancelled" %}
+{% block body %}
+{% call ui.paragraph() %}{% if refunded %}Order {{ order_number }} was cancelled. It had not gone to print, so your full payment is being refunded automatically. Card refunds can take 3 to 15 days to appear, depending on your bank.{% else %}Order {{ order_number }} was cancelled. You were not charged.{% endif %}{% endcall %}
+{% endblock %}

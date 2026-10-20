@@ -7,7 +7,9 @@ nothing applied) instead of failing loudly — providers retry webhooks, and
 a 500 loop helps nobody.
 """
 
+import base64
 import hashlib
+import hmac
 import os
 from uuid import UUID
 
@@ -28,30 +30,187 @@ _PROVIDERS = ("printful", "printify", "test")
 def check_printify_signature(raw_body: bytes, signature: str | None) -> None:
     """Verify `X-Pfy-Signature: sha256={hmac_hex(body, secret)}`.
 
-    Open gate when PRINTIFY_WEBHOOK_SECRET is unset (dev/test); enforce
-    with constant-time compare otherwise. Never log the secret.
+    Open gate when PRINTIFY_WEBHOOK_SECRET is unset outside production (dev/test; the boot
+    check warns). In production an unset secret fails closed: the app does not boot without
+    it, and this refuses every delivery should it ever be missing at runtime. Enforce with
+    constant-time compare otherwise. Never log the secret.
     """
+    from core.config import ConfigError, is_production
     from domains.fulfillment.adapters.printify import PrintifyAdapter
 
     secret = os.getenv("PRINTIFY_WEBHOOK_SECRET", "")
     if not secret:
+        if is_production():
+            raise ConfigError("PRINTIFY_WEBHOOK_SECRET is not set")
         return
     if not PrintifyAdapter.verify_signature(raw_body, signature, secret):
         raise BadSharedSecretError()
 
 
+def _check_path_token(env_name: str, configured: str, token: str | None) -> None:
+    """The shared-secret-in-the-URL gate: the endpoint is `/webhooks/<provider>/<secret>`.
+
+    A path segment, never the query string: query strings are what proxies, analytics and error
+    trackers habitually record. The variable may hold several comma separated values so a
+    rotation can overlap (add the new one, repoint the provider, drop the old one).
+
+    Open when the secret is unset outside production (the boot check warns), a refusal in
+    production. Constant-time compare against every value; the secret is never logged
+    (core.logging redacts the path)."""
+    from core.config import ConfigError, is_production
+
+    secrets = [v.strip() for v in configured.split(",") if v.strip()]
+    if not secrets:
+        if is_production():
+            raise ConfigError(f"{env_name} is not set")
+        return
+    given = (token or "").encode()
+    matched = False
+    for secret in secrets:  # no early exit: timing does not reveal which entry matched
+        matched |= hmac.compare_digest(given, secret.encode())
+    if not matched:
+        raise BadSharedSecretError()
+
+
+def check_printful_token(token: str | None) -> None:
+    """Printful signs nothing and cannot send headers, so the endpoint URL carries the shared
+    secret as its last path segment: `/webhooks/printful/<PRINTFUL_WEBHOOK_SECRET>`."""
+    _check_path_token("PRINTFUL_WEBHOOK_SECRET", os.getenv("PRINTFUL_WEBHOOK_SECRET", ""), token)
+
+
+def check_brevo_token(token: str | None) -> None:
+    """Brevo's webhook has no signature scheme we can rely on, so the URL carries the secret:
+    `/webhooks/brevo/<BREVO_WEBHOOK_SECRET>`."""
+    _check_path_token("BREVO_WEBHOOK_SECRET", os.getenv("BREVO_WEBHOOK_SECRET", ""), token)
+
+
+def check_flutterwave_signature(raw_body: bytes, signature: str | None) -> None:
+    """Verify `flutterwave-signature: base64(HMAC-SHA256(raw body, webhook secret))`.
+
+    Fails closed: with no configured secret this raises ConfigError (a
+    RuntimeError the router maps to 503) rather than accepting anything.
+    Constant-time compare; the secret is never logged.
+    """
+    from core.config import load_flutterwave_settings
+
+    secret = load_flutterwave_settings().webhook_secret
+    expected = base64.b64encode(hmac.new(secret.encode(), raw_body, hashlib.sha256).digest())
+    if not signature or not hmac.compare_digest(expected, signature.encode()):
+        raise BadSharedSecretError()
+
+
+FLUTTERWAVE_ACTOR = "provider:flutterwave"
+
+
+async def ingest_flutterwave(db: AsyncSession, body: dict) -> tuple[bool, str]:
+    """Flutterwave payment events: dedupe, then resolve against the provider.
+
+    Payload fields are only used to LOCATE our records; truth comes from a
+    provider read inside payments.apply_*_event. A provider read failure
+    propagates (the router answers non-200 so Flutterwave retries, and the
+    whole transaction, including the dedupe row, rolls back so the retry is
+    processed, not deduped). Mirrors the printify path: record, then apply.
+    """
+    from domains.payments import service as payments_service
+
+    event_id = body.get("webhook_id") or body.get("id")  # docs use both spellings
+    etype = body.get("type")
+    data = body.get("data")
+    if not isinstance(event_id, str) or not isinstance(etype, str) or not isinstance(data, dict):
+        await repository.record(
+            db,
+            "flutterwave",
+            _fallback_id(body),
+            applied=False,
+            note="unrecognized shape",
+        )
+        return False, "unrecognized shape recorded"
+    if await repository.get_event(db, "flutterwave", event_id) is not None:
+        return False, "duplicate acknowledged"
+
+    payment = None
+    note = "applied"
+    if etype == "charge.completed":
+        reference = data.get("reference")
+        charge_id = data.get("id")
+        payment = await payments_service.apply_charge_event(
+            db,
+            provider_ref=charge_id if isinstance(charge_id, str) else None,
+            reference=reference if isinstance(reference, str) else None,
+            actor=FLUTTERWAVE_ACTOR,
+            single_attempt=True,  # 60s webhook budget; Flutterwave and the sweep retry
+        )
+        if payment is None:
+            note = "unknown charge; sweep will reconcile"
+    elif etype == "refund.completed":
+        refund_id = data.get("id")
+        if isinstance(refund_id, str):
+            payment = await payments_service.apply_refund_event(
+                db, provider_ref=refund_id, actor=FLUTTERWAVE_ACTOR, single_attempt=True
+            )
+        if payment is None:
+            note = "unknown refund; sweep will reconcile"
+    else:
+        note = f"ignored event type {etype[:60]}"
+    applied = payment is not None
+    await repository.record(
+        db, "flutterwave", event_id, applied=applied, note=None if applied else note, raw=body
+    )
+    return applied, note
+
+
+async def ingest_brevo(db: AsyncSession, body: dict) -> tuple[bool, str]:
+    """One Brevo transactional event (delivered, hard_bounce, spam, ...).
+
+    The sender's body only LOCATES our records (message id) and names the address to stop
+    writing to; it changes nothing but the ledger row and the suppression list, and every
+    change is idempotent, so a replay is harmless. The dedupe row keeps what we saw without
+    the recipient or the subject: the raw copy holds only the event and the message id."""
+    from domains.notify import service as notify_service
+
+    event = body.get("event")
+    message_id = body.get("message-id") or body.get("messageId")
+    email = body.get("email")
+    if not isinstance(event, str) or not event.strip():
+        await repository.record(
+            db, "brevo", _fallback_id(body), applied=False, note="unrecognized shape"
+        )
+        return False, "unrecognized shape recorded"
+    ref = message_id.strip() if isinstance(message_id, str) and message_id.strip() else None
+    event_id = f"{ref or _fallback_id(body)}:{event.strip().lower()}"[:512]
+    if await repository.get_event(db, "brevo", event_id) is not None:
+        return False, "duplicate acknowledged"
+    outcome = await notify_service.record_provider_event(
+        db,
+        event=event,
+        provider_ref=ref,
+        email=email if isinstance(email, str) and "@" in email else None,
+    )
+    # Not the "reason" text: a bounce reason often quotes the recipient's address.
+    kept = {"event": event.strip().lower()[:32], "message_id": ref}
+    applied = outcome != "ignored"
+    await repository.record(
+        db, "brevo", event_id, applied=applied, note=None if applied else outcome, raw=kept
+    )
+    return applied, outcome
+
+
 async def ingest(db: AsyncSession, provider: str, body: dict, actor: str) -> tuple[bool, str]:
     """Returns (applied, note). Never raises on provider-shaped problems."""
-    if provider not in _PROVIDERS:
+    from core.config import is_production
+
+    # The test adapter is a dev/test fixture: in production it does not exist.
+    if provider not in _PROVIDERS or (provider == "test" and is_production()):
         raise UnknownProviderError(provider)
     from domains.fulfillment.adapters import registry
 
     adapter = registry.get(provider)
     event = adapter.parse_webhook(body)
     if event is None:
-        await repository.record(
-            db, provider, _fallback_id(body), applied=False, note="unrecognized shape"
-        )
+        fallback = _fallback_id(body)
+        if await repository.get_event(db, provider, fallback) is not None:
+            return False, "duplicate acknowledged"  # a redelivery must not trip the unique key
+        await repository.record(db, provider, fallback, applied=False, note="unrecognized shape")
         return False, "unrecognized shape recorded"
 
     seen = await repository.get_event(db, provider, event.event_id)
@@ -83,7 +242,9 @@ def _fallback_id(body: dict) -> str:
     return f"unknown:{digest}"
 
 
-async def _dispatch(db: AsyncSession, provider: str, event: ProviderWebhookEvent, actor: str) -> None:
+async def _dispatch(
+    db: AsyncSession, provider: str, event: ProviderWebhookEvent, actor: str
+) -> None:
     etype = event.event_type
     if etype.startswith("product:"):
         await _dispatch_product_event(db, provider, event, actor)

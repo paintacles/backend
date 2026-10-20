@@ -1,0 +1,16 @@
+{% set subject = "Receipt " ~ invoice_number ~ " for order " ~ order_number %}
+{% set preheader = "Total " ~ total %}
+Thanks {{ name }}, payment received.
+Receipt {{ invoice_number }} / Order {{ order_number }} / {{ date }}
+
+{% for line in lines %}
+{{ line.title }} x{{ line.qty }}  {{ line.line_total }}
+{% endfor %}
+
+Subtotal {{ subtotal }}
+{% if discount_raw %}
+Discount -{{ discount }}
+{% endif %}
+Shipping {{ shipping }}
+Tax ({{ tax_rule }}) {{ tax }}
+Total paid {{ total }}

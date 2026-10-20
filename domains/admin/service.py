@@ -12,6 +12,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.config import SUPPORTED_CURRENCIES, fx_max_age_hours
 from domains.admin.errors import OverrideNotAllowedError, UnconfirmedError
 from domains.admin.schemas import ReviewItem
 from domains.catalog.models import Product
@@ -19,7 +20,10 @@ from domains.fulfillment import service as fulfillment_service
 from domains.fulfillment.models import Fulfillment, FulfillmentStatus
 from domains.orders import service as orders_service
 from domains.orders.models import Order, OrderStatus
+from domains.payments import repository as payments_repo
+from domains.payments.models import PaymentReviewKind, PaymentReviewStatus, RefundRequestStatus
 from domains.webhooks import repository as webhooks_repo
+from shared.fx import snapshot_to_usd_minor
 
 STALE_UNPAID_HOURS = 24
 
@@ -55,19 +59,102 @@ async def review_queue(db: AsyncSession) -> list[ReviewItem]:
             select(Order).where(Order.status == OrderStatus.PAID).order_by(Order.created_at)
         )
     ).scalars()
+    now = datetime.now(UTC)
     for order in paid_unrouted:
         from domains.fulfillment import repository as fulfillment_repo
 
         routed = await fulfillment_repo.get_for_order(db, order.id)
-        if routed is None:
+        if routed is not None:
+            continue
+        release_at = order.fulfillment_release_at
+        if release_at is not None:
+            release_at = release_at if release_at.tzinfo else release_at.replace(tzinfo=UTC)
+        if release_at is not None and release_at > now:
+            # Inside its production hold: expected, not a problem. Shown so staff can see it.
             items.append(
                 ReviewItem(
-                    kind="paid_unrouted",
+                    kind="held",
                     order_id=order.id,
-                    detail="paid but never routed",
+                    detail=f"on hold until {release_at.isoformat()}",
                     created_at=order.created_at,
                 )
             )
+            continue
+        items.append(
+            ReviewItem(
+                kind="paid_unrouted",
+                order_id=order.id,
+                detail="paid but never routed"
+                + ("" if release_at is not None else " (no automatic release: route it by hand)"),
+                created_at=order.created_at,
+            )
+        )
+
+    from domains.ops.models import DeadLetter
+
+    failed = (
+        await db.execute(
+            select(DeadLetter)
+            .where(
+                DeadLetter.task_name.in_(
+                    (
+                        "fulfillment.auto_release",
+                        "fulfillment.auto_release_ambiguous",
+                        "shipping.underquoted",
+                    )
+                )
+            )
+            .order_by(DeadLetter.updated_at.desc())
+            .limit(100)
+        )
+    ).scalars()
+    for letter in failed:
+        try:
+            order_ref = UUID(letter.dedupe_key)
+        except ValueError:
+            order_ref = None
+        items.append(
+            ReviewItem(
+                kind=letter.task_name.replace("fulfillment.", "").replace("shipping.", "shipping_"),
+                order_id=order_ref,
+                detail=f"{letter.last_error} (attempts: {letter.attempts})",
+                created_at=letter.updated_at,
+            )
+        )
+
+    pending_refunds, _ = await payments_repo.list_refund_requests_admin(
+        db, RefundRequestStatus.REQUESTED, 100, 0
+    )
+    for req, order_id, _payment_status in pending_refunds:
+        items.append(
+            ReviewItem(
+                kind="refund_requested",
+                order_id=order_id,
+                detail=f"refund of {req.amount_minor} ({req.reason}) awaiting a decision",
+                created_at=req.created_at,
+            )
+        )
+
+    open_reviews, _ = await payments_repo.list_review_rows(
+        db, PaymentReviewStatus.OPEN, None, 100, 0
+    )
+    for row in open_reviews:
+        review = row.review
+        items.append(
+            ReviewItem(
+                kind=(
+                    "payment_under_review"
+                    if review.kind == PaymentReviewKind.MISMATCH
+                    else "duplicate_charge"
+                ),
+                order_id=row.order_id,
+                detail=(
+                    f"{review.why}: provider captured {review.charged_minor} "
+                    f"{review.charged_currency}, order payment {row.expected_minor}"
+                ),
+                created_at=review.created_at,
+            )
+        )
 
     claims, _ = await webhooks_repo.list_claims(db, 100, 0)
     for claim in claims:
@@ -94,31 +181,75 @@ async def review_queue(db: AsyncSession) -> list[ReviewItem]:
             )
         )
 
-    # Retail-vs-provider price drift (sync records provider_price_minor but
-    # never moves retail unless sync.manage_price is set — surface the gap).
-    from domains.catalog import repository as catalog_repo
+    items.extend(await _catalog_money_items(db))
+    return items
 
-    products, _ = await catalog_repo.list_products(db, 200, 0)
-    for product in products[:100]:
-        sync = (product.metafields or {}).get("sync", {}) or {}
-        if sync.get("manage_price"):
-            continue
-        drifted = sum(
-            1
-            for v in product.variants
-            if (v.attributes or {}).get("provider_price_minor") is not None
-            and v.price_minor != (v.attributes or {})["provider_price_minor"]
-        )
-        if drifted:
-            items.append(
+
+# Catalog findings per kind that one response carries (newest first); the rest is
+# summarized in a `queue_truncated` item so a long tail is never silently dropped.
+MAX_CATALOG_ITEMS_PER_KIND = 200
+
+
+async def _catalog_money_items(db: AsyncSession) -> list[ReviewItem]:
+    """Scan EVERY product for two money signals, paging through the catalog:
+
+    - price_drift: retail differs from the provider's price (sync records
+      provider_price_minor but never moves retail unless sync.manage_price is set).
+    - below_cost: retail is at or under the provider's production cost, so each
+      sale loses money.
+    """
+    from domains.catalog import repository as catalog_repo
+    from domains.catalog import rules
+    from domains.catalog.models import ProductStatus
+
+    drift: list[ReviewItem] = []
+    below: list[ReviewItem] = []
+    async for page in catalog_repo.iter_products(db):
+        for product in page:
+            if product.status == ProductStatus.ARCHIVED:
+                continue
+            sync = (product.metafields or {}).get("sync", {}) or {}
+            if not sync.get("manage_price"):
+                drifted = sum(
+                    1
+                    for v in product.variants
+                    if (v.attributes or {}).get("provider_price_minor") is not None
+                    and v.price_minor != (v.attributes or {})["provider_price_minor"]
+                )
+                if drifted:
+                    drift.append(
+                        ReviewItem(
+                            kind="price_drift",
+                            product_id=product.id,
+                            detail=f"{drifted} variant(s) priced off provider",
+                            created_at=product.updated_at,
+                        )
+                    )
+            loss = sum(1 for v in product.variants if rules.is_listed(v) and rules.is_below_cost(v))
+            if loss:
+                below.append(
+                    ReviewItem(
+                        kind="below_cost",
+                        product_id=product.id,
+                        detail=f"{loss} variant(s) priced at or below production cost",
+                        created_at=product.updated_at,
+                    )
+                )
+
+    out: list[ReviewItem] = []
+    for kind, found in (("price_drift", drift), ("below_cost", below)):
+        found.sort(key=lambda item: item.created_at, reverse=True)
+        out.extend(found[:MAX_CATALOG_ITEMS_PER_KIND])
+        if len(found) > MAX_CATALOG_ITEMS_PER_KIND:
+            hidden = len(found) - MAX_CATALOG_ITEMS_PER_KIND
+            out.append(
                 ReviewItem(
-                    kind="price_drift",
-                    product_id=product.id,
-                    detail=f"{drifted} variant(s) priced off provider",
-                    created_at=product.updated_at,
+                    kind="queue_truncated",
+                    detail=f"{hidden} more {kind} item(s) not shown; fix the newest first",
+                    created_at=datetime.now(UTC),
                 )
             )
-    return items
+    return out
 
 
 async def override_total(
@@ -135,6 +266,9 @@ async def override_total(
         raise OverrideNotAllowedError(order_id, order.status.value)
     old_total = order.total_minor
     order.total_minor = new_total_minor
+    order.total_usd_minor = snapshot_to_usd_minor(
+        new_total_minor, order.currency, (order.price_breakdown or {}).get("fx")
+    )
     from domains.orders import repository as orders_repo
 
     await orders_repo.save(db, order)
@@ -187,6 +321,7 @@ async def printify_import(
     actor: str,
     *,
     mirror_images: bool = False,
+    fetch_artwork: bool = True,
 ) -> tuple[object, dict]:
     """Import a Printify shop product as a new local product (content +
     availability in one pass). Provider fetch + size guide included."""
@@ -208,7 +343,7 @@ async def printify_import(
         except Exception:  # noqa: BLE001 — guide is enrichment; sync survives without it
             size_guide = None
     product, report = await printify_sync.import_printify_product(
-        db, raw, size_guide, mirror_images=mirror_images
+        db, raw, size_guide, mirror_images=mirror_images, fetch_artwork=fetch_artwork
     )
     await _availability_pass(db, product, raw)
     return product, report
@@ -222,6 +357,7 @@ async def printify_refresh(
     actor: str,
     *,
     mirror_images: bool = False,
+    fetch_artwork: bool = True,
 ) -> tuple[object, dict]:
     """Content sync for an already-imported product. No merchandising writes."""
     from domains.catalog import printify_sync
@@ -243,8 +379,11 @@ async def printify_refresh(
             size_guide = await adapter.get_size_guide(blueprint_id=raw["blueprint_id"])
         except Exception:  # noqa: BLE001
             size_guide = None
+    # Lock only after the provider answered: the row lock must not span HTTP calls.
+    # (With mirror_images the image downloads still run under it, by design.)
+    product = await catalog_service.get_by_id(db, product_id, for_update=True)
     report = await printify_sync.apply_content_sync(
-        db, product, raw, size_guide, mirror_images=mirror_images
+        db, product, raw, size_guide, mirror_images=mirror_images, fetch_artwork=fetch_artwork
     )
     return product, report
 
@@ -266,6 +405,7 @@ async def printify_availability(
         raise ValueError("product is not linked to Printify")
     adapter = registry.get("printify")
     raw = await adapter.get_shop_product(printify_product_id=str(pid))
+    product = await catalog_service.get_by_id(db, product_id, for_update=True)
     report = await printify_sync.apply_availability_sync(db, product, raw)
     return product, report
 
@@ -275,3 +415,116 @@ async def _availability_pass(db: AsyncSession, product: object, raw: dict) -> di
 
     assert isinstance(product, Product)
     return await printify_sync.apply_availability_sync(db, product, raw)
+
+
+MAX_RATE_MOVE_PERCENT = 25.0
+
+
+def _rate_view(rate, now: datetime):
+    from domains.admin.schemas import CurrencyRateResponse
+    from shared.fx import FxRate
+
+    assert isinstance(rate, FxRate)
+    set_at = rate.set_at if rate.set_at.tzinfo else rate.set_at.replace(tzinfo=UTC)
+    return CurrencyRateResponse(
+        currency=rate.currency,
+        per_usd=rate.per_usd,
+        round_step_minor=rate.round_step_minor,
+        set_at=set_at,
+        age_hours=round((now - set_at).total_seconds() / 3600, 2),
+        fresh=rate.is_fresh(now, fx_max_age_hours()),
+    )
+
+
+async def set_currency_rate(
+    db: AsyncSession,
+    currency: str,
+    per_usd,
+    round_step_minor: int,
+    reason: str,
+    confirmed: bool,
+    allow_large_change: bool,
+    actor: str,
+):
+    """Set the rate that derives a currency's prices from USD. Moves every price in that
+    currency, so it needs the same reason and confirmation as a price edit, and a move above
+    25% needs a second flag (a mistyped rate would otherwise reprice the whole catalog)."""
+    from domains.admin.errors import RateChangeTooLargeError, UnsupportedRateCurrencyError
+    from domains.catalog import repository as catalog_repo
+
+    _need_confirmation(confirmed)
+    if currency == "USD" or currency not in SUPPORTED_CURRENCIES:
+        raise UnsupportedRateCurrencyError(currency)
+    current = await catalog_repo.get_rate(db, currency)
+    if current is not None and not allow_large_change:
+        move = abs(float(per_usd / current.per_usd) - 1) * 100
+        if move > MAX_RATE_MOVE_PERCENT:
+            raise RateChangeTooLargeError(currency, move)
+    rate = await catalog_repo.upsert_rate(db, currency, per_usd, round_step_minor, actor, reason)
+    return _rate_view(rate, datetime.now(UTC))
+
+
+async def list_currency_rates(db: AsyncSession):
+    from domains.admin.schemas import CurrencyRatesResponse
+    from domains.catalog import repository as catalog_repo
+
+    now = datetime.now(UTC)
+    rates = await catalog_repo.list_rates(db)
+    changes = await catalog_repo.recent_rate_changes(db)
+    return CurrencyRatesResponse(
+        rates=[_rate_view(rate, now) for rate in rates.values()],
+        missing=sorted(c for c in SUPPORTED_CURRENCIES if c != "USD" and c not in rates),
+        recent_changes=changes,  # type: ignore[arg-type]
+    )
+
+
+def mask_phone(phone: str | None) -> str | None:
+    """+14155550100 -> +*******0100: enough to recognise, not enough to call."""
+    if not phone:
+        return None
+    return phone[:1] + "*" * max(len(phone) - 5, 0) + phone[-4:]
+
+
+async def list_customers(db: AsyncSession, email_prefix: str | None, page: int, page_size: int):
+    from domains.admin.schemas import AdminCustomerSummary
+    from domains.customers import repository as customers_repo
+
+    rows, total = await customers_repo.search_customers(
+        db, email_prefix, page_size, (page - 1) * page_size
+    )
+    return [
+        AdminCustomerSummary(
+            id=c.id,
+            email=c.email,
+            first_name=c.first_name,
+            last_name=c.last_name,
+            phone_masked=mask_phone(c.phone),
+            preferred_currency=c.preferred_currency,
+            created_at=c.created_at,
+        )
+        for c in rows
+    ], total
+
+
+async def get_customer_for_admin(db: AsyncSession, customer_id: UUID, actor: str):
+    """Full customer including decrypted phone. The disclosure is logged first, in the same
+    transaction, so no read of personal data can happen without a trace."""
+    from domains.admin.schemas import AdminCustomerDetail
+    from domains.customers import repository as customers_repo
+    from domains.customers.errors import InvalidCredentialsError
+
+    customer = await customers_repo.get_customer(db, customer_id)
+    if customer is None:
+        raise InvalidCredentialsError()
+    await customers_repo.log_access(db, customer.id, actor, "phone")
+    addresses, _ = await customers_repo.list_addresses(db, customer.id, 100, 0)
+    return AdminCustomerDetail(
+        id=customer.id,
+        email=customer.email,
+        first_name=customer.first_name,
+        last_name=customer.last_name,
+        phone=customer.phone,
+        preferred_currency=customer.preferred_currency,
+        created_at=customer.created_at,
+        addresses=addresses,  # type: ignore[arg-type]
+    )

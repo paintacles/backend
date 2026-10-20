@@ -1,0 +1,9 @@
+{% set subject = "Order " ~ order_number ~ " has shipped" %}
+{% set preheader = "Order " ~ order_number ~ " is on its way." %}
+Good news, order {{ order_number }} is on its way{% if carrier %} with {{ carrier }}{% endif %}.{% if tracking %} Tracking number: {{ tracking }}.{% endif %}
+{% if tracking_url|safe_url %}
+Track it: {{ tracking_url|safe_url }}
+{% endif %}
+{% if unsubscribe_url|safe_url %}
+Stop these emails: {{ unsubscribe_url|safe_url }}
+{% endif %}
