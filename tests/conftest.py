@@ -54,6 +54,7 @@ async def _schema():
     # Import every model module first: metadata only knows what is imported
     # (same rule as alembic/env.py MODELS_MODULES).
     import domains.admin.models
+    import domains.analytics.models
     import domains.billing.models
     import domains.catalog.artwork_models
     import domains.catalog.models

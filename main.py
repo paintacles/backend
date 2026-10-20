@@ -30,6 +30,8 @@ from domains.admin.auth_router import router as admin_auth_router
 from domains.admin.console_router import router as admin_console_router
 from domains.admin.router import router as admin_router
 from domains.admin.team_router import router as admin_team_router
+from domains.analytics.router import router as analytics_router
+from domains.analytics.visit_router import router as analytics_visit_router
 from domains.billing.router import router as billing_router
 from domains.catalog.highlight_router import router as highlight_router
 from domains.catalog.recommendation_router import router as recommendation_router
@@ -129,6 +131,8 @@ app.include_router(highlight_router, prefix="/api/v1")
 app.include_router(admin_auth_router, prefix="/api/v1")
 app.include_router(admin_team_router, prefix="/api/v1")
 app.include_router(admin_console_router, prefix="/api/v1")
+app.include_router(analytics_router, prefix="/api/v1")
+app.include_router(analytics_visit_router, prefix="/api/v1")
 app.include_router(admin_router, prefix="/api/v1")
 app.include_router(customers_router, prefix="/api/v1")
 app.include_router(promotions_customer_router, prefix="/api/v1")
