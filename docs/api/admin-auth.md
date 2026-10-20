@@ -11,7 +11,7 @@ administrative action is attributed to a person and recorded in an append-only a
 |---|---|---|---|---|---|
 | POST | `/auth/login` | public (10/min) | `{email, password, code}` | 200 `{token, refresh_token, expires_in, admin, backup_codes, backup_codes_remaining}` | 401 `invalid_credentials` (one answer for every failure), 403 `network_not_allowed` |
 | POST | `/auth/refresh` | public (10/min) | `{refresh_token}` | 200 `{token, refresh_token, expires_in}` | 401 `invalid_refresh_token` |
-| GET | `/auth/me` | admin | none | 200 profile | 401 |
+| GET | `/auth/me` | admin | none | 200 profile `{id, email, name, role, status, last_login_at (null until the first sign-in), created_at}` | 401 |
 | POST | `/auth/logout` | admin | none | 204 | 401 |
 | POST | `/auth/logout-all` | admin | none | 204 | 401 |
 | POST | `/auth/backup-codes` | admin (10/min) | `{password, code}` (current authenticator code) | 200 `{backup_codes}` (10 new, the old ones die) | 401, 429 |
@@ -65,7 +65,7 @@ that page asks for the password and calls `POST /auth/mfa-setup` for a new secre
 
 | Method | Path | Who | Body | Success | Errors |
 |---|---|---|---|---|---|
-| GET | `/team` | admin | none | 200 `{admins: [...], invites: [...]}` (pending invitations) | 401 |
+| GET | `/team` | admin | none | 200 `{admins: [...], invites: [...]}` (pending invitations). Admins are the profile above; an invite is `{id, email, role, expires_at, created_at}` | 401 |
 | POST | `/team/invites` | owner | `{email, role: "admin"\|"owner", reason, confirmed}` | 201 invite. The link is emailed; a new invitation to the same address replaces the old | 403 `owner_required`, 409 `admin_exists`, 422 `unconfirmed` |
 | POST | `/team/invites/{id}/revoke` | owner | `{reason, confirmed}` | 204 | 404 `invite_not_found` |
 | POST | `/team/admins/{id}/role` | owner | `{role, reason, confirmed}` | 200 profile | 409 `self_change`/`last_owner` |

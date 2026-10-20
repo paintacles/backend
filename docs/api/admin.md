@@ -94,14 +94,14 @@ refuses it. Every change is audited with its reason.
 | Method | Path | Body | Success | Errors |
 |---|---|---|---|---|
 | PUT | `/currency-rates/{currency}` | `{per_usd, round_step_minor?, reason, confirmed, allow_large_change?}` (`EUR`, `GBP`, `NGN`; `per_usd` is units of that currency per 1 USD, as a decimal string; `round_step_minor` is the smallest price step prices round up to, e.g. 50 for 0.50 EUR) | 200 rate | 409 `rate_change_too_large` (more than 25% from the previous rate unless `allow_large_change`), 422 `unsupported_currency`/`unconfirmed`/short reason |
-| GET | `/currency-rates` | none | 200 rates with age and recent changes | 403 |
+| GET | `/currency-rates` | none | 200 `{rates, missing, recent_changes}`. `rates` holds `{currency, per_usd, round_step_minor, set_at, age_hours, fresh}` (`fresh` is false once `age_hours` passes `FX_MAX_AGE_HOURS`, and that currency stops being offered); `missing` lists supported currencies with no rate yet; `recent_changes` holds `{currency, old_per_usd (null for the first rate), new_per_usd, actor, reason, created_at}` | 403 |
 
 ## Customers (support)
 
 | Method | Path | Success | Errors |
 |---|---|---|---|
-| GET | `/customers?email=&page=&page_size=` | 200 paginated, email prefix search, phone masked (`+234••••5678`) | 403 |
-| GET | `/customers/{id}` | 200 profile with the **full decrypted phone**. Each read is written to the customer access log (admin, time, field) | 404 `customer_not_found`, 403 |
+| GET | `/customers?email=&page=&page_size=` | 200 paginated, email prefix search. Item: `{id, email, first_name, last_name, phone_masked (like +234••••5678), preferred_currency, created_at}` | 403 |
+| GET | `/customers/{id}` | 200 `{id, email, first_name, last_name, phone, preferred_currency, created_at, addresses: [{id, label, first_name, last_name, line1, line2, city, province, postal_code, country, phone, is_default}]}` with the **full decrypted phone**. Each read is written to the customer access log (admin, time, field) | 404 `customer_not_found`, 403 |
 
 ## Held and failed releases
 
@@ -119,11 +119,13 @@ Read routes need any admin; writes are reasoned + confirmed and audited.
 |---|---|---|---|---|
 | GET | `/orders` | `status_filter`, `email` (prefix), `number` (prefix), `since`, `until`, `page`, `page_size` | 200 paginated `{id, order_number, status, currency, total_minor, customer_id, customer_email, fulfillment_release_at, created_at}` | 422 `invalid_status` |
 | GET | `/orders/{id}` | none | 200 everything: provider, full price breakdown, items with cost, the whole event ledger with actors, payments, refund requests, shipment, invoice number, and the recipient's phone (**that read is logged** against the customer) | 404 `order_not_found` |
+
+Order detail fields: `items` hold `{sku, title, quantity, unit_minor, cost_minor, cost_currency}` (the cost fields are null until the provider cost is known); `payments` hold `{id, status, amount_minor, currency, provider, provider_ref (the gateway's reference, null before a charge exists), failure_code, created_at}`; `refund_requests` hold `{id, payment_id, amount_minor, reason, status, requested_by, decided_by, created_at}`; `shipment` is `{status, provider, provider_order_id, carrier, tracking_number, tracking_url}` or null before routing; `invoice_number` is null until an invoice exists.
 | POST | `/orders/{id}/cancel` | `{reason, confirmed}` | 200 `{order_id, status}`. Unpaid or paid-and-not-yet-printing; a paid one is refunded in full automatically (same as the customer's cancel) | 404, 409 `order_in_production` (use the fulfillment cancel), 422 `unconfirmed` |
 | POST | `/customers/{id}/sign-out` | `{reason, confirmed}` | 204. Ends every session | 404 `customer_not_found` |
 | POST | `/customers/{id}/unlock` | `{reason, confirmed}` | 204. Lifts the wrong-password pause | 404 |
 | POST | `/customers/{id}/confirm-email` | `{reason, confirmed}` | 204. Marks the email confirmed so they can check out | 404 |
-| GET | `/dashboard?days=30` | `days` 1 to 365 | 200 `{orders_by_status, paid_total_minor_by_currency, new_customers, held_orders, paid_awaiting_release, open_refund_requests, open_payment_reviews, dead_letters, pending_tasks}` | 422 `invalid_days` |
+| GET | `/dashboard?days=30` | `days` 1 to 365 | 200 `{window_days (the days used), orders_by_status, paid_total_minor_by_currency, new_customers, held_orders, paid_awaiting_release, open_refund_requests, open_payment_reviews, dead_letters, pending_tasks}` | 422 `invalid_days` |
 | GET | `/ops/dead-letters?task=&page=` | none | 200 paginated `{id, task_name, dedupe_key, attempts, last_error, ...}` (payloads are never shown) | n/a |
 | GET | `/ops/outbox` | none | 200 `{by_status, oldest_pending_at}` (a growing `pending` with an old `oldest_pending_at` means the worker or pull cron is not running) | n/a |
 | POST | `/ops/dead-letters/{id}/dismiss` | `{reason, confirmed}` | 204 | 404 |

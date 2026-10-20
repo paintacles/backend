@@ -8,7 +8,7 @@ Provider quirks live in adapters; core only speaks the port.
 |---|---|---|---|---|---|
 | POST | `/orders/{id}/route?confirm_early_release=` | admin | — | 201 fulfillment (reconciled immediately) | 404 `order_not_found`, 409 `route_not_allowed`/`order_not_paid`/`unroutable`/`hold_active` |
 | POST | `/orders/{id}/cancel` | admin | — | 200 cancelled (pre-ship only) | 404 `fulfillment_not_found`, 409 `cancel_not_allowed`, 409 `provider_cancel_failed` |
-| GET | `/orders/{id}` | customer (owner) | — | 200 fulfillment + tracking | 404 |
+| GET | `/orders/{id}` | customer (owner) | — | 200 `{id, order_id, provider, provider_order_id, status, tracking_number, tracking_url, carrier, created_at, updated_at}`. Tracking fields and `carrier` are null until the provider ships | 404 |
 | PUT | `/variant-map` | admin | `{variant_id, provider, provider_variant_id, print_files, provider_refs?}` | 200 mapping (upsert; `provider_refs` is kept unless sent) | 403 |
 
 Fulfillment machine: `created → routed → fulfilled → shipped → delivered`

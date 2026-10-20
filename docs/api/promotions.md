@@ -116,13 +116,13 @@ All need an admin session; all changes are audited.
 | Method | Path | Body / query | Success | Errors |
 |---|---|---|---|---|
 | POST | `/admin/promotions` | `PromotionCreate` (below) | 201 promotion, as a **draft** | 409 `promotion_code_taken`, 422 `promotion_ttl_too_long` / `promotion_ended` / `promotion_scope_unknown` / `validation_error` |
-| GET | `/admin/promotions?state=&page=&page_size=` | `state`: `draft`, `active`, `expired`, `archived` | 200 paginated, newest first | — |
+| GET | `/admin/promotions?state=&page=&page_size=` | `state`: `draft`, `active`, `expired`, `archived` | 200 paginated, newest first. Besides its terms a promotion carries `activated_at` (null while draft), `announced_at` (when the announcement email finished sending, null until then), `created_by` (the admin), and `max_window_days` (the longest window allowed right now, `PROMOTION_MAX_DAYS`) | — |
 | GET | `/admin/promotions/{id}` | | 200 promotion | 404 `promotion_not_found` |
 | PATCH | `/admin/promotions/{id}` | `PromotionUpdate` | 200 promotion | 404, 409 `promotion_locked` (`meta.fields`) / `promotion_state`, 422 `promotion_terms_invalid` / `promotion_ttl_too_long` |
 | POST | `/admin/promotions/{id}/activate` | none | 200. Draft becomes usable from its start time | 409 `promotion_state`, 422 `promotion_ended` |
 | POST | `/admin/promotions/{id}/archive` | none | 200. Stops it for good | 409 `promotion_state` |
 | GET | `/admin/promotions/{id}/audience` | | 200 numbers (below) | 404 |
-| GET | `/admin/promotions/{id}/grants?page=&page_size=` | | 200 paginated coupons, with the admin's reasons | 404 |
+| GET | `/admin/promotions/{id}/grants?page=&page_size=` | | 200 paginated coupons, with the admin's reasons. Item: `{id, promotion_id, customer_id, source (issued by an admin, claimed by the customer, reward, or egg), reason, issued_by, status, expires_at, used_order_id, revoked_at, revoked_by, created_at}` | 404 |
 | POST | `/admin/promotions/{id}/grants` | `{customer_id, reason, ttl_days?}` | 201 coupon | 404 `customer_not_found`, 409 `coupon_exists` / `promotion_state`, 422 |
 | POST | `/admin/promotions/{id}/grants/{grant_id}/revoke` | `{reason}` | 200 coupon (`status: revoked`) | 404 `coupon_not_found`, 409 `coupon_state` |
 

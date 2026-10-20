@@ -125,7 +125,7 @@ highlights keep their spots). Without a body the call behaves as before for any 
 | PATCH | `/variants/{id}` | admin | `VariantUpdate` | 200 variant | 401/403, 404 `variant_not_found`, 409 `product_archived`/`variant_conflict`/`product_not_sellable`, 422 `unconfirmed`/`below_cost`/`provider_owned_field`/`invalid_variant` |
 | DELETE | `/variants/{id}` | admin | none | 204 (draft products only) | 401/403, 404, 409 `variant_not_deletable` |
 | PUT | `/products/{id}/variants/order` | admin | `{variant_ids: [...]}` the complete new order | 200 variants in order | 401/403, 404, 409 `product_archived`, 422 `variant_order_mismatch` |
-| GET | `/variants/{id}/price-history?page=&page_size=` | admin | none | 200 paginated audit rows | 401/403, 404 |
+| GET | `/variants/{id}/price-history?page=&page_size=` | admin | none | 200 paginated audit rows, newest first. Row: `{id, variant_id, product_id, sku, old_price_minor, new_price_minor, old_compare_at_minor, new_compare_at_minor, actor, reason, created_at}` (the compare-at values are null when unset) | 401/403, 404 |
 
 - **SKU is identity** and cannot be changed. `position` defaults to the end;
   reordering swaps safely (send every variant id once).
@@ -547,10 +547,10 @@ treat the defaults as a starting point and tune them.
 
 `GET /catalog/recommendations/quality` (admin) lists products with refunds, worst smoothed rate first, with
 `units` (sold, faded), `refunded` (reason-weighted refunded units), `raw_rate`, `rate` (smoothed, the one judged),
-`held_back`, plus the catalog `average_rate` and the active `thresholds`. `held_back=true` or `false` filters it.
+`held_back`, plus the catalog `average_rate` and the active `thresholds` (`{min_units, min_rate, multiple_of_average}`: a product is held back only when it clears all three). `held_back=true` or `false` filters it.
 `GET /catalog/products/{id}/quality` shows one product's picture over the last `days` days, with refunds by reason
 (count and refunded units) and by variant with units sold beside them, because a defect usually traces to one size,
-colour or print before it shows on the whole product. `GET /catalog/recommendations/status` reports
+colour or print before it shows on the whole product. It returns the same numbers as the list row plus `average_rate`, `thresholds`, `days`, `by_reason` (`{key, refunds, units}`: approved refund requests and refunded units, not reason weighted) and `by_variant` (`{variant_id, title, sold, refunded}`, worst first). `GET /catalog/recommendations/status` reports
 `held_back_products`, `refund_rate_average` and `refunds_counted_through`.
 
 ### Forcing a refresh
@@ -720,8 +720,8 @@ sentence is not stored at all, and a failed count never fails the search. The da
 `SEARCH_LOG_RETENTION_DAYS` (default 90).
 
 `GET /catalog/search/insights` (admin) returns the top terms and the terms that found nothing over the last `days`
-(default 30). Terms searched fewer than `min_count` times (default 2) are left out, so a one-off query is never
-shown. The totals include them. `/suggest` offers a past search only after 5 or more searches, mostly finding
+(default 30). The response is `{days, min_count, searches, zero_result_searches, distinct_terms, top, zero_results}`; `top` and `zero_results` hold `{term, searches, zero_results}` (how many of those searches found nothing). Terms searched fewer than `min_count` times (default 2) are left out, so a one-off query is never
+shown. The totals (`searches`, `zero_result_searches`, `distinct_terms`) include them. `/suggest` offers a past search only after 5 or more searches, mostly finding
 results.
 
 ### Operating it
