@@ -268,3 +268,13 @@ def test_an_emptied_design_file_allowlist_is_advised_but_unset_is_fine():
         for w in run_boot_checks({**PRODUCTION, "ARTWORK_HOST_ALLOWLIST": ""})
     )
     assert not any("ARTWORK_HOST_ALLOWLIST" in w for w in run_boot_checks(PRODUCTION))
+
+
+def test_the_preview_origin_pattern_blocks_a_production_boot():
+    env = {
+        **PRODUCTION,
+        "CORS_ALLOW_REGEX": "true",
+        "CORS_ORIGIN_REGEX": r"https://[a-z0-9-]+\.shop\.example",
+    }
+    assert "CORS_ALLOW_REGEX" in refusal(env)
+    run_boot_checks({**env, "CORS_ALLOW_REGEX": "false"})
