@@ -19,6 +19,7 @@ Mutating checkout/payment routes require `Idempotency-Key` semantics (see orders
 | admin-auth | [admin-auth.md](admin-auth.md): invite-only admin accounts, sign-in with authenticator, team, audit log |
 | wishlist | [wishlist.md](wishlist.md): saved variants, move to cart with spec confirmation, the weekly back-in-stock email |
 | reviews | [reviews.md](reviews.md): verified-buyer reviews and ratings, the 60 day window, the one edit, moderation, store replies |
+| analytics | [analytics.md](analytics.md): anonymous insights for admins (sales by collection, orders and refunds, ship and delivery days, visits by device and country) and the public visit beacon |
 | account | [account.md](account.md): export all data, delete the account |
 | meta | [meta.md](meta.md) — countries (with address rules) and currencies for forms |
 | ops | [ops.md](ops.md) — serverless cron surface (task pull + sweeps) |

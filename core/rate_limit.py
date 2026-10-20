@@ -69,9 +69,11 @@ def client_ip(request: Request) -> str:
 
 # Surfaces whose limits protect money or accounts (credential stuffing, card
 # testing, checkout abuse, webhook floods), plus review writes, which feed the moderation queue
-# a person has to read. These are the ones worth sharing.
+# a person has to read, and the public visit beacon, whose write a spread-out caller could
+# otherwise multiply across serverless instances to inflate the tallies. These are the ones
+# worth sharing.
 SHARED_SURFACES = frozenset(
-    {"auth", "checkout", "card", "card_ip", "webhooks", "promo", "review_write"}
+    {"auth", "checkout", "card", "card_ip", "webhooks", "promo", "review_write", "visits"}
 )
 KEY_PREFIX = "paintacles-rl"  # keeps our keys apart from anything else in the same Redis
 REDIS_TIMEOUT_SECONDS = 1
@@ -130,6 +132,8 @@ LIMITS = {
     # Writing a review (submit, edit): per customer, so a shared address does not throttle
     # honest customers and one account cannot flood the moderation queue.
     "review_write": "10/minute",
+    # The public visit beacon, per caller address: one source cannot inflate the daily tallies.
+    "visits": "30/minute",
     "default": "200/minute",
 }
 
