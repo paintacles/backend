@@ -237,7 +237,7 @@ and contrast.
 **Previewing:** `python scripts/preview_emails.py` writes all 34 emails (HTML and text) and an index
 page to `./email-previews`. Open them in a browser; switch the system to dark mode for the dark layout.
 
-**Logo:** set `EMAIL_LOGO_URL` and `EMAIL_LOGO_DARK_URL` (https, 336 x 80 px, shown at 168 x 40; the
+**Logo:** set `EMAIL_LOGO_URL` and `EMAIL_LOGO_DARK_URL` (https, 453 x 80 px, shown at 227 x 40; the
 dark one has cream lettering). Without both, the header is the text wordmark.
 
 **Look:** Paintacles colour system. Navy headings and primary button (amber with ink text in dark mode),
