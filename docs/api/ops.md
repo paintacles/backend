@@ -1,8 +1,1186 @@
-# Ops — `/internal` (unversioned)
+# Ops API
+
+## Overview
+
+The Ops domain is the unversioned operations surface: two health probes and the secret-guarded `/internal` routes that a scheduler calls when the app runs without a background worker (serverless mode). The storefront and admin console do not call these; whoever runs the deployment wires them to an external cron. Each sweep mirrors a worker-mode cron one to one, runs the same function inline, and is safe to run twice.
+
+## Base URL
+
+```
+(none: these routes are not under /api/v1)
+```
+
+All routes in this document are relative to this base unless a path starts with `/api/` or `/internal/`. Prefix with the API host for absolute URLs.
+
+## Authentication
+
+20 route(s) are public or use a shared secret instead of a token; each route's **Access** line says which.
+
+No route here takes a Bearer token. Each route states in its **Access** line what it requires (a shared secret header, a signed token in the query or nothing), and its failures are listed in its own section.
+
+## Headers
+
+| Header | Required | Description |
+|---|---|---|
+| `X-Task-Secret` | Conditional | The shared secret `TASK_PULL_SECRET`. Missing or wrong is `401 bad_task_secret`; when the server has none configured the routes answer `503 pull_unconfigured`. |
+| `X-Request-ID` | No | Send your own id to correlate a request; the response always echoes one (generated when absent). Quote it in bug reports. |
+
+## Routes
+
+### POST /internal/tasks/pull
+
+Runs up to 10 due background tasks (emails, order releases, syncs) from the task outbox inline; call it at least once a minute in serverless mode.
+
+**Access:** Scheduler call, authenticated by the `X-Task-Secret` header  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Headers:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `X-Task-Secret` | string | Yes | - | The shared secret `TASK_PULL_SECRET`. Missing or wrong is `401 bad_task_secret`; when the server has none configured the routes answer `503 pull_unconfigured`. |
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "executed": 3,
+  "failed": 0
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `executed` | integer | Tasks run in this call. |
+| `failed` | integer | Tasks that failed and were rescheduled or dead-lettered. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | The `X-Task-Secret` header is missing or wrong |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+| `503` | The server has no `TASK_PULL_SECRET`, so the scheduler routes are disabled |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `bad_task_secret` | 401 | null | - | The `X-Task-Secret` header is missing or wrong. |
+| `pull_unconfigured` | 503 | null | - | The server has no `TASK_PULL_SECRET`, so the scheduler routes are disabled. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### POST /internal/sync/reconcile-fulfillments
+
+Advances fulfillments that the provider has moved on without a webhook reaching us.
+
+**Access:** Scheduler call, authenticated by the `X-Task-Secret` header  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Headers:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `X-Task-Secret` | string | Yes | - | The shared secret `TASK_PULL_SECRET`. Missing or wrong is `401 bad_task_secret`; when the server has none configured the routes answer `503 pull_unconfigured`. |
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "swept": 4,
+  "advanced": 1,
+  "failed": 0
+}
+```
+
+The sweep report (schedule `0 * * * *`; worker-mode equivalent `sync.reconcile_fulfillments`):
+
+| Field | Type | Notes |
+|---|---|---|
+| `swept` | integer | Fulfillments checked. |
+| `advanced` | integer | Fulfillments whose state moved. |
+| `failed` | integer | Items that failed and were dead-lettered. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | The `X-Task-Secret` header is missing or wrong |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+| `503` | The server has no `TASK_PULL_SECRET`, so the scheduler routes are disabled |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `bad_task_secret` | 401 | null | - | The `X-Task-Secret` header is missing or wrong. |
+| `pull_unconfigured` | 503 | null | - | The server has no `TASK_PULL_SECRET`, so the scheduler routes are disabled. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### POST /internal/sync/printify-availability
+
+Re-reads stock for the least recently checked Printify products and takes unbuyable products off the store highlights.
+
+**Access:** Scheduler call, authenticated by the `X-Task-Secret` header  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Headers:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `X-Task-Secret` | string | Yes | - | The shared secret `TASK_PULL_SECRET`. Missing or wrong is `401 bad_task_secret`; when the server has none configured the routes answer `503 pull_unconfigured`. |
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "swept": 10,
+  "flags_changed": 1,
+  "levels_written": 42,
+  "failed": 0,
+  "warnings": []
+}
+```
+
+The sweep report (schedule `*/15 * * * *`; worker-mode equivalent `sync.printify_availability`):
+
+| Field | Type | Notes |
+|---|---|---|
+| `swept` | integer | Products checked. |
+| `flags_changed` | integer | Products whose availability flag changed. |
+| `levels_written` | integer | Stock levels written. |
+| `failed` | integer | Items that failed and were dead-lettered. |
+| `warnings` | array of object | Products taken off the store highlights because they could no longer be bought (also saved to the sync warnings log). |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | The `X-Task-Secret` header is missing or wrong |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+| `503` | The server has no `TASK_PULL_SECRET`, so the scheduler routes are disabled |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `bad_task_secret` | 401 | null | - | The `X-Task-Secret` header is missing or wrong. |
+| `pull_unconfigured` | 503 | null | - | The server has no `TASK_PULL_SECRET`, so the scheduler routes are disabled. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### POST /internal/sync/reconcile-payments
+
+The backstop for lost payment webhooks: re-reads charges and refunds with an unknown outcome and backfills missing invoices.
+
+**Access:** Scheduler call, authenticated by the `X-Task-Secret` header  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Headers:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `X-Task-Secret` | string | Yes | - | The shared secret `TASK_PULL_SECRET`. Missing or wrong is `401 bad_task_secret`; when the server has none configured the routes answer `503 pull_unconfigured`. |
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "charges_confirmed": 1,
+  "charges_failed": 0,
+  "charges_waiting": 0,
+  "refunds_settled": 1,
+  "refunds_waiting": 0,
+  "invoices_backfilled": 0,
+  "skipped": 0,
+  "errors": 0
+}
+```
+
+The sweep report (schedule `*/10 * * * *`; worker-mode equivalent `sync.reconcile_payments`):
+
+| Field | Type | Notes |
+|---|---|---|
+| `charges_confirmed` | integer | Charge attempts confirmed paid. |
+| `charges_failed` | integer | Attempts marked failed. |
+| `charges_waiting` | integer | Attempts still waiting on the provider. |
+| `refunds_settled` | integer | Refunds completed. |
+| `refunds_waiting` | integer | Refunds still waiting. |
+| `invoices_backfilled` | integer | Paid orders from the last 7 days that were missing an invoice and got one. |
+| `skipped` | integer | Items another sweep held at that moment. |
+| `errors` | integer | Items that failed and were dead-lettered. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | The `X-Task-Secret` header is missing or wrong |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+| `503` | The server has no `TASK_PULL_SECRET`, so the scheduler routes are disabled |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `bad_task_secret` | 401 | null | - | The `X-Task-Secret` header is missing or wrong. |
+| `pull_unconfigured` | 503 | null | - | The server has no `TASK_PULL_SECRET`, so the scheduler routes are disabled. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### POST /internal/sync/printify-shipping
+
+Refreshes Printify's published shipping rates for the products we sell, the fallback used when a live quote is impossible.
+
+**Access:** Scheduler call, authenticated by the `X-Task-Secret` header  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Headers:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `X-Task-Secret` | string | Yes | - | The shared secret `TASK_PULL_SECRET`. Missing or wrong is `401 bad_task_secret`; when the server has none configured the routes answer `503 pull_unconfigured`. |
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "synced": 5,
+  "failed": 0,
+  "pending": 12
+}
+```
+
+The sweep report (schedule `0 3 * * *`; worker-mode equivalent `sync.printify_shipping`):
+
+| Field | Type | Notes |
+|---|---|---|
+| `synced` | integer | Blueprint and print-provider pairs refreshed in this run. |
+| `failed` | integer | Pairs that failed (dead letter `shipping.sync`). |
+| `pending` | integer | Pairs still waiting for a later run. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | The `X-Task-Secret` header is missing or wrong |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+| `503` | The server has no `TASK_PULL_SECRET`, so the scheduler routes are disabled |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `bad_task_secret` | 401 | null | - | The `X-Task-Secret` header is missing or wrong. |
+| `pull_unconfigured` | 503 | null | - | The server has no `TASK_PULL_SECRET`, so the scheduler routes are disabled. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### POST /internal/sync/release-held-orders
+
+Backstop that sends every paid order whose production hold has passed to print, in case its release task was lost.
+
+**Access:** Scheduler call, authenticated by the `X-Task-Secret` header  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Headers:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `X-Task-Secret` | string | Yes | - | The shared secret `TASK_PULL_SECRET`. Missing or wrong is `401 bad_task_secret`; when the server has none configured the routes answer `503 pull_unconfigured`. |
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "examined": 2,
+  "released": 2
+}
+```
+
+The sweep report (schedule `*/15 * * * *`; worker-mode equivalent `sync.release_held_orders`):
+
+| Field | Type | Notes |
+|---|---|---|
+| `examined` | integer | Due orders looked at. |
+| `<outcome>` | integer | One count per outcome, such as `released` or `left_for_admin`. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | The `X-Task-Secret` header is missing or wrong |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+| `503` | The server has no `TASK_PULL_SECRET`, so the scheduler routes are disabled |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `bad_task_secret` | 401 | null | - | The `X-Task-Secret` header is missing or wrong. |
+| `pull_unconfigured` | 503 | null | - | The server has no `TASK_PULL_SECRET`, so the scheduler routes are disabled. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### POST /internal/sync/purge-outbox
+
+Daily clean-up of data that should not be kept: finished outbox rows, old search counts and read sync warnings.
+
+**Access:** Scheduler call, authenticated by the `X-Task-Secret` header  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Headers:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `X-Task-Secret` | string | Yes | - | The shared secret `TASK_PULL_SECRET`. Missing or wrong is `401 bad_task_secret`; when the server has none configured the routes answer `503 pull_unconfigured`. |
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "purged": 120,
+  "search_terms_purged": 30,
+  "sync_warnings_purged": 2
+}
+```
+
+The sweep report (schedule `0 4 * * *`; worker-mode equivalent `sync.purge_outbox`):
+
+| Field | Type | Notes |
+|---|---|---|
+| `purged` | integer | Finished outbox rows older than 14 days that were deleted. |
+| `search_terms_purged` | integer | Search term counts older than `SEARCH_LOG_RETENTION_DAYS` (default 90) that were deleted. |
+| `sync_warnings_purged` | integer | Read sync warnings older than `SYNC_WARNING_RETENTION_DAYS` (default 180) that were deleted; unread ones are never deleted. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | The `X-Task-Secret` header is missing or wrong |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+| `503` | The server has no `TASK_PULL_SECRET`, so the scheduler routes are disabled |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `bad_task_secret` | 401 | null | - | The `X-Task-Secret` header is missing or wrong. |
+| `pull_unconfigured` | 503 | null | - | The server has no `TASK_PULL_SECRET`, so the scheduler routes are disabled. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### POST /internal/sync/recommendations
+
+Keeps product recommendations current: counts new sales, folds in refunds and views, rebuilds trending, and refreshes stale similar-product lists.
+
+**Access:** Scheduler call, authenticated by the `X-Task-Secret` header  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Headers:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `X-Task-Secret` | string | Yes | - | The shared secret `TASK_PULL_SECRET`. Missing or wrong is `401 bad_task_secret`; when the server has none configured the routes answer `503 pull_unconfigured`. |
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "count": {
+    "orders": 12
+  },
+  "trending": {
+    "rebuilt": true,
+    "listed": 20
+  }
+}
+```
+
+The sweep report (schedule `7,37 * * * *`; worker-mode equivalent `catalog.recommendations_refresh`):
+
+| Field | Type | Notes |
+|---|---|---|
+| `<step>` | object | One entry per step that ran (`count`, `refunds`, `views`, `trending`, `similar`, `guard`, `prune`), each with its own counts. |
+| `failed` | array of string | Steps that failed (each is dead-lettered); the others still ran. |
+| `skipped` | string | Present, as `another refresh is running`, when another run holds the bookmark. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | The `X-Task-Secret` header is missing or wrong |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+| `503` | The server has no `TASK_PULL_SECRET`, so the scheduler routes are disabled |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `bad_task_secret` | 401 | null | - | The `X-Task-Secret` header is missing or wrong. |
+| `pull_unconfigured` | 503 | null | - | The server has no `TASK_PULL_SECRET`, so the scheduler routes are disabled. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### POST /internal/sync/notify-health
+
+Raises an error-level alert when outgoing emails keep failing.
+
+**Access:** Scheduler call, authenticated by the `X-Task-Secret` header  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Headers:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `X-Task-Secret` | string | Yes | - | The shared secret `TASK_PULL_SECRET`. Missing or wrong is `401 bad_task_secret`; when the server has none configured the routes answer `503 pull_unconfigured`. |
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "failing": 0,
+  "threshold": 5,
+  "alert": false
+}
+```
+
+The sweep report (schedule `5 * * * *`; worker-mode equivalent `sync.notify_health`):
+
+| Field | Type | Notes |
+|---|---|---|
+| `failing` | integer | Emails currently failing. |
+| `threshold` | integer | How many failures raise the alert. |
+| `alert` | boolean | True when the alert was raised. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | The `X-Task-Secret` header is missing or wrong |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+| `503` | The server has no `TASK_PULL_SECRET`, so the scheduler routes are disabled |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `bad_task_secret` | 401 | null | - | The `X-Task-Secret` header is missing or wrong. |
+| `pull_unconfigured` | 503 | null | - | The server has no `TASK_PULL_SECRET`, so the scheduler routes are disabled. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### POST /internal/sync/image-renditions
+
+Backstop that resizes up to 5 product images whose resized versions are still pending.
+
+**Access:** Scheduler call, authenticated by the `X-Task-Secret` header  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Headers:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `X-Task-Secret` | string | Yes | - | The shared secret `TASK_PULL_SECRET`. Missing or wrong is `401 bad_task_secret`; when the server has none configured the routes answer `503 pull_unconfigured`. |
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "processed": 3,
+  "done": 3
+}
+```
+
+The sweep report (schedule `*/10 * * * *`; worker-mode equivalent `catalog.image_renditions`):
+
+| Field | Type | Notes |
+|---|---|---|
+| `processed` | integer | Images worked on. |
+| `<outcome>` | integer | One count per outcome, such as `done`, `retry` or `failed`. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | The `X-Task-Secret` header is missing or wrong |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+| `503` | The server has no `TASK_PULL_SECRET`, so the scheduler routes are disabled |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `bad_task_secret` | 401 | null | - | The `X-Task-Secret` header is missing or wrong. |
+| `pull_unconfigured` | 503 | null | - | The server has no `TASK_PULL_SECRET`, so the scheduler routes are disabled. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### POST /internal/sync/abandon-carts
+
+Marks active carts that nobody has touched for `CART_ABANDON_DAYS` as abandoned; nothing is deleted.
+
+**Access:** Scheduler call, authenticated by the `X-Task-Secret` header  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Headers:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `X-Task-Secret` | string | Yes | - | The shared secret `TASK_PULL_SECRET`. Missing or wrong is `401 bad_task_secret`; when the server has none configured the routes answer `503 pull_unconfigured`. |
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "abandoned": 3
+}
+```
+
+The sweep report (schedule `30 4 * * *`; worker-mode equivalent `sync.abandon_carts`):
+
+| Field | Type | Notes |
+|---|---|---|
+| `abandoned` | integer | Carts marked abandoned. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | The `X-Task-Secret` header is missing or wrong |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+| `503` | The server has no `TASK_PULL_SECRET`, so the scheduler routes are disabled |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `bad_task_secret` | 401 | null | - | The `X-Task-Secret` header is missing or wrong. |
+| `pull_unconfigured` | 503 | null | - | The server has no `TASK_PULL_SECRET`, so the scheduler routes are disabled. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### POST /internal/sync/expire-promotions
+
+Marks promotions past their end, and unused coupons past theirs, as expired; status only.
+
+**Access:** Scheduler call, authenticated by the `X-Task-Secret` header  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Headers:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `X-Task-Secret` | string | Yes | - | The shared secret `TASK_PULL_SECRET`. Missing or wrong is `401 bad_task_secret`; when the server has none configured the routes answer `503 pull_unconfigured`. |
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "promotions_expired": 1,
+  "coupons_expired": 14
+}
+```
+
+The sweep report (schedule `45 4 * * *`; worker-mode equivalent `sync.expire_promotions`):
+
+| Field | Type | Notes |
+|---|---|---|
+| `promotions_expired` | integer | Active promotions marked expired. |
+| `coupons_expired` | integer | Unused coupons marked expired. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | The `X-Task-Secret` header is missing or wrong |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+| `503` | The server has no `TASK_PULL_SECRET`, so the scheduler routes are disabled |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `bad_task_secret` | 401 | null | - | The `X-Task-Secret` header is missing or wrong. |
+| `pull_unconfigured` | 503 | null | - | The server has no `TASK_PULL_SECRET`, so the scheduler routes are disabled. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### POST /internal/sync/cart-reminders
+
+Queues the one reminder email for each cart left alone for `CART_REMINDER_HOURS`, at most 100 carts per run.
+
+**Access:** Scheduler call, authenticated by the `X-Task-Secret` header  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Headers:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `X-Task-Secret` | string | Yes | - | The shared secret `TASK_PULL_SECRET`. Missing or wrong is `401 bad_task_secret`; when the server has none configured the routes answer `503 pull_unconfigured`. |
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "cart_reminders": 4
+}
+```
+
+The sweep report (schedule `10,40 * * * *`; worker-mode equivalent `sync.cart_reminders`):
+
+| Field | Type | Notes |
+|---|---|---|
+| `cart_reminders` | integer | Reminder emails actually queued. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | The `X-Task-Secret` header is missing or wrong |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+| `503` | The server has no `TASK_PULL_SECRET`, so the scheduler routes are disabled |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `bad_task_secret` | 401 | null | - | The `X-Task-Secret` header is missing or wrong. |
+| `pull_unconfigured` | 503 | null | - | The server has no `TASK_PULL_SECRET`, so the scheduler routes are disabled. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### POST /internal/sync/review-requests
+
+Queues the review request email 7 days after delivery and the one reminder at day 30 for products still unreviewed.
+
+**Access:** Scheduler call, authenticated by the `X-Task-Secret` header  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Headers:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `X-Task-Secret` | string | Yes | - | The shared secret `TASK_PULL_SECRET`. Missing or wrong is `401 bad_task_secret`; when the server has none configured the routes answer `503 pull_unconfigured`. |
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "review_requests": 6,
+  "review_reminders": 2,
+  "skipped": 1
+}
+```
+
+The sweep report (schedule `30 9 * * *`; worker-mode equivalent `sync.review_requests`):
+
+| Field | Type | Notes |
+|---|---|---|
+| `review_requests` | integer | Request emails queued. |
+| `review_reminders` | integer | Reminder emails queued. |
+| `skipped` | integer | Orders decided without an email (opted out, deleted account, everything reviewed). |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | The `X-Task-Secret` header is missing or wrong |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+| `503` | The server has no `TASK_PULL_SECRET`, so the scheduler routes are disabled |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `bad_task_secret` | 401 | null | - | The `X-Task-Secret` header is missing or wrong. |
+| `pull_unconfigured` | 503 | null | - | The server has no `TASK_PULL_SECRET`, so the scheduler routes are disabled. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### POST /internal/sync/review-aggregates
+
+Compares every product's rating counters with its approved reviews and rewrites any that differ.
+
+**Access:** Scheduler call, authenticated by the `X-Task-Secret` header  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Headers:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `X-Task-Secret` | string | Yes | - | The shared secret `TASK_PULL_SECRET`. Missing or wrong is `401 bad_task_secret`; when the server has none configured the routes answer `503 pull_unconfigured`. |
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "checked": 120,
+  "repaired": 0
+}
+```
+
+The sweep report (schedule `15 4 * * *`; worker-mode equivalent `sync.review_aggregates`):
+
+| Field | Type | Notes |
+|---|---|---|
+| `checked` | integer | Products compared. |
+| `repaired` | integer | Products whose counters were wrong and were rewritten; anything above 0 is worth a look. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | The `X-Task-Secret` header is missing or wrong |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+| `503` | The server has no `TASK_PULL_SECRET`, so the scheduler routes are disabled |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `bad_task_secret` | 401 | null | - | The `X-Task-Secret` header is missing or wrong. |
+| `pull_unconfigured` | 503 | null | - | The server has no `TASK_PULL_SECRET`, so the scheduler routes are disabled. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### POST /internal/sync/prune-visits
+
+Deletes anonymous visit tallies older than the 26-month retention window, one day at a time.
+
+**Access:** Scheduler call, authenticated by the `X-Task-Secret` header  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Headers:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `X-Task-Secret` | string | Yes | - | The shared secret `TASK_PULL_SECRET`. Missing or wrong is `401 bad_task_secret`; when the server has none configured the routes answer `503 pull_unconfigured`. |
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "swept": 31
+}
+```
+
+The sweep report (schedule `40 4 * * *`; worker-mode equivalent `sync.prune_visits`):
+
+| Field | Type | Notes |
+|---|---|---|
+| `swept` | integer | Tallies deleted. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | The `X-Task-Secret` header is missing or wrong |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+| `503` | The server has no `TASK_PULL_SECRET`, so the scheduler routes are disabled |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `bad_task_secret` | 401 | null | - | The `X-Task-Secret` header is missing or wrong. |
+| `pull_unconfigured` | 503 | null | - | The server has no `TASK_PULL_SECRET`, so the scheduler routes are disabled. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### POST /internal/sync/wishlist-digest
+
+Queues this hour's back-in-stock emails for saved items; it acts only on Saturdays between 10:00 and 15:59 UTC.
+
+**Access:** Scheduler call, authenticated by the `X-Task-Secret` header  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Headers:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `X-Task-Secret` | string | Yes | - | The shared secret `TASK_PULL_SECRET`. Missing or wrong is `401 bad_task_secret`; when the server has none configured the routes answer `503 pull_unconfigured`. |
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "wishlist_digests": 25
+}
+```
+
+The sweep report (schedule `20 10-15 * * 6`; worker-mode equivalent `sync.wishlist_digest`):
+
+| Field | Type | Notes |
+|---|---|---|
+| `wishlist_digests` | integer | Digest emails queued in this run. |
+| `skipped` | string | Present, as `not_digest_window`, when called outside the Saturday window. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | The `X-Task-Secret` header is missing or wrong |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+| `503` | The server has no `TASK_PULL_SECRET`, so the scheduler routes are disabled |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `bad_task_secret` | 401 | null | - | The `X-Task-Secret` header is missing or wrong. |
+| `pull_unconfigured` | 503 | null | - | The server has no `TASK_PULL_SECRET`, so the scheduler routes are disabled. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### POST /internal/sync/promotion-rewards
+
+One bounded pass of everything that finds customers for promotions: announcements, loyalty coupons, hidden finds, reminders, and returning lapsed order holds.
+
+**Access:** Scheduler call, authenticated by the `X-Task-Secret` header  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Headers:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `X-Task-Secret` | string | Yes | - | The shared secret `TASK_PULL_SECRET`. Missing or wrong is `401 bad_task_secret`; when the server has none configured the routes answer `503 pull_unconfigured`. |
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "holds_released": 1,
+  "announced": 50,
+  "loyalty_issued": 3,
+  "eggs_found": 0,
+  "reminders": 0
+}
+```
+
+The sweep report (schedule `3,18,33,48 * * * *`; worker-mode equivalent `sync.promotion_rewards`):
+
+| Field | Type | Notes |
+|---|---|---|
+| `holds_released` | integer | Unpaid orders whose promotion place was given back. |
+| `announced` | integer | Announcement emails queued. |
+| `loyalty_issued` | integer | Loyalty coupons issued. |
+| `eggs_found` | integer | Hidden finds handed out. |
+| `reminders` | integer | Halfway and 48-hour reminders queued. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | The `X-Task-Secret` header is missing or wrong |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+| `503` | The server has no `TASK_PULL_SECRET`, so the scheduler routes are disabled |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `bad_task_secret` | 401 | null | - | The `X-Task-Secret` header is missing or wrong. |
+| `pull_unconfigured` | 503 | null | - | The server has no `TASK_PULL_SECRET`, so the scheduler routes are disabled. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### GET /health
+
+Liveness probe: answers while the process is up, without touching any dependency.
+
+**Access:** Public
+
+**Request**
+
+None. This route takes no path, query or body parameters.
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "status": "ok"
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `status` | string | Always `ok`. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+No route-specific error codes beyond the domain-wide ones.
+
+### GET /ready
+
+Readiness probe: answers only when the app can reach its database.
+
+**Access:** Public
+
+**Request**
+
+None. This route takes no path, query or body parameters.
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "status": "ready"
+}
+```
+
+On success `200`; when the database cannot be reached the status is `503` with `{"status": "not_ready"}`.
+
+| Field | Type | Notes |
+|---|---|---|
+| `status` | string | `ready`, or `not_ready` with HTTP 503. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+No route-specific error codes beyond the domain-wide ones.
+
+## Error Codes
+
+Every error response uses one envelope:
+
+```json
+{
+  "error": {
+    "code": "invoice_not_found",
+    "message": "Human-readable text; do not parse it",
+    "field": null,
+    "meta": null
+  }
+}
+```
+
+`code` is the stable machine-readable value to switch on. `field` names the offending request field when one applies. `meta` carries extra structured data for some codes and is documented per code.
+
+### Domain-Wide Codes
+
+These can appear on any route in this domain that has the matching **Access** requirement.
+
+| Code | HTTP | When |
+|---|---|---|
+| `validation_error` | 422 | A path, query or body value failed validation. `field` is the first failing field; `meta.errors` lists every failure as `{field, type, message}`. The submitted value is never echoed back. |
+| `payload_too_large` | 413 | The request body is over the size limit for the route. |
+| `rate_limited` | 429 | Too many requests. Wait for the number of seconds in the `Retry-After` header, then retry. `meta.limit` names the limit hit. |
+
+An unexpected server failure returns `500`. Its body is not guaranteed to use the envelope, so do not parse it and do not retry automatically; report the `X-Request-ID`.
+
+### Codes by Route
+
+Every route-specific code this domain returns, with the routes that can return it.
+
+| Code | HTTP | When | Routes |
+|---|---|---|---|
+| `bad_task_secret` | 401 | The `X-Task-Secret` header is missing or wrong. | `POST /internal/sync/abandon-carts`; `POST /internal/sync/cart-reminders`; `POST /internal/sync/expire-promotions`; `POST /internal/sync/image-renditions`; `POST /internal/sync/notify-health`; `POST /internal/sync/printify-availability`; `POST /internal/sync/printify-shipping`; `POST /internal/sync/promotion-rewards`; `POST /internal/sync/prune-visits`; `POST /internal/sync/purge-outbox`; `POST /internal/sync/recommendations`; `POST /internal/sync/reconcile-fulfillments`; `POST /internal/sync/reconcile-payments`; `POST /internal/sync/release-held-orders`; `POST /internal/sync/review-aggregates`; `POST /internal/sync/review-requests`; `POST /internal/sync/wishlist-digest`; `POST /internal/tasks/pull` |
+| `pull_unconfigured` | 503 | The server has no `TASK_PULL_SECRET`, so the scheduler routes are disabled. | `POST /internal/sync/abandon-carts`; `POST /internal/sync/cart-reminders`; `POST /internal/sync/expire-promotions`; `POST /internal/sync/image-renditions`; `POST /internal/sync/notify-health`; `POST /internal/sync/printify-availability`; `POST /internal/sync/printify-shipping`; `POST /internal/sync/promotion-rewards`; `POST /internal/sync/prune-visits`; `POST /internal/sync/purge-outbox`; `POST /internal/sync/recommendations`; `POST /internal/sync/reconcile-fulfillments`; `POST /internal/sync/reconcile-payments`; `POST /internal/sync/release-held-orders`; `POST /internal/sync/review-aggregates`; `POST /internal/sync/review-requests`; `POST /internal/sync/wishlist-digest`; `POST /internal/tasks/pull` |
+
+## Changelog
+
+### 2026-10-20 NON-BREAKING
+
+**Changed**
+- Every route now has its own section with request fields, a response example and field table, status codes and error codes. No behavior changed.
+
+**Frontend Migration**
+- None required. The contract is unchanged; this only documents it in full.
+
+## Behavior Notes
+
+Rules and background that sit behind the routes above. The route sections are the contract; these notes explain why it behaves that way.
+
+### Introduction
 
 Serverless cron surface. Every route needs `X-Task-Secret: $TASK_PULL_SECRET`
 (401 without it, 503 when unconfigured). These mirror the worker-mode taskiq
-crons 1:1 — same run functions, inline execution.
+crons 1:1, same run functions, inline execution.
 
 | Worker cron | Serverless route | Schedule |
 |---|---|---|
@@ -24,7 +1202,7 @@ crons 1:1 — same run functions, inline execution.
 | `catalog.image_renditions` every 10 min (backstop) | `POST /internal/sync/image-renditions` | `*/10 * * * *` |
 | `catalog.recommendations_refresh` twice an hour | `POST /internal/sync/recommendations` | `7,37 * * * *` |
 
-Example (cron-job.org / GitHub Actions / systemd — any external cron):
+Example (cron-job.org / GitHub Actions / systemd, or any external cron):
 
 ```bash
 curl -XPOST https://YOUR_API/internal/sync/printify-availability \
@@ -36,7 +1214,7 @@ failed, warnings}` / `{swept, advanced, failed}`). `warnings` lists the products
 store highlights because they could no longer be bought (each is also saved to the sync warnings log, admin.md). Per-item failures dead-letter to
 `dead_letters`; rows never 500-loop the cron.
 
-## Review emails and rating repair
+### Review emails and rating repair
 
 `POST /internal/sync/review-requests` sends the one request email for orders delivered at least
 `REVIEW_REQUEST_DELAY_DAYS` (7) ago and the one reminder at `REVIEW_REMINDER_DAY` (30), only for products
@@ -48,7 +1226,7 @@ Both are safe to run twice.
 `POST /internal/sync/prune-visits` deletes anonymous analytics visit tallies from before the first of the
 month 26 months back, one day at a time. Report: `{swept}` (tallies deleted); safe to run twice.
 
-## Abandoned carts
+### Abandoned carts
 
 `POST /internal/sync/abandon-carts` (worker mode: `sync.abandon_carts`, cron `30 4 * * *`; both run
 `workers.tasks.sync.run_abandon_carts`) marks active carts with items that were last touched more
@@ -56,14 +1234,14 @@ than `CART_ABANDON_DAYS` (default 30, 1 to 365) ago as `abandoned`. Report: `{ab
 is deleted and `updated_at` keeps the customer's last touch. The customer's next `POST /orders/carts`
 reactivates the latest abandoned cart with its items.
 
-## Expired promotions
+### Expired promotions
 
 `POST /internal/sync/expire-promotions` (worker mode: `sync.expire_promotions`, cron `45 4 * * *`; both run
 `workers.tasks.sync.run_expire_promotions`) marks active promotions past their end `expired` and unused
 coupons past theirs `expired`. Report: `{promotions_expired, coupons_expired}`. It changes status
 only: nothing is deleted, and customers already see these as archived without waiting for it.
 
-## Cart reminders
+### Cart reminders
 
 `POST /internal/sync/cart-reminders` (worker mode: `sync.cart_reminders`, cron `10,40 * * * *`; both
 run `workers.tasks.sync.run_cart_reminders`) queues the one reminder email for each active cart that
@@ -76,7 +1254,7 @@ the report; a customer who cannot be mailed (suppressed address) is still marked
 not come back every run. The email goes through the outbox, so the worker or `/internal/tasks/pull`
 must be running.
 
-## Promotion rewards
+### Promotion rewards
 
 `POST /internal/sync/promotion-rewards` (worker mode: `sync.promotion_rewards`, cron
 `3,18,33,48 * * * *`; both run `workers.tasks.sync.run_promotion_rewards`) does, in one bounded pass:
@@ -89,7 +1267,7 @@ reached over several runs. `REWARD_SETTLE_DAYS` (default 30, 0 to 365) is how lo
 order counts toward a reward. The emails go through the outbox, so the worker or `/internal/tasks/pull`
 must be running.
 
-## Payment reconcile sweep
+### Payment reconcile sweep
 
 `POST /internal/sync/reconcile-payments` (worker mode: taskiq task
 `sync.reconcile_payments`, cron `*/10 * * * *`; both run
@@ -124,7 +1302,7 @@ externally. A refund the provider fails raises `refund_failed` and reopens the r
 Dead letters are upserted by (task, key) and safe under concurrent sweeps: an overlapping sweep
 updates the row (attempts + 1) instead of failing.
 
-## Production hold: how paid orders reach print
+### Production hold: how paid orders reach print
 
 When payment is confirmed the order gets a `fulfillment_release_at` and a `fulfillment.release_order`
 outbox row scheduled for that time (written in the payment's transaction, so a rolled-back payment
@@ -144,7 +1322,7 @@ schedules nothing). The release itself:
   because a retry could create a second Printify order: the order is left for an admin
   (dead letter `fulfillment.auto_release_ambiguous`, review-queue item).
 
-## Printify shipping rates
+### Printify shipping rates
 
 `sync.printify_shipping` refreshes Printify's published shipping rates for the products we sell,
 a few `(blueprint, print provider)` pairs per run, least recently synced first (catalog calls are
@@ -152,7 +1330,7 @@ limited to 60 a minute). These rates are the **fallback** when Printify cannot b
 quote, and are only used while younger than `SHIPPING_MAX_AGE_HOURS`. Importing a new product queues
 one sync for it. Failures dead-letter as `shipping.sync` and rate limiting ends the batch quietly.
 
-## Outbox and search-count retention
+### Outbox and search-count retention
 
 `sync.purge_outbox` is the daily clean-up of data that should not be kept. It deletes finished (`done`)
 outbox rows older than 14 days, and the anonymous per-day search term counts older than
@@ -164,7 +1342,7 @@ emails, some with live links (confirm email, reset password) until those expire.
 letters are left for an operator. When a customer deletes their account their finished email rows are
 removed at once.
 
-## Recommendations refresh
+### Recommendations refresh
 
 `catalog.recommendations_refresh` keeps product recommendations current (catalog.md, Recommendations). One run,
 in order, each step bounded and safe to repeat:
@@ -196,7 +1374,7 @@ A step that fails is recorded as a dead letter (`catalog.recommendations_refresh
 and shown under `failed` in the report; the other steps still run, and the next run tries again.
 `GET /catalog/recommendations/status` (admin) shows how far orders are counted and what is waiting.
 
-## Resized product images
+### Resized product images
 
 Adding or importing images queues one `catalog.image_renditions` run (primary path); the */10 sweep is the
 backstop. A run resizes up to 5 pending images (fetch, Pillow, upload to R2) and queues another run while any
@@ -205,4 +1383,3 @@ source that can never work (wrong type, too large, host not allowed) is marked f
 image row (`rendition_status`, `rendition_error`), and `POST /catalog/products/{id}/images/renditions` resets
 a product's images. In serverless mode each run resizes inline, so the pull request that executes it takes a
 few seconds per image.
-
