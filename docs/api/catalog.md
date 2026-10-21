@@ -1415,7 +1415,8 @@ Body: `application/json`
           "height": 640,
           "url": "https://cdn.example.com/products/sunset-front-480.webp"
         }
-      ]
+      ],
+      "thumbhash": "3wcCDIJ3j8pzpqh1eXRwb/mJlw=="
     }
   ],
   "has_artwork": true,
@@ -1477,6 +1478,7 @@ Body: `application/json`
 | `images[].renditions[].width` | integer | Pixel width. |
 | `images[].renditions[].height` | integer | Pixel height. |
 | `images[].renditions[].url` | string | Address of this size. |
+| `images[].thumbhash` | string \| null | Base64 ThumbHash: a tiny blurred preview of the picture, to show while the real image loads. `null` until the image is resized. See "Placeholder (`thumbhash`)". |
 | `has_artwork` | boolean | True when the product has at least one print file. Admin views only. |
 | `artwork` | array of object | The current print file per position. Admin views only. |
 | `artwork[].id` | UUID string | Stable identifier. |
@@ -1599,7 +1601,8 @@ This route returns a page of results. Send `page` (1-indexed) and `page_size` (d
               "height": 640,
               "url": "https://cdn.example.com/products/sunset-front-480.webp"
             }
-          ]
+          ],
+          "thumbhash": "3wcCDIJ3j8pzpqh1eXRwb/mJlw=="
         }
       ],
       "has_artwork": true,
@@ -1748,7 +1751,8 @@ This route returns a page of results. Send `page` (1-indexed) and `page_size` (d
               "height": 640,
               "url": "https://cdn.example.com/products/sunset-front-480.webp"
             }
-          ]
+          ],
+          "thumbhash": "3wcCDIJ3j8pzpqh1eXRwb/mJlw=="
         }
       ],
       "has_artwork": true,
@@ -2046,7 +2050,8 @@ Query parameters:
           "height": 640,
           "url": "https://cdn.example.com/products/sunset-front-480.webp"
         }
-      ]
+      ],
+      "thumbhash": "3wcCDIJ3j8pzpqh1eXRwb/mJlw=="
     }
   ],
   "has_artwork": true,
@@ -2170,7 +2175,8 @@ Query parameters:
       "position": 1,
       "width": 1200,
       "height": 1600,
-      "renditions": []
+      "renditions": [],
+      "thumbhash": null
     }
   ]
 }
@@ -2195,7 +2201,7 @@ The customer-safe view of an active product: no provider ids, cost or sync inter
 | `available` | boolean | True when at least one variant can be bought now. |
 | `price_from_minor` | integer \| null | Lowest price among available variants; null when none is available. |
 | `variants` | array of object | Listed variants, ordered by `position`: `{id, sku, title, price_minor, compare_at_minor, options, position, available, unavailable_reason}`. `price_minor` is null when the currency has no fresh rate. |
-| `images` | array of object | Images ordered by `position`: `{url, alt, position, width, height, renditions}`. |
+| `images` | array of object | Images ordered by `position`: `{url, alt, position, width, height, renditions, thumbhash}`. |
 
 **Status Codes**
 
@@ -2292,7 +2298,8 @@ Query parameters:
           "height": 640,
           "url": "https://cdn.example.com/products/sunset-front-480.webp"
         }
-      ]
+      ],
+      "thumbhash": "3wcCDIJ3j8pzpqh1eXRwb/mJlw=="
     }
   ],
   "has_artwork": true,
@@ -2431,7 +2438,8 @@ Body: `application/json`
           "height": 640,
           "url": "https://cdn.example.com/products/sunset-front-480.webp"
         }
-      ]
+      ],
+      "thumbhash": "3wcCDIJ3j8pzpqh1eXRwb/mJlw=="
     }
   ],
   "has_artwork": true,
@@ -2493,6 +2501,7 @@ Body: `application/json`
 | `images[].renditions[].width` | integer | Pixel width. |
 | `images[].renditions[].height` | integer | Pixel height. |
 | `images[].renditions[].url` | string | Address of this size. |
+| `images[].thumbhash` | string \| null | Base64 ThumbHash: a tiny blurred preview of the picture, to show while the real image loads. `null` until the image is resized. See "Placeholder (`thumbhash`)". |
 | `has_artwork` | boolean | True when the product has at least one print file. Admin views only. |
 | `artwork` | array of object | The current print file per position. Admin views only. |
 | `artwork[].id` | UUID string | Stable identifier. |
@@ -2602,7 +2611,8 @@ Path parameters:
           "height": 640,
           "url": "https://cdn.example.com/products/sunset-front-480.webp"
         }
-      ]
+      ],
+      "thumbhash": "3wcCDIJ3j8pzpqh1eXRwb/mJlw=="
     }
   ],
   "has_artwork": true,
@@ -2664,6 +2674,7 @@ Path parameters:
 | `images[].renditions[].width` | integer | Pixel width. |
 | `images[].renditions[].height` | integer | Pixel height. |
 | `images[].renditions[].url` | string | Address of this size. |
+| `images[].thumbhash` | string \| null | Base64 ThumbHash: a tiny blurred preview of the picture, to show while the real image loads. `null` until the image is resized. See "Placeholder (`thumbhash`)". |
 | `has_artwork` | boolean | True when the product has at least one print file. Admin views only. |
 | `artwork` | array of object | The current print file per position. Admin views only. |
 | `artwork[].id` | UUID string | Stable identifier. |
@@ -2790,7 +2801,8 @@ Body: `application/json` (optional)
           "height": 640,
           "url": "https://cdn.example.com/products/sunset-front-480.webp"
         }
-      ]
+      ],
+      "thumbhash": "3wcCDIJ3j8pzpqh1eXRwb/mJlw=="
     }
   ],
   "has_artwork": true,
@@ -2852,6 +2864,7 @@ Body: `application/json` (optional)
 | `images[].renditions[].width` | integer | Pixel width. |
 | `images[].renditions[].height` | integer | Pixel height. |
 | `images[].renditions[].url` | string | Address of this size. |
+| `images[].thumbhash` | string \| null | Base64 ThumbHash: a tiny blurred preview of the picture, to show while the real image loads. `null` until the image is resized. See "Placeholder (`thumbhash`)". |
 | `has_artwork` | boolean | True when the product has at least one print file. Admin views only. |
 | `artwork` | array of object | The current print file per position. Admin views only. |
 | `artwork[].id` | UUID string | Stable identifier. |
@@ -2995,7 +3008,8 @@ Body: `application/json`
       "height": 640,
       "url": "https://cdn.example.com/products/sunset-front-480.webp"
     }
-  ]
+  ],
+  "thumbhash": "3wcCDIJ3j8pzpqh1eXRwb/mJlw=="
 }
 ```
 
@@ -3014,6 +3028,7 @@ Body: `application/json`
 | `renditions[].width` | integer | Pixel width. |
 | `renditions[].height` | integer | Pixel height. |
 | `renditions[].url` | string | Address of this size. |
+| `thumbhash` | string \| null | Base64 ThumbHash: a tiny blurred preview of the picture, to show while the real image loads. `null` until the image is resized. See "Placeholder (`thumbhash`)". |
 
 **Status Codes**
 
@@ -3724,6 +3739,7 @@ Body: `application/json`
 | `banner.renditions[].width` | integer | Pixel width. |
 | `banner.renditions[].height` | integer | Pixel height. |
 | `banner.renditions[].url` | string | Address of this size. |
+| `banner.thumbhash` | string \| null | Base64 ThumbHash: a tiny blurred preview of the picture, to show while the real image loads. `null` until the image is resized. See "Placeholder (`thumbhash`)". |
 | `banner.source` | enum string | `own` (set for this slot), `card` (a banner that falls back to the card picture) or `product` (the first product's picture, used when no card was set). |
 | `card` | object \| null | The tile picture, or null. |
 | `card.slot` | enum string | `banner` or `card`. |
@@ -3735,6 +3751,7 @@ Body: `application/json`
 | `card.renditions[].width` | integer | Pixel width. |
 | `card.renditions[].height` | integer | Pixel height. |
 | `card.renditions[].url` | string | Address of this size. |
+| `card.thumbhash` | string \| null | Base64 ThumbHash: a tiny blurred preview of the picture, to show while the real image loads. `null` until the image is resized. See "Placeholder (`thumbhash`)". |
 | `card.source` | enum string | `own` (set for this slot), `card` (a banner that falls back to the card picture) or `product` (the first product's picture, used when no card was set). |
 | `created_at` | ISO 8601 UTC string | UTC timestamp. |
 | `updated_at` | ISO 8601 UTC string | UTC timestamp. |
@@ -3839,6 +3856,7 @@ This route returns a page of results. Send `page` (1-indexed) and `page_size` (d
 | `items[].banner.width` | integer \| null | Pixel width; null if unknown. |
 | `items[].banner.height` | integer \| null | Pixel height; null if unknown. |
 | `items[].banner.renditions` | array of object | Resized copies, filled in shortly after the image is set; show `url` until then. |
+| `items[].banner.thumbhash` | string \| null | Base64 ThumbHash: a tiny blurred preview of the picture, to show while the real image loads. `null` until the image is resized. See "Placeholder (`thumbhash`)". |
 | `items[].banner.source` | enum string | `own` (set for this slot), `card` (a banner that falls back to the card picture) or `product` (the first product's picture, used when no card was set). |
 | `items[].card` | object \| null | The tile picture, or null. |
 | `items[].card.slot` | enum string | `banner` or `card`. |
@@ -3847,6 +3865,7 @@ This route returns a page of results. Send `page` (1-indexed) and `page_size` (d
 | `items[].card.width` | integer \| null | Pixel width; null if unknown. |
 | `items[].card.height` | integer \| null | Pixel height; null if unknown. |
 | `items[].card.renditions` | array of object | Resized copies, filled in shortly after the image is set; show `url` until then. |
+| `items[].card.thumbhash` | string \| null | Base64 ThumbHash: a tiny blurred preview of the picture, to show while the real image loads. `null` until the image is resized. See "Placeholder (`thumbhash`)". |
 | `items[].card.source` | enum string | `own` (set for this slot), `card` (a banner that falls back to the card picture) or `product` (the first product's picture, used when no card was set). |
 | `items[].created_at` | ISO 8601 UTC string | UTC timestamp. |
 | `items[].updated_at` | ISO 8601 UTC string | UTC timestamp. |
@@ -3949,6 +3968,7 @@ Query parameters:
 | `banner.renditions[].width` | integer | Pixel width. |
 | `banner.renditions[].height` | integer | Pixel height. |
 | `banner.renditions[].url` | string | Address of this size. |
+| `banner.thumbhash` | string \| null | Base64 ThumbHash: a tiny blurred preview of the picture, to show while the real image loads. `null` until the image is resized. See "Placeholder (`thumbhash`)". |
 | `banner.source` | enum string | `own` (set for this slot), `card` (a banner that falls back to the card picture) or `product` (the first product's picture, used when no card was set). |
 | `card` | object \| null | The tile picture, or null. |
 | `card.slot` | enum string | `banner` or `card`. |
@@ -3960,6 +3980,7 @@ Query parameters:
 | `card.renditions[].width` | integer | Pixel width. |
 | `card.renditions[].height` | integer | Pixel height. |
 | `card.renditions[].url` | string | Address of this size. |
+| `card.thumbhash` | string \| null | Base64 ThumbHash: a tiny blurred preview of the picture, to show while the real image loads. `null` until the image is resized. See "Placeholder (`thumbhash`)". |
 | `card.source` | enum string | `own` (set for this slot), `card` (a banner that falls back to the card picture) or `product` (the first product's picture, used when no card was set). |
 | `created_at` | ISO 8601 UTC string | UTC timestamp. |
 | `updated_at` | ISO 8601 UTC string | UTC timestamp. |
@@ -4054,6 +4075,7 @@ Path parameters:
 | `banner.renditions[].width` | integer | Pixel width. |
 | `banner.renditions[].height` | integer | Pixel height. |
 | `banner.renditions[].url` | string | Address of this size. |
+| `banner.thumbhash` | string \| null | Base64 ThumbHash: a tiny blurred preview of the picture, to show while the real image loads. `null` until the image is resized. See "Placeholder (`thumbhash`)". |
 | `banner.source` | enum string | `own` (set for this slot), `card` (a banner that falls back to the card picture) or `product` (the first product's picture, used when no card was set). |
 | `card` | object \| null | The tile picture, or null. |
 | `card.slot` | enum string | `banner` or `card`. |
@@ -4065,6 +4087,7 @@ Path parameters:
 | `card.renditions[].width` | integer | Pixel width. |
 | `card.renditions[].height` | integer | Pixel height. |
 | `card.renditions[].url` | string | Address of this size. |
+| `card.thumbhash` | string \| null | Base64 ThumbHash: a tiny blurred preview of the picture, to show while the real image loads. `null` until the image is resized. See "Placeholder (`thumbhash`)". |
 | `card.source` | enum string | `own` (set for this slot), `card` (a banner that falls back to the card picture) or `product` (the first product's picture, used when no card was set). |
 | `created_at` | ISO 8601 UTC string | UTC timestamp. |
 | `updated_at` | ISO 8601 UTC string | UTC timestamp. |
@@ -4171,7 +4194,8 @@ This route returns a page of results. Send `page` (1-indexed) and `page_size` (d
               "height": 640,
               "url": "https://cdn.example.com/products/sunset-front-480.webp"
             }
-          ]
+          ],
+          "thumbhash": "3wcCDIJ3j8pzpqh1eXRwb/mJlw=="
         }
       ],
       "has_artwork": true,
@@ -4719,6 +4743,7 @@ Body: `application/json`
 | `banner.renditions[].width` | integer | Pixel width. |
 | `banner.renditions[].height` | integer | Pixel height. |
 | `banner.renditions[].url` | string | Address of this size. |
+| `banner.thumbhash` | string \| null | Base64 ThumbHash: a tiny blurred preview of the picture, to show while the real image loads. `null` until the image is resized. See "Placeholder (`thumbhash`)". |
 | `banner.source` | enum string | `own` (set for this slot), `card` (a banner that falls back to the card picture) or `product` (the first product's picture, used when no card was set). |
 | `card` | object \| null | The tile picture, or null. |
 | `card.slot` | enum string | `banner` or `card`. |
@@ -4730,6 +4755,7 @@ Body: `application/json`
 | `card.renditions[].width` | integer | Pixel width. |
 | `card.renditions[].height` | integer | Pixel height. |
 | `card.renditions[].url` | string | Address of this size. |
+| `card.thumbhash` | string \| null | Base64 ThumbHash: a tiny blurred preview of the picture, to show while the real image loads. `null` until the image is resized. See "Placeholder (`thumbhash`)". |
 | `card.source` | enum string | `own` (set for this slot), `card` (a banner that falls back to the card picture) or `product` (the first product's picture, used when no card was set). |
 | `created_at` | ISO 8601 UTC string | UTC timestamp. |
 | `updated_at` | ISO 8601 UTC string | UTC timestamp. |
@@ -4889,6 +4915,7 @@ Body: `application/json`
 | `banner.renditions[].width` | integer | Pixel width. |
 | `banner.renditions[].height` | integer | Pixel height. |
 | `banner.renditions[].url` | string | Address of this size. |
+| `banner.thumbhash` | string \| null | Base64 ThumbHash: a tiny blurred preview of the picture, to show while the real image loads. `null` until the image is resized. See "Placeholder (`thumbhash`)". |
 | `banner.source` | enum string | `own` (set for this slot), `card` (a banner that falls back to the card picture) or `product` (the first product's picture, used when no card was set). |
 | `card` | object \| null | The tile picture, or null. |
 | `card.slot` | enum string | `banner` or `card`. |
@@ -4900,6 +4927,7 @@ Body: `application/json`
 | `card.renditions[].width` | integer | Pixel width. |
 | `card.renditions[].height` | integer | Pixel height. |
 | `card.renditions[].url` | string | Address of this size. |
+| `card.thumbhash` | string \| null | Base64 ThumbHash: a tiny blurred preview of the picture, to show while the real image loads. `null` until the image is resized. See "Placeholder (`thumbhash`)". |
 | `card.source` | enum string | `own` (set for this slot), `card` (a banner that falls back to the card picture) or `product` (the first product's picture, used when no card was set). |
 | `created_at` | ISO 8601 UTC string | UTC timestamp. |
 | `updated_at` | ISO 8601 UTC string | UTC timestamp. |
@@ -5219,6 +5247,14 @@ Every route-specific code this domain returns, with the routes that can return i
 
 ## Changelog
 
+### 2026-10-21 (image previews) NON-BREAKING
+
+**Added**
+- `thumbhash` (string or `null`) on every product image (`images[]` on admin and storefront reads, and the `POST /products/{id}/images` response) and on collection `banner` and `card`: a base64 ThumbHash blurred preview to show while the real image loads. See "Placeholder (`thumbhash`)".
+
+**Frontend Migration**
+- Regenerate the client. Add the field to image types as nullable. Show the placeholder while `thumbhash` is set and the image loads; fall back to a flat colour when it is `null`. Existing pictures are filled in over the sweeps after the release.
+
 ### 2026-10-21 NON-BREAKING
 
 **Changed**
@@ -5518,15 +5554,16 @@ The `card` is the tile picture for the home page and the `/collections` list. Co
 
 ```json
 {"slot": "card", "url": "https://...", "alt": "Rolling waves", "width": 2400, "height": 1200,
- "renditions": [{"width": 320, "height": 160, "url": "https://..."}], "source": "own"}
+ "renditions": [{"width": 320, "height": 160, "url": "https://..."}],
+ "thumbhash": "3wcCDIJ3j8pzpqh1eXRwb/mJlw==", "source": "own"}
 ```
 
 - `PUT /collections/{id}/images/{slot}` with `{url, alt}` sets or replaces one slot (`slot` is `banner` or
   `card`). `alt` is required (1 to 255 characters, not blank) because it is what screen readers say. `url` must be
   https on the image host allowlist, the same rule as product images. The response is the whole collection.
 - `DELETE /collections/{id}/images/{slot}` clears a slot, and the fallback below applies again.
-- Pictures are resized by the same worker sweep as product images. Right after a set, `renditions` is empty and
-  `width`/`height` are `null`: show `url` until they fill in, then build `srcset` as for products (see
+- Pictures are resized by the same worker sweep as product images. Right after a set, `renditions` is empty,
+  `thumbhash` is `null` and `width`/`height` are `null`: show `url` until they fill in, then build `srcset` as for products (see
   "Resized images"). Replacing a picture starts the resizing over.
 - **Fallbacks**, so a page is rarely bare. `source` says which one applied: `own` (set for that slot), `card` (a
   banner with none of its own uses the card picture) and `product` (a card with none of its own uses the first
@@ -5962,7 +5999,8 @@ web-sized copies:
  "renditions": [{"width": 320, "height": 213, "url": "https://cdn…/renditions/ab12…/320.webp"},
                 {"width": 640, "height": 427, "url": "…/640.webp"},
                 {"width": 1024, "height": 683, "url": "…/1024.webp"},
-                {"width": 1600, "height": 1067, "url": "…/1600.webp"}]}
+                {"width": 1600, "height": 1067, "url": "…/1600.webp"}],
+ "thumbhash": "3wcCDIJ3j8pzpqh1eXRwb/mJlw=="}
 ```
 
 - Renditions are **WebP**, smallest first, never enlarged (an 800 px original gets 320, 640 and an 800 px
@@ -5978,3 +6016,21 @@ web-sized copies:
   A changed source gets new URLs, so never cache the product JSON for as long.
 - The source host must be on `IMAGE_HOST_ALLOWLIST` (or be the R2 public host). **Add Printify's mockup
   host there**, or imported mockups stay unresized.
+
+### Placeholder (`thumbhash`)
+
+Every product image and every collection `banner`/`card` also carries `thumbhash`: a [ThumbHash](https://evanw.github.io/thumbhash/),
+a blurred preview of the picture packed into about 25 bytes and sent as base64 text. Show it while the real image loads.
+
+- It is made from the smallest rendition in the same worker run as the renditions, so a new picture reads
+  `null` until that run finishes. It may stay `null` if the preview could not be made (the picture itself is
+  fine: use `url`). Never treat `null` as an error; show a flat colour block instead.
+- Decode it in the browser with the [`thumbhash`](https://www.npmjs.com/package/thumbhash) package:
+  `thumbHashToDataURL(Uint8Array.from(atob(image.thumbhash), c => c.charCodeAt(0)))` returns a small PNG
+  data URL. Use it as the `src` (or CSS background) of the placeholder, scale it up to the image's box, and
+  fade it out once the real `<img>` has loaded.
+- The hash includes the picture's shape, so the placeholder matches the final aspect ratio even before
+  `width`/`height` are known. It describes the picture and never changes until the picture is replaced,
+  which clears it and starts the resizing over.
+- Pictures added before this field existed are filled in over the next sweeps after the release; until then
+  they read `null`.

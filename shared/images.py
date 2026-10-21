@@ -12,10 +12,12 @@ from io import BytesIO
 
 from PIL import Image, ImageOps
 
+from shared import thumbhash
 from shared.storage import imageinfo, r2
 
 WEB_TYPES = ("image/png", "image/jpeg", "image/webp")
 QUALITY = 82
+PLACEHOLDER_SIDE = thumbhash.MAX_SIDE
 
 
 class ImageRejected(Exception):
@@ -77,3 +79,15 @@ def build_renditions(
         resized.save(buffer, "WEBP", quality=QUALITY, method=4)
         out.append(Rendition(width=resized.width, height=resized.height, data=buffer.getvalue()))
     return (original_width, original_height), out
+
+
+def placeholder_hash(data: bytes) -> str:
+    """The ThumbHash (base64) of an already-built rendition, from a copy shrunk to fit 100x100.
+
+    Pure and synchronous like build_renditions. `data` is our own WebP output, so it is not
+    re-validated; a failure here is a bug or a full disk, not a bad upload.
+    """
+    with Image.open(BytesIO(data)) as opened:
+        small = opened.convert("RGBA")
+    small.thumbnail((PLACEHOLDER_SIDE, PLACEHOLDER_SIDE), Image.Resampling.LANCZOS)
+    return thumbhash.to_base64(thumbhash.encode(small.tobytes(), small.width, small.height))
