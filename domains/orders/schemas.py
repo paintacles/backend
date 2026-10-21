@@ -79,7 +79,7 @@ class GiftUpdate(BaseModel):
 
 
 class Gift(BaseModel):
-    """The gift details as the cart holds them (the customer's own draft, email included)."""
+    """One cart line's gift details (the customer's own draft, email included)."""
 
     is_gift: bool = False
     message: str | None = None
@@ -108,6 +108,7 @@ class CartItemResponse(BaseModel):
     line_total_minor: int | None = None
     available: bool = True
     unavailable_reason: str | None = None
+    gift: Gift = Field(default_factory=Gift)
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -136,7 +137,9 @@ class CartResponse(BaseModel):
     discount_minor: int = 0
     # What moved since the customer last saw the cart; empty once they acknowledge it.
     changes: list[CartChange] = Field(default_factory=list)
-    gift: Gift = Field(default_factory=Gift)
+    # True when any line is a gift; `gift_notice` is then the sentence to show in the cart.
+    has_gift: bool = False
+    gift_notice: str | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -281,6 +284,7 @@ class OrderItemResponse(BaseModel):
     quantity: int
     unit_minor: int
     discount_minor: int = 0
+    gift: OrderGift = Field(default_factory=OrderGift)
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -307,7 +311,7 @@ class OrderResponse(BaseModel):
     shipping_address: dict
     price_breakdown: dict
     fulfillment_release_at: datetime | None = None
-    gift: OrderGift = Field(default_factory=OrderGift)
+    is_gift: bool = False
     fulfillment: FulfillmentSummary | None = None
     items: list[OrderItemResponse] = Field(default_factory=list)
     events: list[OrderEventResponse] = Field(default_factory=list)

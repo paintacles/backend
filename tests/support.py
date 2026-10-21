@@ -82,7 +82,7 @@ async def make_order(
     gift: dict | None = None,
 ) -> dict:
     """Active product -> cart -> checkout; returns the order JSON (pending_payment). `gift` is
-    a body for the cart's gift route, applied before checkout."""
+    a body for the gift route of the order's one line, applied before checkout."""
     key = uuid.uuid4().hex[:10]
     rp = await client.post(
         "/api/v1/catalog/products",
@@ -115,13 +115,16 @@ async def make_order(
     )
     rc = await client.post("/api/v1/orders/carts", headers=headers)
     cart = rc.json()["id"]
-    await client.post(
+    added = await client.post(
         f"/api/v1/orders/carts/{cart}/items",
         json={"variant_id": vid, "quantity": qty},
         headers=headers,
     )
     if gift is not None:
-        rg = await client.put(f"/api/v1/orders/carts/{cart}/gift", json=gift, headers=headers)
+        item = added.json()["items"][0]["id"]
+        rg = await client.put(
+            f"/api/v1/orders/carts/{cart}/items/{item}/gift", json=gift, headers=headers
+        )
         assert rg.status_code == 200, rg.text[:300]
     body = {"cart_id": cart, "address_id": ra.json()["id"]}
     body["expected_total_minor"] = await expected_total(client, headers, body)
