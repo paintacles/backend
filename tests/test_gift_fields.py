@@ -265,8 +265,9 @@ async def test_nothing_of_the_gift_reaches_the_provider_or_its_stored_copy(
     row.price_breakdown = {**row.price_breakdown, "provider_rationale": "only printify has it"}
     await db.flush()
     assert (await _pay(client, h, order["id"])).json()["status"] == "confirmed"
+    # a gift order is sent by the owner, after its refund hold
     await fulfillment_service.route(
-        db, UUID(order["id"]), "system:auto-release", now=datetime.now(UTC) + timedelta(hours=2)
+        db, UUID(order["id"]), "admin:owner", now=datetime.now(UTC) + timedelta(hours=2)
     )
     assert sent, "the order reached the adapter"
     blob = (

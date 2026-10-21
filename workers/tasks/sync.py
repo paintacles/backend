@@ -302,6 +302,31 @@ async def run_release_order(order_id: str) -> dict:
 release_order = broker.task(task_name="fulfillment.release_order")(run_release_order)
 
 
+async def run_gift_reminder(order_id: str) -> dict:
+    """Remind the owners that one gift order is still waiting for them (own session)."""
+    from uuid import UUID
+
+    async with async_session_factory() as session:
+        try:
+            outcome = await fulfillment_service.remind_owner_of_gift(session, UUID(order_id))
+            await session.commit()
+            return {"order_id": order_id, "outcome": outcome}
+        except Exception as exc:
+            await session.rollback()
+            await ops_service.record_failure(
+                session,
+                "gift.remind_owner",
+                order_id,
+                f"{type(exc).__name__}: {exc}",
+                {"order_id": order_id},
+            )
+            await session.commit()
+            raise
+
+
+gift_reminder = broker.task(task_name="gift.remind_owner")(run_gift_reminder)
+
+
 async def run_release_held_orders(db: AsyncSession) -> dict:
     """Backstop sweep behind the per-order release. Flushes only; the caller owns the commit."""
     return await fulfillment_service.release_due(db)

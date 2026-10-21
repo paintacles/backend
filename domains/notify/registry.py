@@ -38,7 +38,10 @@ _PROMO = {"description": "", "link": "", "unsubscribe_url": "", "starts_on": ""}
 
 TEMPLATE_META: dict[str, TemplateMeta] = {
     "order_confirmation": TemplateMeta(
-        CUSTOMER, ORDER_MONEY, True, {**_NAME, "hold_minutes": 0, "release_at": ""}
+        CUSTOMER,
+        ORDER_MONEY,
+        True,
+        {**_NAME, "hold_minutes": 0, "release_at": "", "is_gift": False},
     ),
     "order_shipped": TemplateMeta(
         CUSTOMER,
@@ -100,6 +103,8 @@ TEMPLATE_META: dict[str, TemplateMeta] = {
     "admin_password_changed": TemplateMeta(STAFF, ADMIN, True, _NAME),
     "admin_new_signin": TemplateMeta(STAFF, ADMIN, True, _NAME),
     "admin_backup_code_used": TemplateMeta(STAFF, ADMIN, True, _NAME),
+    # Work waiting for the owner. Sent to every active owner, never to a customer.
+    "admin_gift_waiting": TemplateMeta(STAFF, ADMIN, True, {**_NAME, "link": ""}),
 }
 TEMPLATES = tuple(TEMPLATE_META)
 

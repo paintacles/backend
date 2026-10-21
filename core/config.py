@@ -310,6 +310,12 @@ def order_hold_minutes() -> int:
     return _env_int("ORDER_HOLD_MINUTES", 60, 0, 1440)
 
 
+def gift_reminder_hours() -> int:
+    """Hours a gift order may wait for the owner, after its refund hold, before the owner is
+    reminded."""
+    return _env_int("GIFT_REMINDER_HOURS", 6, 1, 168)
+
+
 def cart_abandon_days() -> int:
     """Days of no activity after which an active cart with items is marked abandoned. Its items
     are kept and the cart comes back when the customer next asks for a cart."""

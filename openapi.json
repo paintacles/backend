@@ -13693,6 +13693,11 @@
           "gift": {
             "$ref": "#/components/schemas/OrderGift"
           },
+          "awaiting_owner": {
+            "type": "boolean",
+            "title": "Awaiting Owner",
+            "default": false
+          },
           "price_breakdown": {
             "additionalProperties": true,
             "type": "object",

@@ -81,6 +81,7 @@ async def enqueue_order_confirmation(
     hold_minutes: int,
     to_email: str,
     to_name: str,
+    is_gift: bool = False,
 ) -> None:
     """ "Payment received": what happens next and until when the order can be cancelled.
     Written with the payment confirmation, so a rolled-back payment sends nothing."""
@@ -95,6 +96,7 @@ async def enqueue_order_confirmation(
             "name": to_name,
             "total": format_money(total_minor, currency),
             "hold_minutes": hold_minutes,
+            "is_gift": is_gift,
             "release_at": release_at.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC"),
         },
     )
@@ -366,6 +368,51 @@ async def enqueue_account_email(
         to_name,
         {"name": to_name, **context},
     )
+
+
+async def enqueue_staff_alert(
+    db: AsyncSession,
+    *,
+    kind: str,
+    dedupe: str,
+    **context: object,
+) -> int:
+    """Tell the owners about work waiting for them (`kind` is the template without its
+    `admin_` prefix). Goes to every active owner, or to every active admin when no owner is
+    active, so an alert is never lost to an empty list. Returns how many were queued. The
+    message never carries customer text: it points at the admin console."""
+    from sqlalchemy import select
+
+    from domains.admin.models import ACTIVE, OWNER, Admin
+
+    owners = (
+        (
+            await db.execute(
+                select(Admin)
+                .where(Admin.status == ACTIVE, Admin.role == OWNER)
+                .order_by(Admin.email)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    recipients = owners or (
+        (await db.execute(select(Admin).where(Admin.status == ACTIVE).order_by(Admin.email)))
+        .scalars()
+        .all()
+    )
+    queued = 0
+    for admin in recipients:
+        await enqueue_admin_email(
+            db,
+            kind=kind,
+            dedupe=f"{dedupe}:{admin.id}",
+            to_email=admin.email,
+            to_name=admin.name,
+            **context,
+        )
+        queued += 1
+    return queued
 
 
 async def enqueue_admin_email(

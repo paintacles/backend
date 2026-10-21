@@ -1322,6 +1322,14 @@ schedules nothing). The release itself:
   because a retry could create a second Printify order: the order is left for an admin
   (dead letter `fulfillment.auto_release_ambiguous`, review-queue item).
 
+**Gift orders are the exception.** A paid gift order gets the same `fulfillment_release_at` (the
+customer's refund window) but no `fulfillment.release_order` row, and the release sweep skips it:
+`release_order` answers `gift`. Instead a `gift.remind_owner` outbox row is scheduled for
+`fulfillment_release_at` plus `GIFT_REMINDER_HOURS` (default 6); when it runs and the order is still
+paid and unsent, every active owner gets the `admin_gift_waiting` email (it carries the order number
+and the wait, never the message or the customer). It rides the same `/internal/tasks/pull`, so there
+is no separate schedule. A failed run is a dead letter `gift.remind_owner`.
+
 ### Printify shipping rates
 
 `sync.printify_shipping` refreshes Printify's published shipping rates for the products we sell,
