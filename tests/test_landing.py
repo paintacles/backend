@@ -1,0 +1,64 @@
+import importlib
+import sys
+
+import pytest
+
+from core import landing
+
+
+async def test_the_root_address_serves_the_landing_page(client):
+    r = await client.get("/")
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("text/html")
+    assert "Paintacles" in r.text and landing.TAGLINE in r.text
+    assert 'href="/health"' in r.text
+
+
+async def test_the_landing_page_is_not_in_the_api_schema(client):
+    r = await client.get("/openapi.json")
+    assert "/" not in r.json()["paths"]
+
+
+def test_the_storefront_link_uses_the_configured_url_and_is_escaped(monkeypatch):
+    monkeypatch.setenv("FRONTEND_BASE_URL", 'https://shop.example/"><script>')
+    html = landing.landing_html()
+    assert "<script>" not in html and "Visit the shop" in html
+
+
+def test_no_storefront_link_when_the_url_is_unusable(monkeypatch):
+    monkeypatch.setenv("ENV", "staging")
+    monkeypatch.delenv("FRONTEND_BASE_URL", raising=False)
+    assert "Visit the shop" not in landing.landing_html()
+
+
+@pytest.fixture
+def import_main_as(monkeypatch):
+    """Import main fresh with core.config.ENV patched, then put back the module other tests share."""
+    original = sys.modules["main"]
+    monkeypatch.setattr("core.boot.run_boot_checks", lambda *a, **k: [])
+
+    def load(env: str):
+        monkeypatch.setattr("core.config.ENV", env)
+        sys.modules.pop("main")
+        return importlib.import_module("main")
+
+    yield load
+    sys.modules["main"] = original
+
+
+def test_docs_are_off_in_production_and_on_elsewhere(import_main_as):
+    for env in ("local", "staging", "test"):
+        app = import_main_as(env).app
+        assert (app.docs_url, app.redoc_url, app.openapi_url) == (
+            "/docs",
+            "/redoc",
+            "/openapi.json",
+        )
+    app = import_main_as("production").app
+    assert (app.docs_url, app.redoc_url, app.openapi_url) == (None, None, None)
+
+
+def test_the_copy_keeps_to_the_brand_rules():
+    html = landing.landing_html().lower()
+    for banned in ("print on demand", "print-on-demand", "printify", "printful"):
+        assert banned not in html
