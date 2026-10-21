@@ -372,6 +372,13 @@ def test_every_version_is_filled_in_and_sells_nothing_and_flatters_no_one():
     from domains.reviews import thanks_copy
 
     banned = (
+        "print on demand",
+        "print-on-demand",
+        "printed to order",
+        "printed after",
+        "made to order",
+        "printify",
+        "printful",
         "discount",
         "coupon",
         "% off",
@@ -411,7 +418,7 @@ def test_every_version_is_filled_in_and_sells_nothing_and_flatters_no_one():
         .lines[1]
         .format(name="Ada", product="A and B", order="P-1", was="were")
     )
-    assert one.startswith("Because A and B were printed to order")
+    assert one.startswith("A and B were chosen with a person or a moment in mind")
 
 
 async def test_the_sent_thank_you_for_a_good_review_affirms_the_choice(client, admin_headers, db):
