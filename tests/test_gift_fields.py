@@ -75,6 +75,20 @@ async def test_the_recipient_email_is_optional_normalised_and_checked(client):
         assert r.status_code == 422, bad
 
 
+async def test_a_gift_cart_carries_a_notice_that_the_whole_cart_is_the_gift(client):
+    h = await register(client)
+    cart = await _cart_id(client, h)
+    plain = (await client.get(f"{O}/carts/{cart}", headers=h)).json()
+    assert plain["gift_notice"] is None
+    r = await _put(client, h, cart, {"is_gift": True, "message": "Hello"})
+    assert (
+        r.json()["gift_notice"]
+        == "Everything in this cart is sent together as one gift, to one address."
+    )
+    r = await _put(client, h, cart, {"is_gift": False})
+    assert r.json()["gift_notice"] is None
+
+
 async def test_turning_gifting_off_clears_everything_and_stray_details_are_refused(client):
     h = await register(client)
     cart = await _cart_id(client, h)
@@ -195,6 +209,27 @@ async def test_cancelling_an_order_drops_the_recipient_email(client, db, admin_h
     row = (await db.execute(select(Order).where(Order.id == UUID(order["id"])))).scalar_one()
     assert row.gift_recipient_email is None
     assert row.gift_message == GIFT["message"], "only the email is personal data of a third party"
+
+
+async def test_an_abandoned_cart_drops_the_recipient_email_but_keeps_the_message(
+    client, db, admin_headers
+):
+    from datetime import UTC, datetime, timedelta
+
+    from domains.orders import repository
+    from tests.test_cart_quote_checkout import _product
+
+    h = await register(client)
+    _, (variant,) = await _product(client, admin_headers)
+    cart = await _cart_id(client, h)
+    await client.post(
+        f"{O}/carts/{cart}/items", json={"variant_id": variant, "quantity": 1}, headers=h
+    )
+    await _put(client, h, cart, GIFT)
+    await repository.mark_carts_abandoned(db, datetime.now(UTC) + timedelta(days=1))
+    row = (await db.execute(select(Cart).where(Cart.id == UUID(cart)))).scalar_one()
+    await db.refresh(row)
+    assert row.gift_recipient_email is None and row.gift_message == GIFT["message"]
 
 
 async def test_forget_recipient_email_is_idempotent(client, db, admin_headers):

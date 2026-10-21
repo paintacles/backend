@@ -16064,6 +16064,17 @@
           "gift": {
             "$ref": "#/components/schemas/Gift"
           },
+          "gift_notice": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gift Notice"
+          },
           "created_at": {
             "type": "string",
             "format": "date-time",

@@ -79,6 +79,7 @@ Query parameters:
     "recipient_name": "Tolu",
     "recipient_email": "tolu@example.com"
   },
+  "gift_notice": "Everything in this cart is sent together as one gift, to one address.",
   "created_at": "2026-10-20T12:00:00Z",
   "updated_at": "2026-10-20T12:00:00Z"
 }
@@ -124,6 +125,7 @@ Query parameters:
 | `gift.message` | string \| null | The card message, at most 200 characters, cleaned of control characters. May contain line breaks. |
 | `gift.recipient_name` | string \| null | Who the gift is for, at most 80 characters. |
 | `gift.recipient_email` | string \| null | The recipient's email as typed (lowercased), or null. Only the cart's owner reads it; it is dropped from the cart at checkout. |
+| `gift_notice` | string \| null | A sentence to show in the cart when `gift.is_gift` is true (the message is one per order, so the whole cart is the gift). Null otherwise. |
 | `created_at` | ISO 8601 UTC string | UTC timestamp. |
 | `updated_at` | ISO 8601 UTC string | UTC timestamp. |
 
@@ -317,6 +319,7 @@ Body: `application/json`
       "recipient_name": "Tolu",
       "recipient_email": "tolu@example.com"
     },
+    "gift_notice": "Everything in this cart is sent together as one gift, to one address.",
     "created_at": "2026-10-20T12:00:00Z",
     "updated_at": "2026-10-20T12:00:00Z"
   },
@@ -370,6 +373,7 @@ Body: `application/json`
 | `cart.gift.message` | string \| null | The card message, at most 200 characters, cleaned of control characters. May contain line breaks. |
 | `cart.gift.recipient_name` | string \| null | Who the gift is for, at most 80 characters. |
 | `cart.gift.recipient_email` | string \| null | The recipient's email as typed (lowercased), or null. Only the cart's owner reads it; it is dropped from the cart at checkout. |
+| `cart.gift_notice` | string \| null | A sentence to show in the cart when `gift.is_gift` is true (the message is one per order, so the whole cart is the gift). Null otherwise. |
 | `cart.created_at` | ISO 8601 UTC string | UTC timestamp. |
 | `cart.updated_at` | ISO 8601 UTC string | UTC timestamp. |
 | `skipped` | array of object | Lines that could not be added, each with a `reason`. Tell the customer; do not retry them. |
@@ -450,6 +454,7 @@ Query parameters:
     "recipient_name": "Tolu",
     "recipient_email": "tolu@example.com"
   },
+  "gift_notice": "Everything in this cart is sent together as one gift, to one address.",
   "created_at": "2026-10-20T12:00:00Z",
   "updated_at": "2026-10-20T12:00:00Z"
 }
@@ -495,6 +500,7 @@ Query parameters:
 | `gift.message` | string \| null | The card message, at most 200 characters, cleaned of control characters. May contain line breaks. |
 | `gift.recipient_name` | string \| null | Who the gift is for, at most 80 characters. |
 | `gift.recipient_email` | string \| null | The recipient's email as typed (lowercased), or null. Only the cart's owner reads it; it is dropped from the cart at checkout. |
+| `gift_notice` | string \| null | A sentence to show in the cart when `gift.is_gift` is true (the message is one per order, so the whole cart is the gift). Null otherwise. |
 | `created_at` | ISO 8601 UTC string | UTC timestamp. |
 | `updated_at` | ISO 8601 UTC string | UTC timestamp. |
 
@@ -576,6 +582,7 @@ Query parameters:
     "recipient_name": "Tolu",
     "recipient_email": "tolu@example.com"
   },
+  "gift_notice": "Everything in this cart is sent together as one gift, to one address.",
   "created_at": "2026-10-20T12:00:00Z",
   "updated_at": "2026-10-20T12:00:00Z"
 }
@@ -621,6 +628,7 @@ Query parameters:
 | `gift.message` | string \| null | The card message, at most 200 characters, cleaned of control characters. May contain line breaks. |
 | `gift.recipient_name` | string \| null | Who the gift is for, at most 80 characters. |
 | `gift.recipient_email` | string \| null | The recipient's email as typed (lowercased), or null. Only the cart's owner reads it; it is dropped from the cart at checkout. |
+| `gift_notice` | string \| null | A sentence to show in the cart when `gift.is_gift` is true (the message is one per order, so the whole cart is the gift). Null otherwise. |
 | `created_at` | ISO 8601 UTC string | UTC timestamp. |
 | `updated_at` | ISO 8601 UTC string | UTC timestamp. |
 
@@ -718,6 +726,7 @@ Body: `application/json`
     "recipient_name": "Tolu",
     "recipient_email": "tolu@example.com"
   },
+  "gift_notice": "Everything in this cart is sent together as one gift, to one address.",
   "created_at": "2026-10-20T12:00:00Z",
   "updated_at": "2026-10-20T12:00:00Z"
 }
@@ -763,6 +772,7 @@ Body: `application/json`
 | `gift.message` | string \| null | The card message, at most 200 characters, cleaned of control characters. May contain line breaks. |
 | `gift.recipient_name` | string \| null | Who the gift is for, at most 80 characters. |
 | `gift.recipient_email` | string \| null | The recipient's email as typed (lowercased), or null. Only the cart's owner reads it; it is dropped from the cart at checkout. |
+| `gift_notice` | string \| null | A sentence to show in the cart when `gift.is_gift` is true (the message is one per order, so the whole cart is the gift). Null otherwise. |
 | `created_at` | ISO 8601 UTC string | UTC timestamp. |
 | `updated_at` | ISO 8601 UTC string | UTC timestamp. |
 
@@ -863,6 +873,7 @@ Body: `application/json`
     "recipient_name": "Tolu",
     "recipient_email": "tolu@example.com"
   },
+  "gift_notice": "Everything in this cart is sent together as one gift, to one address.",
   "created_at": "2026-10-20T12:00:00Z",
   "updated_at": "2026-10-20T12:00:00Z"
 }
@@ -908,6 +919,7 @@ Body: `application/json`
 | `gift.message` | string \| null | The card message, at most 200 characters, cleaned of control characters. May contain line breaks. |
 | `gift.recipient_name` | string \| null | Who the gift is for, at most 80 characters. |
 | `gift.recipient_email` | string \| null | The recipient's email as typed (lowercased), or null. Only the cart's owner reads it; it is dropped from the cart at checkout. |
+| `gift_notice` | string \| null | A sentence to show in the cart when `gift.is_gift` is true (the message is one per order, so the whole cart is the gift). Null otherwise. |
 | `created_at` | ISO 8601 UTC string | UTC timestamp. |
 | `updated_at` | ISO 8601 UTC string | UTC timestamp. |
 
@@ -993,6 +1005,7 @@ Query parameters:
     "recipient_name": "Tolu",
     "recipient_email": "tolu@example.com"
   },
+  "gift_notice": "Everything in this cart is sent together as one gift, to one address.",
   "created_at": "2026-10-20T12:00:00Z",
   "updated_at": "2026-10-20T12:00:00Z"
 }
@@ -1038,6 +1051,7 @@ Query parameters:
 | `gift.message` | string \| null | The card message, at most 200 characters, cleaned of control characters. May contain line breaks. |
 | `gift.recipient_name` | string \| null | Who the gift is for, at most 80 characters. |
 | `gift.recipient_email` | string \| null | The recipient's email as typed (lowercased), or null. Only the cart's owner reads it; it is dropped from the cart at checkout. |
+| `gift_notice` | string \| null | A sentence to show in the cart when `gift.is_gift` is true (the message is one per order, so the whole cart is the gift). Null otherwise. |
 | `created_at` | ISO 8601 UTC string | UTC timestamp. |
 | `updated_at` | ISO 8601 UTC string | UTC timestamp. |
 
@@ -1122,6 +1136,7 @@ Query parameters:
     "recipient_name": "Tolu",
     "recipient_email": "tolu@example.com"
   },
+  "gift_notice": "Everything in this cart is sent together as one gift, to one address.",
   "created_at": "2026-10-20T12:00:00Z",
   "updated_at": "2026-10-20T12:00:00Z"
 }
@@ -1167,6 +1182,7 @@ Query parameters:
 | `gift.message` | string \| null | The card message, at most 200 characters, cleaned of control characters. May contain line breaks. |
 | `gift.recipient_name` | string \| null | Who the gift is for, at most 80 characters. |
 | `gift.recipient_email` | string \| null | The recipient's email as typed (lowercased), or null. Only the cart's owner reads it; it is dropped from the cart at checkout. |
+| `gift_notice` | string \| null | A sentence to show in the cart when `gift.is_gift` is true (the message is one per order, so the whole cart is the gift). Null otherwise. |
 | `created_at` | ISO 8601 UTC string | UTC timestamp. |
 | `updated_at` | ISO 8601 UTC string | UTC timestamp. |
 
@@ -1268,6 +1284,7 @@ Body: `application/json`
     "recipient_name": "Tolu",
     "recipient_email": "tolu@example.com"
   },
+  "gift_notice": "Everything in this cart is sent together as one gift, to one address.",
   "created_at": "2026-10-20T12:00:00Z",
   "updated_at": "2026-10-20T12:00:00Z"
 }
@@ -1313,6 +1330,7 @@ Body: `application/json`
 | `gift.message` | string \| null | The card message, at most 200 characters, cleaned of control characters. May contain line breaks. |
 | `gift.recipient_name` | string \| null | Who the gift is for, at most 80 characters. |
 | `gift.recipient_email` | string \| null | The recipient's email as typed (lowercased), or null. Only the cart's owner reads it; it is dropped from the cart at checkout. |
+| `gift_notice` | string \| null | A sentence to show in the cart when `gift.is_gift` is true (the message is one per order, so the whole cart is the gift). Null otherwise. |
 | `created_at` | ISO 8601 UTC string | UTC timestamp. |
 | `updated_at` | ISO 8601 UTC string | UTC timestamp. |
 
@@ -1398,6 +1416,7 @@ Query parameters:
     "recipient_name": "Tolu",
     "recipient_email": "tolu@example.com"
   },
+  "gift_notice": "Everything in this cart is sent together as one gift, to one address.",
   "created_at": "2026-10-20T12:00:00Z",
   "updated_at": "2026-10-20T12:00:00Z"
 }
@@ -1443,6 +1462,7 @@ Query parameters:
 | `gift.message` | string \| null | The card message, at most 200 characters, cleaned of control characters. May contain line breaks. |
 | `gift.recipient_name` | string \| null | Who the gift is for, at most 80 characters. |
 | `gift.recipient_email` | string \| null | The recipient's email as typed (lowercased), or null. Only the cart's owner reads it; it is dropped from the cart at checkout. |
+| `gift_notice` | string \| null | A sentence to show in the cart when `gift.is_gift` is true (the message is one per order, so the whole cart is the gift). Null otherwise. |
 | `created_at` | ISO 8601 UTC string | UTC timestamp. |
 | `updated_at` | ISO 8601 UTC string | UTC timestamp. |
 
@@ -2659,9 +2679,17 @@ customer has ordered since they last touched the cart.
 
 ### Gifts
 
-Every product can be sent as a gift. Set the gift on the cart with `PUT /carts/{cart_id}/gift`;
+Any order can be sent as a gift. There is one gift message per order (the print provider takes
+one per parcel), so the whole cart is the gift. Set it on the cart with `PUT /carts/{cart_id}/gift`;
 checkout copies it onto the order and nothing else about checkout changes. The price, quote and
 `expected_total_minor` are the same with or without a gift.
+
+What the UI should do:
+
+- Hint under the message box: the recipient is not told who the gift is from unless the message
+  says so, so the sender should sign it (for example "Love, Ada") if they want to be known.
+- When `gift.is_gift` is true, show `gift_notice` in the cart: everything in it is sent together
+  as one gift, to one address. Use the address of the person who should receive it.
 
 - The message is free text from a customer that staff and a stranger will read. It is cleaned on
   the way in (control, zero-width and direction-override characters removed), limited to 200
@@ -2669,7 +2697,7 @@ checkout copies it onto the order and nothing else about checkout changes. The p
 - Only the order's own customer and staff can read it.
 - The recipient's email is optional and is personal data about someone who is not our customer.
   The cart returns it to its owner as typed. An order returns it masked (`t***@example.com`), also
-  to staff. It is dropped from the cart at checkout, kept encrypted on the order only until the
+  to staff. It is dropped from the cart at checkout or when the cart is abandoned, kept encrypted on the order only until the
   recipient has been written to, and dropped at once if the order is cancelled or refunded.
 - The gift is never sent to the print provider; the owner enters the message by hand.
 

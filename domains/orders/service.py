@@ -95,6 +95,9 @@ _TRANSITIONS: dict[OrderStatus, set[OrderStatus]] = {
 
 _ORDER_NUMBER_ATTEMPTS = 5
 
+# One gift message per order, so a gift cart is one gift in one parcel to one address.
+GIFT_CART_NOTICE = "Everything in this cart is sent together as one gift, to one address."
+
 
 async def _generate_order_number(db: AsyncSession) -> str:
     for _ in range(_ORDER_NUMBER_ATTEMPTS):
@@ -494,6 +497,7 @@ async def cart_view(db: AsyncSession, cart: Cart, currency: str) -> CartResponse
         discount_minor=evaluation.discount.total_minor if evaluation else 0,
         changes=changes,
         gift=Gift(**cart.gift),
+        gift_notice=GIFT_CART_NOTICE if cart.is_gift else None,
         created_at=cart.created_at,
         updated_at=cart.updated_at,
     )
