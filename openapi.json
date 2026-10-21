@@ -168,7 +168,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PaginatedResponse_Union_ProductResponse__dict__"
+                  "$ref": "#/components/schemas/PaginatedResponse_Union_ProductResponse__PublicProductResponse__"
                 }
               }
             }
@@ -584,8 +584,7 @@
                       "$ref": "#/components/schemas/ProductResponse"
                     },
                     {
-                      "type": "object",
-                      "additionalProperties": true
+                      "$ref": "#/components/schemas/PublicProductResponse"
                     }
                   ],
                   "title": "Response Get Product By Handle Api V1 Catalog Products Handle  Handle  Get"
@@ -641,9 +640,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "additionalProperties": true,
-                  "title": "Response Get Product Storefront Api V1 Catalog Products Handle  Handle  Storefront Get"
+                  "$ref": "#/components/schemas/PublicProductResponse"
                 }
               }
             }
@@ -701,8 +698,7 @@
                       "$ref": "#/components/schemas/ProductResponse"
                     },
                     {
-                      "type": "object",
-                      "additionalProperties": true
+                      "$ref": "#/components/schemas/PublicProductResponse"
                     }
                   ],
                   "title": "Response Get Product Api V1 Catalog Products  Product Id  Get"
@@ -1751,7 +1747,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PaginatedResponse_Union_ProductResponse__dict__"
+                  "$ref": "#/components/schemas/PaginatedResponse_Union_ProductResponse__PublicProductResponse__"
                 }
               }
             }
@@ -7604,8 +7600,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "additionalProperties": true,
-                    "type": "object"
+                    "$ref": "#/components/schemas/CountryResponse"
                   },
                   "type": "array",
                   "title": "Response Countries Api V1 Meta Countries Get"
@@ -7630,8 +7625,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "additionalProperties": true,
-                    "type": "object"
+                    "$ref": "#/components/schemas/CurrencyResponse"
                   },
                   "type": "array",
                   "title": "Response Currencies Api V1 Meta Currencies Get"
@@ -16387,6 +16381,17 @@
             "type": "array",
             "title": "Renditions"
           },
+          "thumbhash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Thumbhash"
+          },
           "source": {
             "type": "string",
             "enum": [
@@ -16408,7 +16413,7 @@
           "source"
         ],
         "title": "CollectionImageResponse",
-        "description": "`source` says where the picture came from: `own` (set for this slot), `card` (a banner\nthat falls back to the card picture) or `product` (the first product's picture, used when\nno card was set). `renditions` fill in shortly after an image is set; show `url` until\nthen."
+        "description": "`source` says where the picture came from: `own` (set for this slot), `card` (a banner\nthat falls back to the card picture) or `product` (the first product's picture, used when\nno card was set). `renditions` and `thumbhash` fill in shortly after an image is set; show\n`url` until then."
       },
       "CollectionImageSet": {
         "properties": {
@@ -16690,6 +16695,67 @@
         "type": "object",
         "title": "CollectionUpdate",
         "description": "Partial update; only the fields sent change.\n\n`rule` is tri-state: absent keeps the rule, an object sets or replaces it, and an\nexplicit null removes it. A rule change that would add or drop live products is refused\nuntil it is repeated with `confirm: true` (the refusal reports the numbers).\n`pin_current_matches` goes with removing a rule: it keeps today's matches by pinning them\nas members, so nothing disappears."
+      },
+      "CountryResponse": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "postal_required": {
+            "type": "boolean",
+            "title": "Postal Required"
+          },
+          "postal_pattern": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Postal Pattern"
+          },
+          "postal_example": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Postal Example"
+          },
+          "province_required": {
+            "type": "boolean",
+            "title": "Province Required"
+          },
+          "provinces": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Provinces"
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "name",
+          "postal_required",
+          "postal_pattern",
+          "postal_example",
+          "province_required",
+          "provinces"
+        ],
+        "title": "CountryResponse",
+        "description": "A country we ship to, with the rules the address form follows (the server validates\nagainst the same registry)."
       },
       "CouponResponse": {
         "properties": {
@@ -17023,6 +17089,34 @@
           "recent_changes"
         ],
         "title": "CurrencyRatesResponse"
+      },
+      "CurrencyResponse": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "symbol": {
+            "type": "string",
+            "title": "Symbol"
+          },
+          "exponent": {
+            "type": "integer",
+            "title": "Exponent"
+          },
+          "available": {
+            "type": "boolean",
+            "title": "Available"
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "symbol",
+          "exponent",
+          "available"
+        ],
+        "title": "CurrencyResponse"
       },
       "CustomerProfileResponse": {
         "properties": {
@@ -17461,6 +17555,24 @@
         "title": "Enrolment",
         "description": "Add `totp_secret` (or scan `otpauth_uri` as a QR code) in an authenticator app, then sign\nin with the current code: the first valid code switches the account on. Shown once."
       },
+      "FacetCount": {
+        "properties": {
+          "value": {
+            "type": "string",
+            "title": "Value"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          }
+        },
+        "type": "object",
+        "required": [
+          "value",
+          "count"
+        ],
+        "title": "FacetCount"
+      },
       "ForceFulfillRequest": {
         "properties": {
           "reason": {
@@ -17864,8 +17976,7 @@
                 "$ref": "#/components/schemas/ProductResponse"
               },
               {
-                "additionalProperties": true,
-                "type": "object"
+                "$ref": "#/components/schemas/PublicProductResponse"
               }
             ],
             "title": "Product"
@@ -18041,6 +18152,17 @@
             },
             "type": "array",
             "title": "Renditions"
+          },
+          "thumbhash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Thumbhash"
           }
         },
         "type": "object",
@@ -18054,7 +18176,7 @@
           "created_at"
         ],
         "title": "ImageResponse",
-        "description": "`url` is the original. `renditions` (smallest first, WebP) fill in shortly after the image\nis added; use them for `srcset` and fall back to `url` while the list is empty."
+        "description": "`url` is the original. `renditions` (smallest first, WebP) and `thumbhash` fill in shortly\nafter the image is added; use renditions for `srcset` and fall back to `url` while the list\nis empty."
       },
       "InjectRequest": {
         "properties": {
@@ -20282,7 +20404,7 @@
         ],
         "title": "PaginatedResponse[TransactionResponse]"
       },
-      "PaginatedResponse_Union_ProductResponse__dict__": {
+      "PaginatedResponse_Union_ProductResponse__PublicProductResponse__": {
         "properties": {
           "items": {
             "items": {
@@ -20291,8 +20413,7 @@
                   "$ref": "#/components/schemas/ProductResponse"
                 },
                 {
-                  "additionalProperties": true,
-                  "type": "object"
+                  "$ref": "#/components/schemas/PublicProductResponse"
                 }
               ]
             },
@@ -20324,7 +20445,7 @@
           "page_size",
           "pages"
         ],
-        "title": "PaginatedResponse[Union[ProductResponse, dict]]"
+        "title": "PaginatedResponse[Union[ProductResponse, PublicProductResponse]]"
       },
       "PaginatedResponse_WishlistProductGroup_": {
         "properties": {
@@ -20699,6 +20820,39 @@
           "created_at"
         ],
         "title": "PriceChangeResponse"
+      },
+      "PriceSpan": {
+        "properties": {
+          "min": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min"
+          },
+          "max": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max"
+          }
+        },
+        "type": "object",
+        "required": [
+          "min",
+          "max"
+        ],
+        "title": "PriceSpan",
+        "description": "The cheapest buyable price of the lowest and highest priced matches, in minor units."
       },
       "PrintifyImportRequest": {
         "properties": {
@@ -21867,6 +22021,267 @@
         "title": "PromotionUpdate",
         "description": "Every field optional. While the promotion is a draft any of them may change; once it is\nactive only the wording, the end date and the caps can (a customer is relying on the rest)."
       },
+      "PublicImage": {
+        "properties": {
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "alt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Alt"
+          },
+          "position": {
+            "type": "integer",
+            "title": "Position"
+          },
+          "width": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Width"
+          },
+          "height": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Height"
+          },
+          "renditions": {
+            "items": {
+              "$ref": "#/components/schemas/RenditionResponse"
+            },
+            "type": "array",
+            "title": "Renditions"
+          },
+          "thumbhash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Thumbhash"
+          }
+        },
+        "type": "object",
+        "required": [
+          "url",
+          "alt",
+          "position",
+          "width",
+          "height"
+        ],
+        "title": "PublicImage"
+      },
+      "PublicOption": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "type": {
+            "type": "string",
+            "title": "Type",
+            "default": ""
+          },
+          "values": {
+            "items": {
+              "$ref": "#/components/schemas/PublicOptionValue"
+            },
+            "type": "array",
+            "title": "Values"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "PublicOption",
+        "description": "One option group (Size, Colour): only the values a listed variant still uses."
+      },
+      "PublicOptionValue": {
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "hex": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hex"
+          }
+        },
+        "type": "object",
+        "required": [
+          "title"
+        ],
+        "title": "PublicOptionValue"
+      },
+      "PublicProductResponse": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "slug": {
+            "type": "string",
+            "title": "Slug"
+          },
+          "uid": {
+            "type": "string",
+            "title": "Uid"
+          },
+          "handle": {
+            "type": "string",
+            "title": "Handle"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "rating_avg": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rating Avg"
+          },
+          "rating_count": {
+            "type": "integer",
+            "title": "Rating Count"
+          },
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/PublicOption"
+            },
+            "type": "array",
+            "title": "Options"
+          },
+          "size_guide": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Size Guide"
+          },
+          "currency": {
+            "type": "string",
+            "title": "Currency"
+          },
+          "available": {
+            "type": "boolean",
+            "title": "Available"
+          },
+          "price_from_minor": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price From Minor"
+          },
+          "variants": {
+            "items": {
+              "$ref": "#/components/schemas/PublicVariant"
+            },
+            "type": "array",
+            "title": "Variants"
+          },
+          "images": {
+            "items": {
+              "$ref": "#/components/schemas/PublicImage"
+            },
+            "type": "array",
+            "title": "Images"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "slug",
+          "uid",
+          "handle",
+          "title",
+          "description",
+          "status",
+          "rating_avg",
+          "rating_count",
+          "options",
+          "size_guide",
+          "currency",
+          "available",
+          "price_from_minor",
+          "variants",
+          "images"
+        ],
+        "title": "PublicProductResponse",
+        "description": "The storefront view of a product: what a shopper (or any signed-out caller) gets. No\nprovider ids, cost, sync internals or print files. Prices are in `currency`.\n\nBuilt by `printify_sync.present_public`; a test keeps the two in step."
+      },
       "PublicReview": {
         "properties": {
           "author_name": {
@@ -21999,6 +22414,84 @@
         ],
         "title": "PublicReviewList",
         "description": "`rating_avg` is null until a review is approved. `breakdown` counts approved reviews per\nstar (\"1\" to \"5\"); the numbers always add up to `rating_count`."
+      },
+      "PublicVariant": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "sku": {
+            "type": "string",
+            "title": "Sku"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "price_minor": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price Minor"
+          },
+          "compare_at_minor": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Compare At Minor"
+          },
+          "options": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Options"
+          },
+          "position": {
+            "type": "integer",
+            "title": "Position"
+          },
+          "available": {
+            "type": "boolean",
+            "title": "Available"
+          },
+          "unavailable_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unavailable Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "sku",
+          "title",
+          "price_minor",
+          "compare_at_minor",
+          "options",
+          "position",
+          "available",
+          "unavailable_reason"
+        ],
+        "title": "PublicVariant"
       },
       "PurchasedCollection": {
         "properties": {
@@ -22481,8 +22974,7 @@
                 "$ref": "#/components/schemas/ProductResponse"
               },
               {
-                "additionalProperties": true,
-                "type": "object"
+                "$ref": "#/components/schemas/PublicProductResponse"
               }
             ],
             "title": "Product"
@@ -23415,6 +23907,52 @@
         ],
         "title": "SavedCardResponse"
       },
+      "SearchFacets": {
+        "properties": {
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "tags": {
+            "items": {
+              "$ref": "#/components/schemas/FacetCount"
+            },
+            "type": "array",
+            "title": "Tags"
+          },
+          "options": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/components/schemas/FacetCount"
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Options"
+          },
+          "price_minor": {
+            "$ref": "#/components/schemas/PriceSpan"
+          },
+          "on_sale": {
+            "type": "integer",
+            "title": "On Sale"
+          },
+          "available": {
+            "type": "integer",
+            "title": "Available"
+          }
+        },
+        "type": "object",
+        "required": [
+          "total",
+          "tags",
+          "options",
+          "price_minor",
+          "on_sale",
+          "available"
+        ],
+        "title": "SearchFacets"
+      },
       "SearchInsightsResponse": {
         "properties": {
           "days": {
@@ -23473,8 +24011,7 @@
                   "$ref": "#/components/schemas/ProductResponse"
                 },
                 {
-                  "additionalProperties": true,
-                  "type": "object"
+                  "$ref": "#/components/schemas/PublicProductResponse"
                 }
               ]
             },
@@ -23524,14 +24061,12 @@
           "facets": {
             "anyOf": [
               {
-                "additionalProperties": true,
-                "type": "object"
+                "$ref": "#/components/schemas/SearchFacets"
               },
               {
                 "type": "null"
               }
-            ],
-            "title": "Facets"
+            ]
           }
         },
         "type": "object",

@@ -3,8 +3,8 @@ review often do not read the same message every time.
 
 Its job is to make a customer feel they chose well and that the shop is glad to have them, so that
 the next order feels natural, without ever selling. Nothing here offers a discount, names another
-product or praises the person. The comfort comes from true things about the purchase: it was made
-after they ordered it, nothing was left over or wasted, it was picked on purpose.
+product or praises the person. The comfort comes from true things about the purchase: it was picked
+on purpose, for a person or a moment that mattered to them.
 
 Two groups. Reviews averaging 3.5 stars or more get the "you chose well" versions. Anything lower
 gets versions that thank the customer for being candid and point to support, because telling
@@ -32,7 +32,7 @@ VERSIONS: tuple[Copy, ...] = (
         "Thank you for your review of {product}",
         (
             "Hi {name}, thank you for taking the time to review {product}.",
-            "{product} {was} printed after you ordered, made for you rather than taken off a shelf. That is a good way to get something, and we are glad you chose it here.",
+            "{product} {was} chosen for the people and moments you care about, which is exactly what our designs are for. That was a good choice, and we are glad you made it here.",
             "Your review will appear once a person has checked it.",
         ),
         "positive",
@@ -41,7 +41,7 @@ VERSIONS: tuple[Copy, ...] = (
         "Thank you, {name}",
         (
             "Hi {name}, your review of {product} is in, and we are grateful for it.",
-            "Nothing in this shop is made until somebody chooses it. {product} exists because you did, and it was a good choice.",
+            "Every design here is made for a person or a moment worth marking. {product} found its way to yours, and it was a good choice.",
             "It shows on the product page after a quick check.",
         ),
         "positive",
@@ -50,7 +50,7 @@ VERSIONS: tuple[Copy, ...] = (
         "Thank you for being our customer",
         (
             "Hi {name}, thank you for reviewing {product}, and for being our customer.",
-            "Ordering something made just for you takes a little trust, because you cannot hold it first. It was a sound choice, and we are happy to have earned that trust.",
+            "Buying from a shop you have not tried before takes a little trust, because you cannot hold the thing first. It was a sound choice, and we are happy to have earned that trust.",
             "Your review will be public after a quick check.",
         ),
         "positive",
@@ -68,7 +68,7 @@ VERSIONS: tuple[Copy, ...] = (
         "A note of thanks for order {order}",
         (
             "Hi {name}, thank you for the review that came with order {order}.",
-            "Because {product} {was} printed to order, nothing was left over and nothing was wasted making it. That is a small thing, and it is part of why choosing this way is worth feeling good about.",
+            "{product} {was} chosen with a person or a moment in mind, and that is the part we care about most. It is a good choice, and one worth feeling good about.",
             "Once it has been checked, your review will show with your first name and last initial.",
         ),
         "positive",
@@ -77,7 +77,7 @@ VERSIONS: tuple[Copy, ...] = (
         "Thank you for the review",
         (
             "Hi {name}, thank you for writing about {product}.",
-            "You chose something made for you and not for a crowd. We think that was a good choice, and your words will help the next person decide.",
+            "You chose a design for a reason that matters to you. We think that was a good choice, and your words will help the next person decide.",
             "It will appear after a quick check.",
         ),
         "positive",
@@ -86,7 +86,7 @@ VERSIONS: tuple[Copy, ...] = (
         "Review received, thank you",
         (
             "Hi {name}, your review of {product} has reached us. Thank you.",
-            "There is a lot of choice out there, and you picked a piece that is printed to order. That was a good choice, and customers like you are the reason we make things that way.",
+            "There is a lot of choice out there, and you picked a piece from here. That was a good choice, and customers like you are the reason we make designs for the people and moments they love.",
             "You will see it on the product page once it has been checked.",
         ),
         "positive",
@@ -95,7 +95,7 @@ VERSIONS: tuple[Copy, ...] = (
         "Thank you, {name}",
         (
             "Hi {name}, thank you for reviewing {product}.",
-            "It is lovely to think of {product} out in the world with you. A piece made after you order it feels different from one that sat in a box for months, and we hope that shows. You made a good choice.",
+            "It is lovely to think of {product} out in the world with you, part of a moment you will remember. We hope it shows how much care went into choosing it, and you made a good choice.",
             "Your review goes up after a quick check.",
         ),
         "positive",
@@ -104,7 +104,7 @@ VERSIONS: tuple[Copy, ...] = (
         "Glad {product} found you",
         (
             "Hi {name}, thank you for the review of {product}.",
-            "We are glad it found its way to you. Choosing a made to order piece was a good call, and the care that goes into printing it is the point of doing it this way.",
+            "We are glad it found its way to you. Choosing a design made for a moment like yours was a good call, and helping people own those moments is the point of this shop.",
             "It will be visible after a quick check.",
         ),
         "positive",
@@ -131,7 +131,7 @@ VERSIONS: tuple[Copy, ...] = (
         "Order {order}: thank you",
         (
             "Hi {name}, thank you for reviewing {product} from order {order}.",
-            "Waiting for something to be made takes patience, and you had it. We hope the result felt worth the wait, because choosing it was a good decision.",
+            "Waiting for something to arrive takes patience, and you had it. We hope it felt worth the wait, because choosing it was a good decision.",
             "Your review will go up after a quick check.",
         ),
         "positive",
@@ -212,7 +212,7 @@ VERSIONS: tuple[Copy, ...] = (
         "About your review of {product}",
         (
             "Hi {name}, thank you for reviewing {product}.",
-            "A made to order item should be right when it arrives. If it was not, we want to know, and a review is one way to tell us.",
+            "An order should be right when it arrives. If it was not, we want to know, and a review is one way to tell us.",
             "You can also contact support and we will look at order {order}.",
         ),
         "critical",
