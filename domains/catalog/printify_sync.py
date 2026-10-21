@@ -414,6 +414,7 @@ def present_public(product: Product, rate: FxRate | None = None, currency: str =
                 "width": i.width_px,
                 "height": i.height_px,
                 "renditions": list(i.renditions or []),
+                "thumbhash": i.thumbhash,
             }
             for i in product.images
         ],

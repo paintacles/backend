@@ -242,8 +242,9 @@ class RenditionResponse(BaseModel):
 
 
 class ImageResponse(BaseModel):
-    """`url` is the original. `renditions` (smallest first, WebP) fill in shortly after the image
-    is added; use them for `srcset` and fall back to `url` while the list is empty."""
+    """`url` is the original. `renditions` (smallest first, WebP) and `thumbhash` fill in shortly
+    after the image is added; use renditions for `srcset` and fall back to `url` while the list
+    is empty."""
 
     id: UUID
     product_id: UUID
@@ -255,6 +256,7 @@ class ImageResponse(BaseModel):
     width: int | None = Field(None, validation_alias=AliasChoices("width", "width_px"))
     height: int | None = Field(None, validation_alias=AliasChoices("height", "height_px"))
     renditions: list[RenditionResponse] = Field(default_factory=list)
+    thumbhash: str | None = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -346,6 +348,7 @@ class PublicImage(BaseModel):
     width: int | None
     height: int | None
     renditions: list[RenditionResponse] = Field(default_factory=list)
+    thumbhash: str | None = None
 
 
 class PublicProductResponse(BaseModel):
@@ -564,8 +567,8 @@ class CollectionImageSet(BaseModel):
 class CollectionImageResponse(BaseModel):
     """`source` says where the picture came from: `own` (set for this slot), `card` (a banner
     that falls back to the card picture) or `product` (the first product's picture, used when
-    no card was set). `renditions` fill in shortly after an image is set; show `url` until
-    then."""
+    no card was set). `renditions` and `thumbhash` fill in shortly after an image is set; show
+    `url` until then."""
 
     slot: Literal["banner", "card"]
     url: str
@@ -573,6 +576,7 @@ class CollectionImageResponse(BaseModel):
     width: int | None
     height: int | None
     renditions: list[RenditionResponse]
+    thumbhash: str | None = None
     source: Literal["own", "card", "product"]
 
 

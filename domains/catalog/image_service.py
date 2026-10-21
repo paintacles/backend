@@ -3,7 +3,8 @@
 Every product image row (and every collection banner or card) starts `pending`. A sweep (kicked right after images are created, and
 on a schedule as the backstop) fetches each source over https from an allowed host, builds
 WebP renditions with Pillow in a thread, stores them in R2 under a content-addressed key
-(immutable, so cacheable forever) and records them on the row. A source that can never work
+(immutable, so cacheable forever) and records them on the row, with a ThumbHash preview made
+from the smallest one. A source that can never work
 (wrong type, too big, host not allowed) is marked failed for good; a network or storage hiccup
 is retried by later sweeps, up to MAX_ATTEMPTS. Clients always have `url` (the original) to fall
 back on until `renditions` is filled.
@@ -114,6 +115,11 @@ async def _build(image: ProductImage | CollectionImage) -> None:
             )
     except StorageError as exc:
         raise TransientImageError("storage unavailable") from exc
+    try:
+        image.thumbhash = await asyncio.to_thread(images.placeholder_hash, built[0].data)
+    except Exception:  # the preview is a nicety: never fail a good image over it
+        log.warning("image %s placeholder failed", image.id, exc_info=True)
+        image.thumbhash = None
     image.width_px, image.height_px = original
     image.renditions = stored
     image.rendition_status = "ready"

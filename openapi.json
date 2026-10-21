@@ -16381,6 +16381,17 @@
             "type": "array",
             "title": "Renditions"
           },
+          "thumbhash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Thumbhash"
+          },
           "source": {
             "type": "string",
             "enum": [
@@ -16402,7 +16413,7 @@
           "source"
         ],
         "title": "CollectionImageResponse",
-        "description": "`source` says where the picture came from: `own` (set for this slot), `card` (a banner\nthat falls back to the card picture) or `product` (the first product's picture, used when\nno card was set). `renditions` fill in shortly after an image is set; show `url` until\nthen."
+        "description": "`source` says where the picture came from: `own` (set for this slot), `card` (a banner\nthat falls back to the card picture) or `product` (the first product's picture, used when\nno card was set). `renditions` and `thumbhash` fill in shortly after an image is set; show\n`url` until then."
       },
       "CollectionImageSet": {
         "properties": {
@@ -18141,6 +18152,17 @@
             },
             "type": "array",
             "title": "Renditions"
+          },
+          "thumbhash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Thumbhash"
           }
         },
         "type": "object",
@@ -18154,7 +18176,7 @@
           "created_at"
         ],
         "title": "ImageResponse",
-        "description": "`url` is the original. `renditions` (smallest first, WebP) fill in shortly after the image\nis added; use them for `srcset` and fall back to `url` while the list is empty."
+        "description": "`url` is the original. `renditions` (smallest first, WebP) and `thumbhash` fill in shortly\nafter the image is added; use renditions for `srcset` and fall back to `url` while the list\nis empty."
       },
       "InjectRequest": {
         "properties": {
@@ -22048,6 +22070,17 @@
             },
             "type": "array",
             "title": "Renditions"
+          },
+          "thumbhash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Thumbhash"
           }
         },
         "type": "object",

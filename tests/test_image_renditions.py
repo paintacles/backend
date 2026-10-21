@@ -1,6 +1,7 @@
 """Resized product images: the Pillow builder, the sweep that makes and stores them, and what the
 product API returns."""
 
+import base64
 import hashlib
 import json
 import uuid
@@ -157,6 +158,7 @@ async def test_a_new_image_is_resized_stored_and_served(client, db, admin_header
     url = source.put("front.jpg", original)
     pid, created = await _product_with_image(client, admin_headers, url)
     assert created["renditions"] == [] and created["width"] is None  # not yet: use `url`
+    assert created["thumbhash"] is None
     assert len(await _pending_tasks(db)) == 1  # a worker run was queued
 
     report = await image_service.process_pending(db)
@@ -176,6 +178,9 @@ async def test_a_new_image_is_resized_stored_and_served(client, db, admin_header
         "height": 213,
         "url": f"https://cdn.example.com/renditions/{digest}/320.webp",
     }
+    assert (
+        isinstance(image["thumbhash"], str) and 8 < len(base64.b64decode(image["thumbhash"])) < 40
+    )
     assert (await image_service.process_pending(db))["processed"] == 0  # nothing left to do
 
 
@@ -252,6 +257,48 @@ async def test_storage_trouble_is_retried(db, source, monkeypatch):
     assert row.rendition_attempts < image_service.MAX_ATTEMPTS and row.renditions == []
 
 
+async def test_a_failing_preview_never_fails_a_good_image(db, source, stored, monkeypatch):
+    def broken(data):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(images, "placeholder_hash", broken)
+    pid = await _bare_product(db)
+    row = await _bare_image(db, pid, source.put("ok.jpg", _jpeg(900, 600)))
+    await image_service.process_pending(db)
+    assert row.rendition_status == "ready" and row.rendition_error is None
+    assert len(row.renditions) == 3 and row.thumbhash is None
+
+
+async def test_the_preview_comes_from_the_smallest_rendition(db, source, stored, monkeypatch):
+    seen = []
+    real = images.placeholder_hash
+
+    def spy(data):
+        seen.append(_decode(data).width)
+        return real(data)
+
+    monkeypatch.setattr(images, "placeholder_hash", spy)
+    pid = await _bare_product(db)
+    await _bare_image(db, pid, source.put("w.jpg", _jpeg(2400, 1600)))
+    await image_service.process_pending(db)
+    assert seen == [320]
+
+
+async def test_an_image_that_was_ready_before_previews_existed_is_filled_in(db, source, stored):
+    pid = await _bare_product(db)
+    row = await _bare_image(db, pid, source.put("old.jpg", _jpeg(900, 600)))
+    await image_service.process_pending(db)
+    before = list(row.renditions)
+    row.thumbhash, row.rendition_status, row.rendition_attempts = (
+        None,
+        "pending",
+        0,
+    )  # the migration
+    await image_service.process_pending(db)
+    assert row.rendition_status == "ready" and row.thumbhash
+    assert row.renditions == before  # same content-addressed copies
+
+
 async def test_a_backlog_is_worked_off_in_batches_that_chain(db, source, stored):
     pid = await _bare_product(db)
     for n in range(7):
@@ -302,6 +349,11 @@ async def test_the_storefront_view_carries_renditions_too(db):
     product = await repository.get_product(db, pid)
     shown = printify_sync.present_public(product, None, "USD")["images"][0]
     assert shown["width"] == 1200 and shown["renditions"][0]["width"] == 320
+    assert shown["thumbhash"] is None
+    row.thumbhash = "abc="
+    await db.flush()
+    shown = printify_sync.present_public(await repository.get_product(db, pid), None, "USD")
+    assert shown["images"][0]["thumbhash"] == "abc="
 
 
 # -- helpers that bypass the API -------------------------------------------------------------

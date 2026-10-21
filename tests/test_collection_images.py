@@ -56,6 +56,7 @@ async def test_set_a_banner_and_a_card(client, admin_headers, source, stored, db
         "width": None,
         "height": None,
         "renditions": [],  # not yet: show `url`
+        "thumbhash": None,
         "source": "own",
     }
     card = await _put(client, admin_headers, coll["id"], "card", alt="Tile")
@@ -119,13 +120,15 @@ async def test_replacing_a_picture_starts_its_resizing_over(
     assert (await image_service.process_pending(db))["ready"] == 1
     ready = (await client.get(f"{P}/collections/{coll['id']}")).json()["banner"]
     assert ready["width"] == 2000 and len(ready["renditions"]) == 4
+    assert ready["thumbhash"]
 
     replaced = (await _put(client, admin_headers, coll["id"], "banner", url=_url("two.jpg"))).json()
     assert replaced["banner"]["url"] == _url("two.jpg")
     assert replaced["banner"]["renditions"] == [] and replaced["banner"]["width"] is None
+    assert replaced["banner"]["thumbhash"] is None  # the old picture's preview is gone
     assert (await image_service.process_pending(db))["ready"] == 1
     again = (await client.get(f"{P}/collections/{coll['id']}")).json()["banner"]
-    assert again["width"] == 1200
+    assert again["width"] == 1200 and again["thumbhash"]
     count = await db.scalar(
         select(CollectionImage.id)
         .where(CollectionImage.collection_id == uuid.UUID(coll["id"]))
