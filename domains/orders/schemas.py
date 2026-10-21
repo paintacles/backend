@@ -8,9 +8,12 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from domains.customers.schemas import AddressCreate
+from domains.customers.schemas import EMAIL_PATTERN, AddressCreate
+from domains.orders.models import GIFT_MESSAGE_MAX
 from domains.promotions.schemas import AppliedPromotion
 from shared import geo
+from shared.notify import mask_email
+from shared.text import clean_text
 from shared.validation import field_error
 
 
@@ -36,6 +39,61 @@ class CartPreviewRequest(CartMergeRequest):
 
 class CartItemSet(BaseModel):
     quantity: int = Field(..., ge=1, le=99)
+
+
+def _blank_to_none(value: object) -> object:
+    return None if isinstance(value, str) and not value.strip() else value
+
+
+class GiftUpdate(BaseModel):
+    """The cart's gift details, replaced as a whole. Free text is cleaned of control
+    characters before it is measured. Nothing here can change a price."""
+
+    is_gift: bool
+    message: str | None = Field(None, max_length=GIFT_MESSAGE_MAX)
+    recipient_name: str | None = Field(None, max_length=80)
+    recipient_email: str | None = Field(None, min_length=3, max_length=320, pattern=EMAIL_PATTERN)
+
+    @field_validator("message", mode="before")
+    @classmethod
+    def _message(cls, value: object) -> object:
+        return _blank_to_none(
+            clean_text(value, multiline=True) if isinstance(value, str) else value
+        )
+
+    @field_validator("recipient_name", mode="before")
+    @classmethod
+    def _name(cls, value: object) -> object:
+        return _blank_to_none(clean_text(value) if isinstance(value, str) else value)
+
+    @field_validator("recipient_email", mode="before")
+    @classmethod
+    def _email(cls, value: object) -> object:
+        return _blank_to_none(value.strip().lower() if isinstance(value, str) else value)
+
+    @model_validator(mode="after")
+    def _only_when_gift(self) -> Self:
+        if not self.is_gift and (self.message or self.recipient_name or self.recipient_email):
+            raise ValueError("gift details need is_gift to be true")
+        return self
+
+
+class Gift(BaseModel):
+    """The gift details as the cart holds them (the customer's own draft, email included)."""
+
+    is_gift: bool = False
+    message: str | None = None
+    recipient_name: str | None = None
+    recipient_email: str | None = None
+
+
+class OrderGift(Gift):
+    """On an order the recipient's email is always masked, for the customer and for staff."""
+
+    @field_validator("recipient_email")
+    @classmethod
+    def _mask(cls, value: str | None) -> str | None:
+        return mask_email(value) if value else None
 
 
 class CartItemResponse(BaseModel):
@@ -78,6 +136,7 @@ class CartResponse(BaseModel):
     discount_minor: int = 0
     # What moved since the customer last saw the cart; empty once they acknowledge it.
     changes: list[CartChange] = Field(default_factory=list)
+    gift: Gift = Field(default_factory=Gift)
     created_at: datetime
     updated_at: datetime
 
@@ -248,6 +307,7 @@ class OrderResponse(BaseModel):
     shipping_address: dict
     price_breakdown: dict
     fulfillment_release_at: datetime | None = None
+    gift: OrderGift = Field(default_factory=OrderGift)
     fulfillment: FulfillmentSummary | None = None
     items: list[OrderItemResponse] = Field(default_factory=list)
     events: list[OrderEventResponse] = Field(default_factory=list)
