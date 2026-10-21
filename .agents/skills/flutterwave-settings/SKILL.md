@@ -1,6 +1,6 @@
 ---
 name: flutterwave-settings
-description: Flutterwave v4 card payments for Paintacles (server-side card handling, USD only, saved cards, no subscriptions, taskiq worker and serverless route-pull modes). Use when touching domains/payments/flutterwave, payment webhooks, refunds, the reconcile sweep, or Flutterwave settings and sandbox testing.
+description: Flutterwave v4 card payments for Paintacles (server-side card handling, USD, EUR, GBP and NGN, saved cards, no subscriptions, taskiq worker and serverless route-pull modes). Use when touching domains/payments/flutterwave, payment webhooks, refunds, the reconcile sweep, or Flutterwave settings and sandbox testing.
 ---
 
 # SKILL: Flutterwave Settings (Paintacles)
@@ -10,7 +10,11 @@ description: Flutterwave v4 card payments for Paintacles (server-side card handl
 Flutterwave **v4** direct API for the Paintacles `payments` and `billing` domains.
 
 - Method: card only, processed on our server (the merchant encrypts card fields; see Card Data Handling).
-- Currency: `USD` only. Anything else is rejected before a provider call.
+- Currencies: `USD`, `EUR`, `GBP` and `NGN` (`SUPPORTED_CURRENCIES` in `core/config.py`). USD is the base:
+  catalog prices are USD, and the other three are derived from the USD price with an admin-set rate
+  (`shared/fx.py`), offered only while that rate is younger than `FX_MAX_AGE_HOURS`. The order's
+  currency is fixed at checkout and the charge, the confirm check and any refund are all in it.
+  Anything else is rejected before a provider call (`unsupported_currency`, 422).
 - Flows: one-time checkout and **saved cards for easy checkout** (tokenization via `payment_method_id`).
 - NOT in scope: subscriptions, recurring billing schedules, mobile money, bank transfer, USSD, payouts, transfers, chargebacks.
 
@@ -141,6 +145,11 @@ Convert only at the adapter edge with `Decimal` (`shared/money.py: to_major_deci
 `to_minor_from_decimal`). Never pass a `float`. The webhook/fetch comparison converts the provider
 amount back to minor units and compares integers.
 
+All four supported currencies have 2 decimal places (`CURRENCY_EXPONENT` in `shared/money.py`).
+Adding a currency means adding it to `SUPPORTED_CURRENCIES` (`core/config.py`), `CURRENCY_EXPONENT`
+and the symbol table in `shared/money.py`, and giving it an admin-set rate (`shared/fx.py`). Get the
+exponent right: a zero-decimal currency recorded with 2 decimals is charged 100 times too much.
+
 ---
 
 ## Payment Flow (one time)
@@ -154,7 +163,7 @@ State is ours: `pending -> requires_action -> confirmed | failed`.
    provider call. A failed attempt increments `attempt`, giving a fresh reference.
 3. **Payment method.** `POST /payment-methods` with encrypted card + nonce (new card), or reuse a saved
    `payment_method_id` (no card data).
-4. **Charge.** `POST /charges` with `reference`, `amount`, `currency=USD`, `customer_id`,
+4. **Charge.** `POST /charges` with `reference`, `amount`, `currency=<the order's currency>`, `customer_id`,
    `payment_method_id`, `redirect_url` only if configured. Idempotency key `charge:{reference}`.
 5. **Branch on `next_action`** (always read it, never guess; an unknown type raises):
 
@@ -197,7 +206,7 @@ Goal: faster repeat checkout. Flutterwave tokenization: store the `payment_metho
 ## Refunds
 
 - **Never automatic.** A customer only creates a `RefundRequest`; an admin approval (reason + `confirmed: true`) is the only thing that calls `POST /refunds`. Direct admin refunds use the same safeguards. See `docs/billing/spec.md`.
-- `POST /refunds {charge_id, amount, reason}`; amount in decimal major units; idempotency key
+- `POST /refunds {charge_id, amount, reason}`; amount in decimal major units of the charge's currency; idempotency key
   `refund:{transaction_id}`.
 - Flutterwave reasons are `duplicate | fraudulent | requested_by_customer | expired_uncaptured_charge`.
   Map every Paintacles `RefundReason` to `requested_by_customer` and carry the original in `meta`.
@@ -321,7 +330,9 @@ sandbox secrets and run manually or in a gated job.
 
 - [ ] `PAYMENT_PROVIDER=flutterwave`, `FLUTTERWAVE_ENV=production`, all production values set, startup passes
 - [ ] `TestProvider` refused in production
-- [ ] USD-only allowlist enforced at checkout and in `initiate()`
+- [ ] Currency allowlist (USD, EUR, GBP, NGN) enforced at checkout and in `initiate()`; charge, confirm and refund all use the order's currency
+- [ ] Flutterwave account confirmed as enabled for card charges in each currency offered (a currency the account is not enabled for fails at the provider, not here)
+- [ ] Every offered currency exercised in the sandbox (charge, confirm, refund) and its FX rate fresh
 - [ ] `AESEncryptor` uses the first production encryption key; round trip tested
 - [ ] Token manager refreshes at T-60s, single flight
 - [ ] Every POST has `X-Idempotency-Key` and `X-Trace-Id`
