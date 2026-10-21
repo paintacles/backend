@@ -11,6 +11,7 @@ import sentry_sdk
 from fastapi import FastAPI, Response, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 from sqlalchemy import text
@@ -20,6 +21,7 @@ from core.config import ENV, ConfigError, cors_origin_regex
 from core.db import engine
 from core.errors import AppError, app_error_handler, validation_error_handler
 from core.headers import SecureHeadersMiddleware
+from core.landing import landing_html
 from core.logging import configure as configure_logging
 from core.logging import get_logger
 from core.middleware import BodyLimitMiddleware, RequestIDMiddleware
@@ -74,7 +76,16 @@ if dsn := os.getenv("SENTRY_DSN", ""):
 else:
     log.warning("SENTRY_DSN unset — exception reporting disabled")
 
-app = FastAPI(title="Paintacles API", version="0.1.0")
+# The interactive docs and the schema behind them are for development and staging only: in
+# production the API's surface is not advertised (the endpoints themselves are unchanged).
+_docs_enabled = ENV != "production"
+app = FastAPI(
+    title="Paintacles API",
+    version="0.1.0",
+    docs_url="/docs" if _docs_enabled else None,
+    redoc_url="/redoc" if _docs_enabled else None,
+    openapi_url="/openapi.json" if _docs_enabled else None,
+)
 
 app.state.limiter = limiter
 if shared_limiter is not limiter:
@@ -111,6 +122,11 @@ app.add_middleware(
 app.add_middleware(SecureHeadersMiddleware)
 app.add_middleware(RequestIDMiddleware)
 app.add_middleware(SlowAPIMiddleware)
+
+
+@app.get("/", include_in_schema=False, response_class=HTMLResponse)
+def landing() -> HTMLResponse:
+    return HTMLResponse(landing_html(), headers={"Cache-Control": "public, max-age=300"})
 
 
 @app.get("/health", tags=["health"])
