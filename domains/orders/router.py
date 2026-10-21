@@ -399,24 +399,27 @@ async def remove_promotion(
     return await service.cart_view(db, cart, code)
 
 
-@router.put("/carts/{cart_id}/gift", response_model=CartResponse)
+@router.put("/carts/{cart_id}/items/{item_id}/gift", response_model=CartResponse)
 @limit("gift_write")
 async def set_gift(
     request: Request,
     cart_id: UUID,
+    item_id: UUID,
     body: GiftUpdate,
     currency: str | None = None,
     payload: TokenPayload = Depends(require_customer),
     db: AsyncSession = Depends(get_db),
 ) -> CartResponse:
-    """Make the order a gift, or not, and say what the card should read. The whole gift is
-    replaced each time. It never changes the price."""
+    """Make this product a gift, or not, and say what its card should read. The whole gift of
+    the line is replaced each time. It never changes the price."""
     _ = request
     customer_id = UUID(payload.sub)
     try:
-        cart = await service.set_gift(db, customer_id, cart_id, body)
+        cart = await service.set_gift(db, customer_id, cart_id, item_id, body)
     except CartNotFoundError as exc:
         raise AppError(status.HTTP_404_NOT_FOUND, "cart_not_found", str(exc)) from exc
+    except CartItemNotFoundError as exc:
+        raise AppError(status.HTTP_404_NOT_FOUND, "cart_item_not_found", str(exc)) from exc
     except CartConvertedError as exc:
         raise AppError(status.HTTP_409_CONFLICT, "cart_converted", str(exc)) from exc
     return await _cart_response(db, customer_id, cart, currency)

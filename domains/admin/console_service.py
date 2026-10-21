@@ -119,9 +119,6 @@ async def list_orders(
             customer_email=customer_email,
             fulfillment_release_at=o.fulfillment_release_at,
             is_gift=o.is_gift,
-            gift_recipient_email=mask_email(o.gift_recipient_email)
-            if o.gift_recipient_email
-            else None,
             created_at=o.created_at,
         )
         for o, customer_email in rows
@@ -178,7 +175,7 @@ async def get_order(db: AsyncSession, admin: Admin, order_id: UUID) -> AdminOrde
         customer_id=order.customer_id,
         customer_email=customer.email if customer else "",
         shipping_address=address,
-        gift=OrderGift(**order.gift),
+        is_gift=order.is_gift,
         price_breakdown=order.price_breakdown,
         items=[
             AdminOrderItem(
@@ -188,6 +185,7 @@ async def get_order(db: AsyncSession, admin: Admin, order_id: UUID) -> AdminOrde
                 unit_minor=i.unit_minor,
                 cost_minor=i.cost_minor,
                 cost_currency=i.cost_currency,
+                gift=OrderGift(**i.gift),
             )
             for i in order.items
         ],

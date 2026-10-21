@@ -14,7 +14,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import ROUND_CEILING, Decimal
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -70,7 +70,6 @@ from domains.orders.schemas import (
     CartPreviewResponse,
     CartResponse,
     CheckoutRequest,
-    Gift,
     GiftUpdate,
 )
 from domains.promotions import repository as promotions_repo
@@ -94,6 +93,10 @@ _TRANSITIONS: dict[OrderStatus, set[OrderStatus]] = {
 }
 
 _ORDER_NUMBER_ATTEMPTS = 5
+
+# Shown in the cart when any line is a gift. The order has one delivery address, so the gift and
+# everything else in the cart arrive together.
+GIFT_CART_NOTICE = "Everything in this cart ships together to one address, gift included."
 
 
 async def _generate_order_number(db: AsyncSession) -> str:
@@ -482,6 +485,7 @@ async def cart_view(db: AsyncSession, cart: Cart, currency: str) -> CartResponse
             )
         )
     evaluation, applied = await _promotion_for_cart(db, cart, inputs, rate)
+    has_gift = any(i.is_gift for i in cart.items)
     return CartResponse(
         id=cart.id,
         customer_id=cart.customer_id,
@@ -493,32 +497,48 @@ async def cart_view(db: AsyncSession, cart: Cart, currency: str) -> CartResponse
         promotion=applied,
         discount_minor=evaluation.discount.total_minor if evaluation else 0,
         changes=changes,
-        gift=Gift(**cart.gift),
+        has_gift=has_gift,
+        gift_notice=GIFT_CART_NOTICE if has_gift else None,
         created_at=cart.created_at,
         updated_at=cart.updated_at,
     )
 
 
-async def set_gift(db: AsyncSession, customer_id: UUID, cart_id: UUID, data: GiftUpdate) -> Cart:
-    """Replace the cart's gift details. Turning gifting off clears all of them."""
+async def set_gift(
+    db: AsyncSession, customer_id: UUID, cart_id: UUID, item_id: UUID, data: GiftUpdate
+) -> Cart:
+    """Replace one line's gift details: the message belongs to that exact product. Turning
+    gifting off for the line clears all of them."""
     cart = await get_cart(db, customer_id, cart_id)
     if cart.status != CartStatus.ACTIVE:
         raise CartConvertedError(cart.id)
-    cart.is_gift = data.is_gift
-    cart.gift_message = data.message
-    cart.gift_recipient_name = data.recipient_name
-    cart.gift_recipient_email = data.recipient_email
+    item = await repository.get_cart_item_by_id(db, cart.id, item_id)
+    if item is None:
+        raise CartItemNotFoundError(item_id)
+    item.is_gift = data.is_gift
+    item.gift_message = data.message
+    item.gift_recipient_name = data.recipient_name
+    item.gift_recipient_email = data.recipient_email
     _touch(cart)
-    await repository.save(db, cart)
+    await repository.save(db, item, cart)
+    await db.refresh(cart, attribute_names=["items"])
     return cart
 
 
-async def forget_recipient_email(db: AsyncSession, order: Order) -> None:
-    """The recipient's email is kept only until it has been used. Called once the recipient
-    has been written to, and when the order can no longer reach that point."""
-    if order.gift_recipient_email is not None:
-        order.gift_recipient_email = None
-        await repository.save(db, order)
+async def forget_recipient_email(
+    db: AsyncSession, order_id: UUID, item_id: UUID | None = None
+) -> None:
+    """The recipient's email is kept only until it has been used. Called once a recipient has
+    been written to (that line, or every line of the order), and when the order can no longer
+    reach that point."""
+    stmt = update(OrderItem).where(OrderItem.order_id == order_id)
+    if item_id is not None:
+        stmt = stmt.where(OrderItem.id == item_id)
+    await db.execute(
+        stmt.where(OrderItem.gift_recipient_email.is_not(None))
+        .values(gift_recipient_email=None)
+        .execution_options(synchronize_session="fetch")
+    )
 
 
 async def apply_promotion(
@@ -902,6 +922,9 @@ async def checkout(
     if data.expected_total_minor != breakdown.total_minor:
         raise PriceChangedError(breakdown.total_minor, currency, quote)
 
+    # Each order line carries the gift of the cart line it came from, so a message stays with
+    # the exact product it was written for.
+    cart_lines = {line.variant_id: line for line in cart.items}
     order = Order(
         order_number=await _generate_order_number(db),
         customer_id=customer_id,
@@ -913,10 +936,7 @@ async def checkout(
         provider=breakdown.provider,
         shipping_address=dest.snapshot(),
         price_breakdown=breakdown.model_dump(),
-        is_gift=cart.is_gift,
-        gift_message=cart.gift_message,
-        gift_recipient_name=cart.gift_recipient_name,
-        gift_recipient_email=cart.gift_recipient_email,
+        is_gift=any(cart_lines[vid].is_gift for vid, *_ in quote.lines),
         items=[
             OrderItem(
                 variant_id=vid,
@@ -927,12 +947,17 @@ async def checkout(
                 cost_minor=cost,
                 cost_currency="USD" if cost is not None else None,
                 discount_minor=quote.discount_by_variant.get(str(vid), 0),
+                is_gift=cart_lines[vid].is_gift,
+                gift_message=cart_lines[vid].gift_message,
+                gift_recipient_name=cart_lines[vid].gift_recipient_name,
+                gift_recipient_email=cart_lines[vid].gift_recipient_email,
             )
             for vid, sku, title, qty, unit, cost in quote.lines
         ],
     )
     cart.status = CartStatus.CONVERTED
-    cart.gift_recipient_email = None  # the order holds the only copy now
+    for line in cart.items:
+        line.gift_recipient_email = None  # the order holds the only copy now
     await repository.save(db, order, cart)
     await repository.record_event(db, order, OrderEventKind.CREATED, actor)
     if quote.evaluation is not None:
@@ -997,7 +1022,7 @@ async def _transition(
         raise IllegalOrderTransitionError(order.status.value, to.value)
     order.status = to
     if to in (OrderStatus.CANCELLED, OrderStatus.REFUNDED):
-        order.gift_recipient_email = None  # nothing will be sent to them now
+        await forget_recipient_email(db, order.id)  # nothing will be sent to them now
     await repository.save(db, order)
     await repository.record_event(db, order, OrderEventKind[to.name], actor, amount_minor=amount)
     # Explicit, not identity-map luck: response serialization needs these loaded.

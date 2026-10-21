@@ -58,8 +58,9 @@ GIFT_MESSAGE_MAX = 200  # the length of the card the gift message is typed onto
 
 
 class GiftMixin:
-    """Gift details, on the cart while the customer edits them and copied onto the order at
-    checkout. They never affect the price. The recipient's email is personal data about someone
+    """Gift details of one product line: on the cart line while the customer edits them, copied
+    onto the order line at checkout, so a message belongs to the exact product it was written
+    for. They never affect the price. The recipient's email is personal data about someone
     who is not our customer: encrypted, and cleared once it has been used or can no longer be
     (see orders.service.forget_recipient_email)."""
 
@@ -82,7 +83,7 @@ class GiftMixin:
         }
 
 
-class Cart(GiftMixin, IdMixin, TimestampMixin, Base):
+class Cart(IdMixin, TimestampMixin, Base):
     __tablename__ = "carts"
     # One active cart per customer: creating a cart returns the existing one. Enum labels
     # are the member names (see the orders migration), hence 'ACTIVE'.
@@ -117,7 +118,7 @@ class Cart(GiftMixin, IdMixin, TimestampMixin, Base):
     )
 
 
-class CartItem(IdMixin, TimestampMixin, Base):
+class CartItem(GiftMixin, IdMixin, TimestampMixin, Base):
     __tablename__ = "cart_items"
     __table_args__ = (UniqueConstraint("cart_id", "variant_id", name="uq_cart_variant"),)
 
@@ -142,7 +143,7 @@ class CartItem(IdMixin, TimestampMixin, Base):
     cart: Mapped[Cart] = relationship(back_populates="items")
 
 
-class Order(GiftMixin, IdMixin, TimestampMixin, Base):
+class Order(IdMixin, TimestampMixin, Base):
     __tablename__ = "orders"
     __table_args__ = (
         UniqueConstraint("customer_id", "idempotency_key", name="uq_order_idempotency"),
@@ -171,6 +172,11 @@ class Order(GiftMixin, IdMixin, TimestampMixin, Base):
     fulfillment_release_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True, index=True
     )
+    # True when any line is a gift: lets the review queue and the hold find gift orders without
+    # reading lines. Set once at checkout.
+    is_gift: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
 
     items: Mapped[list[OrderItem]] = relationship(
         back_populates="order", cascade="all, delete-orphan", order_by="OrderItem.created_at"
@@ -180,7 +186,7 @@ class Order(GiftMixin, IdMixin, TimestampMixin, Base):
     )
 
 
-class OrderItem(IdMixin, TimestampMixin, Base):
+class OrderItem(GiftMixin, IdMixin, TimestampMixin, Base):
     __tablename__ = "order_items"
 
     order_id: Mapped[uuid.UUID] = mapped_column(

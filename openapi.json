@@ -8350,14 +8350,14 @@
         }
       }
     },
-    "/api/v1/orders/carts/{cart_id}/gift": {
+    "/api/v1/orders/carts/{cart_id}/items/{item_id}/gift": {
       "put": {
         "tags": [
           "orders"
         ],
         "summary": "Set Gift",
-        "description": "Make the order a gift, or not, and say what the card should read. The whole gift is\nreplaced each time. It never changes the price.",
-        "operationId": "set_gift_api_v1_orders_carts__cart_id__gift_put",
+        "description": "Make this product a gift, or not, and say what its card should read. The whole gift of\nthe line is replaced each time. It never changes the price.",
+        "operationId": "set_gift_api_v1_orders_carts__cart_id__items__item_id__gift_put",
         "security": [
           {
             "HTTPBearer": []
@@ -8372,6 +8372,16 @@
               "type": "string",
               "format": "uuid",
               "title": "Cart Id"
+            }
+          },
+          {
+            "name": "item_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Item Id"
             }
           },
           {
@@ -13690,8 +13700,9 @@
             "type": "object",
             "title": "Shipping Address"
           },
-          "gift": {
-            "$ref": "#/components/schemas/OrderGift"
+          "is_gift": {
+            "type": "boolean",
+            "title": "Is Gift"
           },
           "price_breakdown": {
             "additionalProperties": true,
@@ -13765,7 +13776,7 @@
           "customer_id",
           "customer_email",
           "shipping_address",
-          "gift",
+          "is_gift",
           "price_breakdown",
           "items",
           "events",
@@ -13859,6 +13870,9 @@
               }
             ],
             "title": "Cost Currency"
+          },
+          "gift": {
+            "$ref": "#/components/schemas/OrderGift"
           }
         },
         "type": "object",
@@ -13868,7 +13882,8 @@
           "quantity",
           "unit_minor",
           "cost_minor",
-          "cost_currency"
+          "cost_currency",
+          "gift"
         ],
         "title": "AdminOrderItem"
       },
@@ -13920,17 +13935,6 @@
             "type": "boolean",
             "title": "Is Gift",
             "default": false
-          },
-          "gift_recipient_email": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Gift Recipient Email"
           },
           "created_at": {
             "type": "string",
@@ -15684,6 +15688,9 @@
               }
             ],
             "title": "Unavailable Reason"
+          },
+          "gift": {
+            "$ref": "#/components/schemas/Gift"
           }
         },
         "type": "object",
@@ -16061,8 +16068,21 @@
             "type": "array",
             "title": "Changes"
           },
-          "gift": {
-            "$ref": "#/components/schemas/Gift"
+          "has_gift": {
+            "type": "boolean",
+            "title": "Has Gift",
+            "default": false
+          },
+          "gift_notice": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gift Notice"
           },
           "created_at": {
             "type": "string",
@@ -17896,7 +17916,7 @@
         },
         "type": "object",
         "title": "Gift",
-        "description": "The gift details as the cart holds them (the customer's own draft, email included)."
+        "description": "One cart line's gift details (the customer's own draft, email included)."
       },
       "GiftUpdate": {
         "properties": {
@@ -19336,6 +19356,9 @@
             "type": "integer",
             "title": "Discount Minor",
             "default": 0
+          },
+          "gift": {
+            "$ref": "#/components/schemas/OrderGift"
           }
         },
         "type": "object",
@@ -19410,8 +19433,10 @@
             ],
             "title": "Fulfillment Release At"
           },
-          "gift": {
-            "$ref": "#/components/schemas/OrderGift"
+          "is_gift": {
+            "type": "boolean",
+            "title": "Is Gift",
+            "default": false
           },
           "fulfillment": {
             "anyOf": [
