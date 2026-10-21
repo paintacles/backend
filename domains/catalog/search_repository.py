@@ -16,7 +16,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.config import review_filter_min_count
-from domains.catalog import collection_rules, gifting, search_query, search_synonyms
+from domains.catalog import collection_rules, search_query, search_synonyms
 from domains.catalog.models import Product, ProductStatus, SearchTerm, Variant
 from domains.catalog.repository import _DETAIL
 from domains.catalog.schemas import CollectionRule
@@ -245,7 +245,7 @@ async def _tag_counts(db: AsyncSession, dialect: str, matched) -> list[dict]:
             .where(func.json_type(Product.metafields, "$.tags") == "array")
         )
     rows = await db.execute(
-        stmt.where(Product.id.in_(matched), tag != "", tag != gifting.GIFT_TAG)
+        stmt.where(Product.id.in_(matched), tag != "")
         .group_by(tag)
         .order_by(func.count(sa.distinct(Product.id)).desc(), tag)
         .limit(FACET_TAGS)

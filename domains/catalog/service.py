@@ -183,16 +183,6 @@ async def update(db: AsyncSession, product_id: UUID, data: ProductUpdate) -> Pro
             else:
                 merged[key] = value
         product.metafields = merged
-    if "gift_override" in data.model_fields_set:
-        merged = dict(product.metafields or {})
-        if data.gift_override is None:
-            merged.pop("gift_override", None)
-        else:
-            merged["gift_override"] = data.gift_override
-        product.metafields = merged
-    if data.metafields is not None or "gift_override" in data.model_fields_set:
-        # A tag edit or an override can both change the answer; keep GIFT_TAG in step.
-        product.metafields = gifting.apply_tag(dict(product.metafields or {}))
     await repository.save(db, product)
     return product
 
@@ -229,14 +219,17 @@ async def _readiness_reasons(db: AsyncSession, variants: list[Variant]) -> list[
 async def _assert_sellable(db: AsyncSession, product: Product) -> None:
     """Publish gate: going live must not create orders we cannot fulfill.
 
-    Needs at least one sellable variant (rules.is_sellable), and every sellable
-    variant must pass the readiness checks above.
+    Needs at least one sellable variant (rules.is_sellable), every sellable
+    variant must pass the readiness checks above, and the product's print provider must
+    be one that carries gift messages (gifting.GIFT_PROVIDER_IDS).
     """
     sellable = [v for v in product.variants if rules.is_sellable(v)]
     reasons: list[str] = []
     if not sellable:
         reasons.append("no sellable variant (needs a listed, available variant priced above 0)")
     reasons.extend(await _readiness_reasons(db, sellable))
+    if (unsupported := gifting.unsupported_reason(product.metafields)) is not None:
+        reasons.append(unsupported)
     if reasons:
         raise ProductNotSellableError(reasons)
 

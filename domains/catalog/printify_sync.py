@@ -26,7 +26,7 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domains.catalog import gifting, image_service, rules
+from domains.catalog import image_service, rules
 from domains.catalog import repository as catalog_repo
 from domains.catalog.errors import ProviderPayloadError, SkuConflictError
 from domains.catalog.models import Product, ProductImage, Variant
@@ -316,8 +316,7 @@ def _metafields(norm: dict, previous: dict | None, now: str) -> dict:
     for key, value in prev.items():
         if key not in merged:
             merged[key] = value
-    # After the local keys are back, so an admin's gift_override counts.
-    return gifting.apply_tag(merged)
+    return merged
 
 
 async def find_local_product(db: AsyncSession, printify_product_id: str) -> Product | None:
@@ -403,7 +402,6 @@ def present_public(product: Product, rate: FxRate | None = None, currency: str =
         "size_guide": size_guide,
         "currency": currency,
         "available": any(v["available"] for v in variants),
-        "gift_available": gifting.is_available(meta),
         "price_from_minor": min(
             (v["price_minor"] for v in variants if v["available"]), default=None
         ),
@@ -725,9 +723,7 @@ async def apply_content_sync(
         now = datetime.now(UTC).isoformat()
         meta = dict(product.metafields or {})
         meta["sync"] = {**prev_sync, "last_synced_at": now}
-        # Cheap and always run, so adding a provider to gifting.GIFT_PROVIDER_IDS reaches
-        # every product on its next refresh without waiting for Printify to change it.
-        product.metafields = gifting.apply_tag(meta)
+        product.metafields = meta
         below_cost = _below_cost_count(product)  # before save(): it expires relationships
         await catalog_repo.save(db, product)
         return {

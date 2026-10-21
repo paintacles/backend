@@ -21,7 +21,7 @@ from pydantic import ValidationError
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.sql.elements import ColumnElement
 
-from domains.catalog import gifting, rules
+from domains.catalog import rules
 from domains.catalog.models import Product, Variant
 from domains.catalog.schemas import CollectionCondition, CollectionRule
 
@@ -103,8 +103,6 @@ def _test(product: Product, cond: CollectionCondition, now: datetime) -> bool:
             for v in _sellable(product)
         )
         return sale == value
-    if field == "gift":
-        return (gifting.GIFT_TAG in _tags(product)) == value
     return bool(_sellable(product)) == value  # available
 
 
@@ -232,9 +230,6 @@ class _Compiler:
         if field == "on_sale":
             sale = on_sale_clause()
             return sale if value else sa.not_(sale)
-        if field == "gift":
-            gift = self._has_tag(gifting.GIFT_TAG)
-            return gift if value else sa.not_(gift)
         available = _has_sellable()  # available
         return available if value else sa.not_(available)
 

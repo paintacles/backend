@@ -16195,8 +16195,7 @@
               "price_minor",
               "age_days",
               "on_sale",
-              "available",
-              "gift"
+              "available"
             ],
             "title": "Field"
           },
@@ -16249,7 +16248,7 @@
           "value"
         ],
         "title": "CollectionCondition",
-        "description": "One test a product must pass to belong to a smart collection.\n\n- title: text match on the product title (contains | not_contains | equals | starts_with)\n- tag: the product carries (equals) or lacks (not_equals) this tag in metafields.tags\n- option: a sellable variant has option `name` set to `value` (equals), e.g. Size = Large\n- price_minor: the product's lowest sellable variant price (gte | lte)\n- age_days: days since the product was created (lte: new arrivals, gte: older than)\n- on_sale: a sellable variant has a compare-at price above its price (is true | false)\n- available: at least one variant can be bought right now (is true | false)\n- gift: the product can take a gift message (is true | false)"
+        "description": "One test a product must pass to belong to a smart collection.\n\n- title: text match on the product title (contains | not_contains | equals | starts_with)\n- tag: the product carries (equals) or lacks (not_equals) this tag in metafields.tags\n- option: a sellable variant has option `name` set to `value` (equals), e.g. Size = Large\n- price_minor: the product's lowest sellable variant price (gte | lte)\n- age_days: days since the product was created (lte: new arrivals, gte: older than)\n- on_sale: a sellable variant has a compare-at price above its price (is true | false)\n- available: at least one variant can be bought right now (is true | false)"
       },
       "CollectionCreate": {
         "properties": {
@@ -21266,23 +21265,6 @@
             ],
             "title": "Print Provider Id",
             "readOnly": true
-          },
-          "gift_available": {
-            "type": "boolean",
-            "title": "Gift Available",
-            "readOnly": true
-          },
-          "gift_override": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Gift Override",
-            "readOnly": true
           }
         },
         "type": "object",
@@ -21297,9 +21279,7 @@
           "metafields",
           "created_at",
           "updated_at",
-          "print_provider_id",
-          "gift_available",
-          "gift_override"
+          "print_provider_id"
         ],
         "title": "ProductResponse"
       },
@@ -21364,17 +21344,6 @@
               }
             ],
             "title": "Metafields"
-          },
-          "gift_override": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Gift Override"
           }
         },
         "type": "object",
@@ -22278,10 +22247,6 @@
             "type": "boolean",
             "title": "Available"
           },
-          "gift_available": {
-            "type": "boolean",
-            "title": "Gift Available"
-          },
           "price_from_minor": {
             "anyOf": [
               {
@@ -22323,7 +22288,6 @@
           "size_guide",
           "currency",
           "available",
-          "gift_available",
           "price_from_minor",
           "variants",
           "images"
