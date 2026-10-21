@@ -22,6 +22,8 @@ from domains.fulfillment.adapters import registry
 from domains.fulfillment.errors import (
     CancelNotAllowedError,
     FulfillmentNotFoundError,
+    GiftHoldActiveError,
+    GiftNeedsOwnerError,
     HoldActiveError,
     HoldNotElapsedError,
     IllegalFulfillmentTransitionError,
@@ -128,9 +130,13 @@ async def route(
         raise IllegalFulfillmentTransitionError(order.status.value, "routed")
     bypassed = False
     release_at = order.fulfillment_release_at
+    if order.is_gift and not actor.startswith("admin:"):
+        raise GiftNeedsOwnerError(order.id)  # the owner adds the gift message by hand
     if release_at is not None and _aware(release_at) > (now or datetime.now(UTC)):
         if not actor.startswith("admin:"):
             raise HoldNotElapsedError(release_at)
+        if order.is_gift:
+            raise GiftHoldActiveError(release_at)  # the refund window is not for sale
         if not early_release:
             raise HoldActiveError(release_at)
         bypassed = True
@@ -247,6 +253,8 @@ async def route(
     await _reconcile_shipping(db, order, result, refreshed.raw)
     if bypassed:
         await orders_service.record_adjustment(db, order.id, actor, {"hold_bypassed_by": actor})
+    if order.is_gift:
+        await orders_service.record_adjustment(db, order.id, actor, {"gift_sent_by": actor})
     return result
 
 
@@ -297,6 +305,8 @@ async def release_order(db: AsyncSession, order_id: UUID, now: datetime | None =
     order = await _load_order(db, order_id, lock=True)
     if order.status != OrderStatus.PAID:
         return "noop"
+    if order.is_gift:
+        return "gift"  # waits for the owner, who sends it by hand once the message is typed
     release_at = order.fulfillment_release_at
     if release_at is None:
         return "manual"  # handed to a person (ambiguous release, or cleared by an admin)
@@ -353,6 +363,31 @@ async def release_order(db: AsyncSession, order_id: UUID, now: datetime | None =
     return "routed"
 
 
+async def remind_owner_of_gift(
+    db: AsyncSession, order_id: UUID, now: datetime | None = None
+) -> str:
+    """Email the owners that a gift order is still waiting for them. Returns `sent`, or `noop`
+    when there is nothing to remind about (cancelled, refunded, already sent to print)."""
+    from workers import dispatch
+
+    now = now or datetime.now(UTC)
+    order = await _load_order(db, order_id)
+    if not order.is_gift or order.status != OrderStatus.PAID:
+        return "noop"
+    if await repository.get_for_order(db, order_id) is not None:
+        return "noop"
+    waited_since = order.fulfillment_release_at or order.created_at
+    hours = max(int((now - _aware(waited_since)).total_seconds() // 3600), 0)
+    queued = await dispatch.enqueue_staff_alert(
+        db,
+        kind="gift_waiting",
+        dedupe=f"gift:{order.id}:reminder",
+        order_number=order.order_number,
+        hours=hours,
+    )
+    return "sent" if queued else "noop"
+
+
 async def release_due(
     db: AsyncSession, limit: int = RELEASE_BATCH, now: datetime | None = None
 ) -> dict:
@@ -365,6 +400,7 @@ async def release_due(
                 select(Order.id)
                 .where(
                     Order.status == OrderStatus.PAID,
+                    Order.is_gift.is_(False),
                     Order.fulfillment_release_at.is_not(None),
                     Order.fulfillment_release_at <= now,
                 )

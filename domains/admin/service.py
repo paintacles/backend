@@ -75,7 +75,23 @@ async def review_queue(db: AsyncSession) -> list[ReviewItem]:
                 ReviewItem(
                     kind="held",
                     order_id=order.id,
-                    detail=f"on hold until {release_at.isoformat()}",
+                    detail=(
+                        f"gift, in its refund hold until {release_at.isoformat()}"
+                        if order.is_gift
+                        else f"on hold until {release_at.isoformat()}"
+                    ),
+                    created_at=order.created_at,
+                )
+            )
+            continue
+        if order.is_gift:
+            # By design never sent automatically: the owner types the gift message into the
+            # print dashboard and then sends it. Waiting here is expected, not a fault.
+            items.append(
+                ReviewItem(
+                    kind="gift_awaiting_owner",
+                    order_id=order.id,
+                    detail="gift, awaiting owner: type the message into Printify, then send it",
                     created_at=order.created_at,
                 )
             )

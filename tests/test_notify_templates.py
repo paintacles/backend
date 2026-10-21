@@ -26,8 +26,8 @@ from domains.notify.samples import SAMPLE_CONTEXTS
 # -- the registry ---------------------------------------------------------------------------------
 
 
-def test_there_are_thirty_four_templates_and_each_is_described():
-    assert len(TEMPLATES) == 34
+def test_there_are_thirty_five_templates_and_each_is_described():
+    assert len(TEMPLATES) == 35
     assert set(TEMPLATES) == set(TEMPLATE_META) == set(SAMPLE_CONTEXTS)
 
 
@@ -140,6 +140,7 @@ SUBJECTS = {
     "admin_password_changed": "Your admin password was changed",
     "admin_new_signin": "New sign-in to the admin console",
     "admin_backup_code_used": "A backup code was used to sign in",
+    "admin_gift_waiting": "Gift order PT-10042 is waiting for you",
 }
 
 
@@ -270,6 +271,14 @@ def test_the_confirmation_says_whether_the_order_is_held():
     free = render("order_confirmation", {**base, "hold_minutes": 0})[2]
     assert "on hold for 60 minutes, until 2026-10-17 15:00 UTC" in held
     assert "going to print now" in free and "on hold" not in free
+
+
+def test_a_gift_confirmation_does_not_promise_an_automatic_print():
+    base = SAMPLE_CONTEXTS["order_confirmation"]
+    gift = render("order_confirmation", {**base, "is_gift": True})[2]
+    assert "gift message to the order by hand" in gift and "can no longer be cancelled" in gift
+    assert "goes to print and can no longer be cancelled" not in gift
+    assert "gift message" not in render("order_confirmation", base)[2]
 
 
 def test_a_cancellation_says_whether_money_is_coming_back():

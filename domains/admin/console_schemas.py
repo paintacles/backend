@@ -87,6 +87,8 @@ class AdminOrderDetail(BaseModel):
     customer_email: str
     shipping_address: dict
     gift: OrderGift
+    # A paid gift order past its refund hold that the owner has not sent to print yet.
+    awaiting_owner: bool = False
     price_breakdown: dict
     items: list[AdminOrderItem]
     events: list[AdminOrderEvent]
