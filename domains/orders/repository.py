@@ -63,25 +63,18 @@ async def get_latest_abandoned_cart(db: AsyncSession, customer_id: UUID) -> Cart
 async def mark_carts_abandoned(db: AsyncSession, idle_before: datetime) -> int:
     """Active carts with items, untouched since `idle_before`, become abandoned. `updated_at`
     is held as it was: it says when the customer last touched the cart, not when we swept."""
-    idle = (
-        Cart.status == CartStatus.ACTIVE,
-        Cart.updated_at < idle_before,
-        select(CartItem.id).where(CartItem.cart_id == Cart.id).exists(),
-    )
-    # A recipient's email is not kept for a cart nobody is coming back to.
-    await db.execute(
-        update(CartItem)
-        .where(
-            CartItem.gift_recipient_email.is_not(None),
-            CartItem.cart_id.in_(select(Cart.id).where(*idle)),
-        )
-        .values(gift_recipient_email=None)
-        .execution_options(synchronize_session=False)
-    )
     result = await db.execute(
         update(Cart)
-        .where(*idle)
-        .values(status=CartStatus.ABANDONED, updated_at=Cart.updated_at)
+        .where(
+            Cart.status == CartStatus.ACTIVE,
+            Cart.updated_at < idle_before,
+            select(CartItem.id).where(CartItem.cart_id == Cart.id).exists(),
+        )
+        .values(
+            status=CartStatus.ABANDONED,
+            updated_at=Cart.updated_at,
+            gift_recipient_email=None,  # not kept for a cart nobody is coming back to
+        )
         .execution_options(synchronize_session=False)
     )
     return result.rowcount or 0

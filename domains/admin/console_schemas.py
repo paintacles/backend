@@ -19,6 +19,7 @@ class AdminOrderSummary(BaseModel):
     customer_email: str
     fulfillment_release_at: datetime | None
     is_gift: bool = False
+    gift_recipient_email: str | None = None  # masked: staff never need the whole address
     created_at: datetime
 
 
@@ -37,7 +38,6 @@ class AdminOrderItem(BaseModel):
     unit_minor: int
     cost_minor: int | None
     cost_currency: str | None
-    gift: OrderGift
 
 
 class AdminPayment(BaseModel):
@@ -86,7 +86,7 @@ class AdminOrderDetail(BaseModel):
     customer_id: UUID
     customer_email: str
     shipping_address: dict
-    is_gift: bool
+    gift: OrderGift
     price_breakdown: dict
     items: list[AdminOrderItem]
     events: list[AdminOrderEvent]
