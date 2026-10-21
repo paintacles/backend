@@ -137,6 +137,9 @@ class CartResponse(BaseModel):
     # What moved since the customer last saw the cart; empty once they acknowledge it.
     changes: list[CartChange] = Field(default_factory=list)
     gift: Gift = Field(default_factory=Gift)
+    # Shown in the cart when it is a gift: the message is one per order, so the whole cart is
+    # the gift.
+    gift_notice: str | None = None
     created_at: datetime
     updated_at: datetime
 
