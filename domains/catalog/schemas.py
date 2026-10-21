@@ -17,11 +17,13 @@ from pydantic import (
     StrictBool,
     StrictInt,
     StrictStr,
+    computed_field,
     field_validator,
     model_validator,
 )
 
 from core.pagination import PaginatedResponse
+from domains.catalog import gifting
 from domains.catalog.artwork_schemas import ProductArtworkResponse
 
 SLUG_PATTERN = r"^[a-z0-9]+(?:-[a-z0-9]+)*$"
@@ -32,7 +34,8 @@ INT4_MAX = 2_147_483_647
 
 # Sync-owned keys. Printify sync writes these; clients must never forge them,
 # because the sweep, the webhook refresh and the publish gate trust them.
-RESERVED_METAFIELD_KEYS = frozenset({"provider", "sync", "images_meta", "version"})
+# `gift_override` is set through its own field on ProductUpdate, never as a free metafield.
+RESERVED_METAFIELD_KEYS = frozenset({"provider", "sync", "images_meta", "version", "gift_override"})
 RESERVED_VARIANT_ATTRS = frozenset(
     {
         "provider",
@@ -282,6 +285,9 @@ class ProductUpdate(BaseModel):
     title: str | None = Field(None, min_length=1, max_length=255)
     description: str | None = Field(None, max_length=MAX_DESCRIPTION_CHARS)
     metafields: dict | None = None
+    # Tri-state like `description`: absent keeps it, true or false forces gift support on or
+    # off for this product, null goes back to following the print provider.
+    gift_override: StrictBool | None = None
 
     @field_validator("metafields")
     @classmethod
@@ -311,6 +317,23 @@ class ProductResponse(BaseModel):
     updated_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
+
+    # Read from the metafields so every route that returns a product shows them. The provider
+    # id is what to add to gifting.GIFT_PROVIDER_IDS when a giftable product is missed.
+    @computed_field
+    @property
+    def print_provider_id(self) -> int | None:
+        return gifting.print_provider_id(self.metafields)
+
+    @computed_field
+    @property
+    def gift_available(self) -> bool:
+        return gifting.is_available(self.metafields)
+
+    @computed_field
+    @property
+    def gift_override(self) -> bool | None:
+        return gifting.override(self.metafields)
 
 
 class PublicOptionValue(BaseModel):
@@ -372,6 +395,8 @@ class PublicProductResponse(BaseModel):
     size_guide: dict[str, Any] | None
     currency: str
     available: bool
+    # Whether the storefront may offer "Is this a gift?" for this product.
+    gift_available: bool
     price_from_minor: int | None
     variants: list[PublicVariant]
     images: list[PublicImage]
@@ -459,9 +484,12 @@ class CollectionCondition(BaseModel):
     - age_days: days since the product was created (lte: new arrivals, gte: older than)
     - on_sale: a sellable variant has a compare-at price above its price (is true | false)
     - available: at least one variant can be bought right now (is true | false)
+    - gift: the product can take a gift message (is true | false)
     """
 
-    field: Literal["title", "tag", "option", "price_minor", "age_days", "on_sale", "available"]
+    field: Literal[
+        "title", "tag", "option", "price_minor", "age_days", "on_sale", "available", "gift"
+    ]
     op: Literal[
         "contains", "not_contains", "equals", "not_equals", "starts_with", "gte", "lte", "is"
     ]

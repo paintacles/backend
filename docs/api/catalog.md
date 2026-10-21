@@ -961,7 +961,7 @@ Body: `application/json`
 | `rule` | object \| null | No | - | Membership computed from product data: `all` conditions, or `any` of them. |
 | `rule.match` | enum string | No | One of: `all`, `any`; Default `"all"` | `all` (every condition must hold) or `any`. |
 | `rule.conditions` | array of object | Yes | Min 1 items; Max 10 items | 1 to 10 tests a product must pass. |
-| `rule.conditions[].field` | enum string | Yes | One of: `title`, `tag`, `option`, `price_minor`, `age_days`, `on_sale`, `available` | `title`, `tag`, `option`, `price_minor`, `age_days`, `on_sale` or `available`. |
+| `rule.conditions[].field` | enum string | Yes | One of: `title`, `tag`, `option`, `price_minor`, `age_days`, `on_sale`, `available`, `gift` | `title`, `tag`, `option`, `price_minor`, `age_days`, `on_sale`, `available` or `gift`. |
 | `rule.conditions[].op` | enum string | Yes | One of: `contains`, `not_contains`, `equals`, `not_equals`, `starts_with`, `gte`, `lte`, `is` | Which comparison: text fields take `contains`, `not_contains`, `equals`, `starts_with` (`tag` takes `equals`/`not_equals`, `option` takes `equals`); numbers take `gte`/`lte`; booleans take `is`. |
 | `rule.conditions[].value` | string \| integer \| boolean | Yes | - | Text (1 to 100 characters), an integer, or true/false, depending on `field`. |
 | `rule.conditions[].name` | string \| null | No | Min length 1; Max length 100 | The option name; required for `option` conditions and not allowed otherwise. |
@@ -1324,7 +1324,7 @@ Body: `application/json`
 | `slug` | string | Yes | Min length 1; Max length 255; Pattern `^[a-z0-9]+(?:-[a-z0-9]+)*$` | Plain words for the URL, lower case with hyphens. Does not have to be unique; the public handle adds a unique `uid`. |
 | `title` | string | Yes | Min length 1; Max length 255 | Product name. |
 | `description` | string \| null | No | Max length 20000 | Up to 20,000 characters. |
-| `metafields` | object | No | - | Free-form object (up to 16 KiB). The keys `provider`, `sync`, `images_meta` and `version` belong to Printify sync and are refused. |
+| `metafields` | object | No | - | Free-form object (up to 16 KiB). The keys `provider`, `sync`, `images_meta`, `version` and `gift_override` are refused (the first four belong to Printify sync; `gift_override` is set with its own field on the update route). |
 | `variants` | array of object | No | Max 100 items | Initial variants (up to 100). SKUs are globally unique. |
 | `variants[].sku` | string | Yes | Min length 1; Max length 128 | Stock keeping unit, globally unique and immutable. |
 | `variants[].title` | string | Yes | Min length 1; Max length 255 | Variant name, e.g. `Large / Blue`. |
@@ -1493,6 +1493,9 @@ Body: `application/json`
 | `artwork[].created_at` | ISO 8601 UTC string | UTC timestamp. |
 | `artwork[].url` | string \| null | Short-lived signed link to the print file; None when storage is not configured. |
 | `artwork_missing_placements` | array of string | Print positions Printify has a design on that we hold no file for. Admin views only. |
+| `print_provider_id` | integer \| null | Printify's id for the print provider that makes this product; null for a product made by hand. Admin views only. Add it to `GIFT_PROVIDER_IDS` in `domains/catalog/gifting.py` when a provider that offers gift messages is missed. |
+| `gift_available` | boolean | True when the product can take a gift message: its print provider is in the gift list, or `gift_override` forces it on. |
+| `gift_override` | boolean \| null | The admin's override: `true` forces gift support on, `false` forces it off, `null` follows the print provider. Admin views only. |
 | `rating_avg` | number \| null | Average of approved reviews; null until one is approved. |
 | `rating_count` | integer | Number of approved reviews. |
 | `created_at` | ISO 8601 UTC string | UTC timestamp. |
@@ -2199,6 +2202,7 @@ The customer-safe view of an active product: no provider ids, cost or sync inter
 | `size_guide` | object \| null | Size guide, when the product has one. |
 | `currency` | string | Currency of every price in this response. |
 | `available` | boolean | True when at least one variant can be bought now. |
+| `gift_available` | boolean | True when the storefront may offer "Is this a gift?" for this product. |
 | `price_from_minor` | integer \| null | Lowest price among available variants; null when none is available. |
 | `variants` | array of object | Listed variants, ordered by `position`: `{id, sku, title, price_minor, compare_at_minor, options, position, available, unavailable_reason}`. `price_minor` is null when the currency has no fresh rate. |
 | `images` | array of object | Images ordered by `position`: `{url, alt, position, width, height, renditions, thumbhash}`. |
@@ -2369,6 +2373,7 @@ Body: `application/json`
 | `title` | string \| null | No | Min length 1; Max length 255 | New name. |
 | `description` | string \| null | No | Max length 20000 | Send `null` to clear it; omit to leave it. |
 | `metafields` | object \| null | No | - | Top-level merge: keys sent are set, a key sent as `null` is deleted, keys omitted are kept. |
+| `gift_override` | boolean \| null | No | Must be a real boolean | `true` forces gift support on for this product, `false` forces it off, `null` goes back to following the print provider; omit to leave it. |
 
 **Example**
 
@@ -2516,6 +2521,9 @@ Body: `application/json`
 | `artwork[].created_at` | ISO 8601 UTC string | UTC timestamp. |
 | `artwork[].url` | string \| null | Short-lived signed link to the print file; None when storage is not configured. |
 | `artwork_missing_placements` | array of string | Print positions Printify has a design on that we hold no file for. Admin views only. |
+| `print_provider_id` | integer \| null | Printify's id for the print provider that makes this product; null for a product made by hand. Admin views only. Add it to `GIFT_PROVIDER_IDS` in `domains/catalog/gifting.py` when a provider that offers gift messages is missed. |
+| `gift_available` | boolean | True when the product can take a gift message: its print provider is in the gift list, or `gift_override` forces it on. |
+| `gift_override` | boolean \| null | The admin's override: `true` forces gift support on, `false` forces it off, `null` follows the print provider. Admin views only. |
 | `rating_avg` | number \| null | Average of approved reviews; null until one is approved. |
 | `rating_count` | integer | Number of approved reviews. |
 | `created_at` | ISO 8601 UTC string | UTC timestamp. |
@@ -2689,6 +2697,9 @@ Path parameters:
 | `artwork[].created_at` | ISO 8601 UTC string | UTC timestamp. |
 | `artwork[].url` | string \| null | Short-lived signed link to the print file; None when storage is not configured. |
 | `artwork_missing_placements` | array of string | Print positions Printify has a design on that we hold no file for. Admin views only. |
+| `print_provider_id` | integer \| null | Printify's id for the print provider that makes this product; null for a product made by hand. Admin views only. Add it to `GIFT_PROVIDER_IDS` in `domains/catalog/gifting.py` when a provider that offers gift messages is missed. |
+| `gift_available` | boolean | True when the product can take a gift message: its print provider is in the gift list, or `gift_override` forces it on. |
+| `gift_override` | boolean \| null | The admin's override: `true` forces gift support on, `false` forces it off, `null` follows the print provider. Admin views only. |
 | `rating_avg` | number \| null | Average of approved reviews; null until one is approved. |
 | `rating_count` | integer | Number of approved reviews. |
 | `created_at` | ISO 8601 UTC string | UTC timestamp. |
@@ -2879,6 +2890,9 @@ Body: `application/json` (optional)
 | `artwork[].created_at` | ISO 8601 UTC string | UTC timestamp. |
 | `artwork[].url` | string \| null | Short-lived signed link to the print file; None when storage is not configured. |
 | `artwork_missing_placements` | array of string | Print positions Printify has a design on that we hold no file for. Admin views only. |
+| `print_provider_id` | integer \| null | Printify's id for the print provider that makes this product; null for a product made by hand. Admin views only. Add it to `GIFT_PROVIDER_IDS` in `domains/catalog/gifting.py` when a provider that offers gift messages is missed. |
+| `gift_available` | boolean | True when the product can take a gift message: its print provider is in the gift list, or `gift_override` forces it on. |
+| `gift_override` | boolean \| null | The admin's override: `true` forces gift support on, `false` forces it off, `null` follows the print provider. Admin views only. |
 | `rating_avg` | number \| null | Average of approved reviews; null until one is approved. |
 | `rating_count` | integer | Number of approved reviews. |
 | `created_at` | ISO 8601 UTC string | UTC timestamp. |
@@ -3661,7 +3675,7 @@ Body: `application/json`
 | `rule` | object \| null | No | - | Set: members are chosen by the rule (smart). Absent: members are added by hand (manual). |
 | `rule.match` | enum string | No | One of: `all`, `any`; Default `"all"` | `all` (every condition must hold) or `any`. |
 | `rule.conditions` | array of object | Yes | Min 1 items; Max 10 items | 1 to 10 tests a product must pass. |
-| `rule.conditions[].field` | enum string | Yes | One of: `title`, `tag`, `option`, `price_minor`, `age_days`, `on_sale`, `available` | `title`, `tag`, `option`, `price_minor`, `age_days`, `on_sale` or `available`. |
+| `rule.conditions[].field` | enum string | Yes | One of: `title`, `tag`, `option`, `price_minor`, `age_days`, `on_sale`, `available`, `gift` | `title`, `tag`, `option`, `price_minor`, `age_days`, `on_sale`, `available` or `gift`. |
 | `rule.conditions[].op` | enum string | Yes | One of: `contains`, `not_contains`, `equals`, `not_equals`, `starts_with`, `gte`, `lte`, `is` | Which comparison: text fields take `contains`, `not_contains`, `equals`, `starts_with` (`tag` takes `equals`/`not_equals`, `option` takes `equals`); numbers take `gte`/`lte`; booleans take `is`. |
 | `rule.conditions[].value` | string \| integer \| boolean | Yes | - | Text (1 to 100 characters), an integer, or true/false, depending on `field`. |
 | `rule.conditions[].name` | string \| null | No | Min length 1; Max length 100 | The option name; required for `option` conditions and not allowed otherwise. |
@@ -4670,7 +4684,7 @@ Body: `application/json`
 | `rule` | object \| null | No | - | Absent keeps the rule, an object sets or replaces it, `null` removes it. A change that would add or drop live products needs `confirm: true`. |
 | `rule.match` | enum string | No | One of: `all`, `any`; Default `"all"` | `all` (every condition must hold) or `any`. |
 | `rule.conditions` | array of object | Yes | Min 1 items; Max 10 items | 1 to 10 tests a product must pass. |
-| `rule.conditions[].field` | enum string | Yes | One of: `title`, `tag`, `option`, `price_minor`, `age_days`, `on_sale`, `available` | `title`, `tag`, `option`, `price_minor`, `age_days`, `on_sale` or `available`. |
+| `rule.conditions[].field` | enum string | Yes | One of: `title`, `tag`, `option`, `price_minor`, `age_days`, `on_sale`, `available`, `gift` | `title`, `tag`, `option`, `price_minor`, `age_days`, `on_sale`, `available` or `gift`. |
 | `rule.conditions[].op` | enum string | Yes | One of: `contains`, `not_contains`, `equals`, `not_equals`, `starts_with`, `gte`, `lte`, `is` | Which comparison: text fields take `contains`, `not_contains`, `equals`, `starts_with` (`tag` takes `equals`/`not_equals`, `option` takes `equals`); numbers take `gte`/`lte`; booleans take `is`. |
 | `rule.conditions[].value` | string \| integer \| boolean | Yes | - | Text (1 to 100 characters), an integer, or true/false, depending on `field`. |
 | `rule.conditions[].name` | string \| null | No | Min length 1; Max length 100 | The option name; required for `option` conditions and not allowed otherwise. |
@@ -5247,6 +5261,20 @@ Every route-specific code this domain returns, with the routes that can return i
 
 ## Changelog
 
+### 2026-10-21 (gift availability) NON-BREAKING
+
+**Added**
+- `gift_available` (boolean) on every product read, admin and storefront: whether "Is this a gift?" may be offered. A product can take a gift message when its print provider is on a list kept in code (`GIFT_PROVIDER_IDS`), unless an admin overrode it.
+- Admin product reads also return `print_provider_id` (integer or `null`) and `gift_override` (`true`, `false` or `null`).
+- `PATCH /products/{id}` accepts `gift_override`: `true` or `false` forces gift support on or off, `null` follows the print provider again.
+- Collection rule field `gift` (`is` `true` or `false`) selects gift-ready products. It reads a hidden tag that is added and removed automatically; the tag is left out of search facets.
+
+**Changed**
+- `gift_override` joins the metafield keys that cannot be set through `metafields`.
+
+**Frontend Migration**
+- Regenerate the client. Add `gift_available` to the storefront product type. Show the gift option only when it is true. In the admin, show the provider id and a toggle for the override.
+
 ### 2026-10-21 (image previews) NON-BREAKING
 
 **Added**
@@ -5669,6 +5697,7 @@ A rule is `{"match": "all" | "any", "conditions": [...]}` with 1 to 10 condition
 | `age_days` | `lte` (new arrivals), `gte` (older than) | integer `0 .. 3650`, days since created |
 | `on_sale` | `is` | `true` / `false`: a sellable variant has a compare-at price above its price |
 | `available` | `is` | `true` / `false`: at least one variant can be bought now |
+| `gift` | `is` | `true` / `false`: the product can take a gift message (`gift_available` on the product). Use this instead of a `tag` rule; the tag behind it is hidden. |
 
 "Sellable" is the same rule the storefront and checkout use: listed, not retired by the
 provider, in stock at the provider, and priced at 1 or more. `option`, `price_minor`,

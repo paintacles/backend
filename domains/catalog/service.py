@@ -13,7 +13,14 @@ from sqlalchemy import and_, not_, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domains.catalog import collection_rules, highlight_repository, image_service, repository, rules
+from domains.catalog import (
+    collection_rules,
+    gifting,
+    highlight_repository,
+    image_service,
+    repository,
+    rules,
+)
 from domains.catalog.errors import (
     BelowCostError,
     CollectionChangeUnconfirmedError,
@@ -176,6 +183,16 @@ async def update(db: AsyncSession, product_id: UUID, data: ProductUpdate) -> Pro
             else:
                 merged[key] = value
         product.metafields = merged
+    if "gift_override" in data.model_fields_set:
+        merged = dict(product.metafields or {})
+        if data.gift_override is None:
+            merged.pop("gift_override", None)
+        else:
+            merged["gift_override"] = data.gift_override
+        product.metafields = merged
+    if data.metafields is not None or "gift_override" in data.model_fields_set:
+        # A tag edit or an override can both change the answer; keep GIFT_TAG in step.
+        product.metafields = gifting.apply_tag(dict(product.metafields or {}))
     await repository.save(db, product)
     return product
 

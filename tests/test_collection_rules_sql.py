@@ -14,7 +14,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
-from domains.catalog import collection_rules
+from domains.catalog import collection_rules, gifting
 from domains.catalog.models import Product, ProductStatus, Variant
 from domains.catalog.schemas import CollectionRule
 
@@ -95,6 +95,8 @@ def _catalog() -> list[Product]:
             age_days=0,
             variants=[_variant(1800, compare_at=2400, listed=False), _variant(1900)],
         ),
+        _product("Gift Mug", tags=["mug", gifting.GIFT_TAG], variants=[_variant(1800)]),
+        _product("Only The Gift Tag", tags=[gifting.GIFT_TAG], variants=[_variant(2200)]),
         _product(
             "Draft Summer",
             tags=["summer"],
@@ -145,6 +147,8 @@ CONDITIONS = [
     _c("on_sale", "is", False),
     _c("available", "is", True),
     _c("available", "is", False),
+    _c("gift", "is", True),
+    _c("gift", "is", False),
 ]
 
 COMBINATIONS = [
