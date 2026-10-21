@@ -65,13 +65,7 @@ Query parameters:
       "unit_minor": 2500,
       "line_total_minor": 2500,
       "available": true,
-      "unavailable_reason": null,
-      "gift": {
-        "is_gift": true,
-        "message": "Happy birthday, Tolu!",
-        "recipient_name": "Tolu",
-        "recipient_email": "tolu@example.com"
-      }
+      "unavailable_reason": null
     }
   ],
   "has_unavailable": false,
@@ -79,8 +73,12 @@ Query parameters:
   "promotion": null,
   "discount_minor": 0,
   "changes": [],
-  "has_gift": false,
-  "gift_notice": null,
+  "gift": {
+    "is_gift": true,
+    "message": "Happy birthday, Tolu!",
+    "recipient_name": "Tolu",
+    "recipient_email": "tolu@example.com"
+  },
   "created_at": "2026-10-20T12:00:00Z",
   "updated_at": "2026-10-20T12:00:00Z"
 }
@@ -103,11 +101,6 @@ Query parameters:
 | `items[].line_total_minor` | integer \| null | `quantity * unit_minor`. |
 | `items[].available` | boolean | False when the line cannot be bought now. |
 | `items[].unavailable_reason` | string \| null | Why, when `available` is false (for example `out_of_stock` or `retired`). |
-| `items[].gift` | object | The gift details of this product. Always present. |
-| `items[].gift.is_gift` | boolean | Whether this product is a gift. |
-| `items[].gift.message` | string \| null | The card message, at most 200 characters, cleaned of control characters. May contain line breaks. |
-| `items[].gift.recipient_name` | string \| null | Who the gift is for, at most 80 characters. |
-| `items[].gift.recipient_email` | string \| null | The recipient's email as typed (lowercased), or null. Only the cart's owner reads it; it is dropped from the cart at checkout. |
 | `has_unavailable` | boolean | True when any line cannot be bought now; checkout would refuse with `variant_unavailable`. |
 | `subtotal_minor` | integer | Sum of available lines before the discount, in the cart's currency. |
 | `promotion` | object \| null | The discount code on the cart, or null. |
@@ -126,8 +119,11 @@ Query parameters:
 | `changes[].kind` | enum string | `price_up` or `price_down` (the unit price is not the one last seen), `unavailable` (could be bought, cannot now), `back_available` (could not be bought, can now). |
 | `changes[].was_minor` | integer \| null | Amount in minor currency units (cents). |
 | `changes[].now_minor` | integer \| null | Amount in minor currency units (cents). |
-| `has_gift` | boolean | True when any line is a gift. |
-| `gift_notice` | string \| null | A sentence to show in the cart when `has_gift` is true: everything in the cart ships together to one address, gift included. Null otherwise. |
+| `gift` | object | The gift details. Present on every cart and order; `is_gift` is false when it is not a gift. |
+| `gift.is_gift` | boolean | Whether the order is a gift. |
+| `gift.message` | string \| null | The card message, at most 200 characters, cleaned of control characters. May contain line breaks. |
+| `gift.recipient_name` | string \| null | Who the gift is for, at most 80 characters. |
+| `gift.recipient_email` | string \| null | The recipient's email as typed (lowercased), or null. Only the cart's owner reads it; it is dropped from the cart at checkout. |
 | `created_at` | ISO 8601 UTC string | UTC timestamp. |
 | `updated_at` | ISO 8601 UTC string | UTC timestamp. |
 
@@ -307,13 +303,7 @@ Body: `application/json`
         "unit_minor": 2500,
         "line_total_minor": 2500,
         "available": true,
-        "unavailable_reason": null,
-        "gift": {
-          "is_gift": true,
-          "message": "Happy birthday, Tolu!",
-          "recipient_name": "Tolu",
-          "recipient_email": "tolu@example.com"
-        }
+        "unavailable_reason": null
       }
     ],
     "has_unavailable": false,
@@ -321,8 +311,12 @@ Body: `application/json`
     "promotion": null,
     "discount_minor": 0,
     "changes": [],
-    "has_gift": false,
-    "gift_notice": null,
+    "gift": {
+      "is_gift": true,
+      "message": "Happy birthday, Tolu!",
+      "recipient_name": "Tolu",
+      "recipient_email": "tolu@example.com"
+    },
     "created_at": "2026-10-20T12:00:00Z",
     "updated_at": "2026-10-20T12:00:00Z"
   },
@@ -353,11 +347,6 @@ Body: `application/json`
 | `cart.items[].line_total_minor` | integer \| null | `quantity * unit_minor`. |
 | `cart.items[].available` | boolean | False when the line cannot be bought now. |
 | `cart.items[].unavailable_reason` | string \| null | Why, when `available` is false (for example `out_of_stock` or `retired`). |
-| `cart.items[].gift` | object | The gift details of this product. Always present. |
-| `cart.items[].gift.is_gift` | boolean | Whether this product is a gift. |
-| `cart.items[].gift.message` | string \| null | The card message, at most 200 characters, cleaned of control characters. May contain line breaks. |
-| `cart.items[].gift.recipient_name` | string \| null | Who the gift is for, at most 80 characters. |
-| `cart.items[].gift.recipient_email` | string \| null | The recipient's email as typed (lowercased), or null. Only the cart's owner reads it; it is dropped from the cart at checkout. |
 | `cart.has_unavailable` | boolean | True when any line cannot be bought now; checkout would refuse with `variant_unavailable`. |
 | `cart.subtotal_minor` | integer | Sum of available lines before the discount, in the cart's currency. |
 | `cart.promotion` | object \| null | The discount code on the cart, or null. |
@@ -376,8 +365,11 @@ Body: `application/json`
 | `cart.changes[].kind` | enum string | `price_up` or `price_down` (the unit price is not the one last seen), `unavailable` (could be bought, cannot now), `back_available` (could not be bought, can now). |
 | `cart.changes[].was_minor` | integer \| null | Amount in minor currency units (cents). |
 | `cart.changes[].now_minor` | integer \| null | Amount in minor currency units (cents). |
-| `cart.has_gift` | boolean | True when any line is a gift. |
-| `cart.gift_notice` | string \| null | A sentence to show in the cart when `has_gift` is true: everything in the cart ships together to one address, gift included. Null otherwise. |
+| `cart.gift` | object | The gift details. Present on every cart and order; `is_gift` is false when it is not a gift. |
+| `cart.gift.is_gift` | boolean | Whether the order is a gift. |
+| `cart.gift.message` | string \| null | The card message, at most 200 characters, cleaned of control characters. May contain line breaks. |
+| `cart.gift.recipient_name` | string \| null | Who the gift is for, at most 80 characters. |
+| `cart.gift.recipient_email` | string \| null | The recipient's email as typed (lowercased), or null. Only the cart's owner reads it; it is dropped from the cart at checkout. |
 | `cart.created_at` | ISO 8601 UTC string | UTC timestamp. |
 | `cart.updated_at` | ISO 8601 UTC string | UTC timestamp. |
 | `skipped` | array of object | Lines that could not be added, each with a `reason`. Tell the customer; do not retry them. |
@@ -444,13 +436,7 @@ Query parameters:
       "unit_minor": 2500,
       "line_total_minor": 2500,
       "available": true,
-      "unavailable_reason": null,
-      "gift": {
-        "is_gift": true,
-        "message": "Happy birthday, Tolu!",
-        "recipient_name": "Tolu",
-        "recipient_email": "tolu@example.com"
-      }
+      "unavailable_reason": null
     }
   ],
   "has_unavailable": false,
@@ -458,8 +444,12 @@ Query parameters:
   "promotion": null,
   "discount_minor": 0,
   "changes": [],
-  "has_gift": false,
-  "gift_notice": null,
+  "gift": {
+    "is_gift": true,
+    "message": "Happy birthday, Tolu!",
+    "recipient_name": "Tolu",
+    "recipient_email": "tolu@example.com"
+  },
   "created_at": "2026-10-20T12:00:00Z",
   "updated_at": "2026-10-20T12:00:00Z"
 }
@@ -482,11 +472,6 @@ Query parameters:
 | `items[].line_total_minor` | integer \| null | `quantity * unit_minor`. |
 | `items[].available` | boolean | False when the line cannot be bought now. |
 | `items[].unavailable_reason` | string \| null | Why, when `available` is false (for example `out_of_stock` or `retired`). |
-| `items[].gift` | object | The gift details of this product. Always present. |
-| `items[].gift.is_gift` | boolean | Whether this product is a gift. |
-| `items[].gift.message` | string \| null | The card message, at most 200 characters, cleaned of control characters. May contain line breaks. |
-| `items[].gift.recipient_name` | string \| null | Who the gift is for, at most 80 characters. |
-| `items[].gift.recipient_email` | string \| null | The recipient's email as typed (lowercased), or null. Only the cart's owner reads it; it is dropped from the cart at checkout. |
 | `has_unavailable` | boolean | True when any line cannot be bought now; checkout would refuse with `variant_unavailable`. |
 | `subtotal_minor` | integer | Sum of available lines before the discount, in the cart's currency. |
 | `promotion` | object \| null | The discount code on the cart, or null. |
@@ -505,8 +490,11 @@ Query parameters:
 | `changes[].kind` | enum string | `price_up` or `price_down` (the unit price is not the one last seen), `unavailable` (could be bought, cannot now), `back_available` (could not be bought, can now). |
 | `changes[].was_minor` | integer \| null | Amount in minor currency units (cents). |
 | `changes[].now_minor` | integer \| null | Amount in minor currency units (cents). |
-| `has_gift` | boolean | True when any line is a gift. |
-| `gift_notice` | string \| null | A sentence to show in the cart when `has_gift` is true: everything in the cart ships together to one address, gift included. Null otherwise. |
+| `gift` | object | The gift details. Present on every cart and order; `is_gift` is false when it is not a gift. |
+| `gift.is_gift` | boolean | Whether the order is a gift. |
+| `gift.message` | string \| null | The card message, at most 200 characters, cleaned of control characters. May contain line breaks. |
+| `gift.recipient_name` | string \| null | Who the gift is for, at most 80 characters. |
+| `gift.recipient_email` | string \| null | The recipient's email as typed (lowercased), or null. Only the cart's owner reads it; it is dropped from the cart at checkout. |
 | `created_at` | ISO 8601 UTC string | UTC timestamp. |
 | `updated_at` | ISO 8601 UTC string | UTC timestamp. |
 
@@ -574,13 +562,7 @@ Query parameters:
       "unit_minor": 2500,
       "line_total_minor": 2500,
       "available": true,
-      "unavailable_reason": null,
-      "gift": {
-        "is_gift": true,
-        "message": "Happy birthday, Tolu!",
-        "recipient_name": "Tolu",
-        "recipient_email": "tolu@example.com"
-      }
+      "unavailable_reason": null
     }
   ],
   "has_unavailable": false,
@@ -588,8 +570,12 @@ Query parameters:
   "promotion": null,
   "discount_minor": 0,
   "changes": [],
-  "has_gift": false,
-  "gift_notice": null,
+  "gift": {
+    "is_gift": true,
+    "message": "Happy birthday, Tolu!",
+    "recipient_name": "Tolu",
+    "recipient_email": "tolu@example.com"
+  },
   "created_at": "2026-10-20T12:00:00Z",
   "updated_at": "2026-10-20T12:00:00Z"
 }
@@ -612,11 +598,6 @@ Query parameters:
 | `items[].line_total_minor` | integer \| null | `quantity * unit_minor`. |
 | `items[].available` | boolean | False when the line cannot be bought now. |
 | `items[].unavailable_reason` | string \| null | Why, when `available` is false (for example `out_of_stock` or `retired`). |
-| `items[].gift` | object | The gift details of this product. Always present. |
-| `items[].gift.is_gift` | boolean | Whether this product is a gift. |
-| `items[].gift.message` | string \| null | The card message, at most 200 characters, cleaned of control characters. May contain line breaks. |
-| `items[].gift.recipient_name` | string \| null | Who the gift is for, at most 80 characters. |
-| `items[].gift.recipient_email` | string \| null | The recipient's email as typed (lowercased), or null. Only the cart's owner reads it; it is dropped from the cart at checkout. |
 | `has_unavailable` | boolean | True when any line cannot be bought now; checkout would refuse with `variant_unavailable`. |
 | `subtotal_minor` | integer | Sum of available lines before the discount, in the cart's currency. |
 | `promotion` | object \| null | The discount code on the cart, or null. |
@@ -635,8 +616,11 @@ Query parameters:
 | `changes[].kind` | enum string | `price_up` or `price_down` (the unit price is not the one last seen), `unavailable` (could be bought, cannot now), `back_available` (could not be bought, can now). |
 | `changes[].was_minor` | integer \| null | Amount in minor currency units (cents). |
 | `changes[].now_minor` | integer \| null | Amount in minor currency units (cents). |
-| `has_gift` | boolean | True when any line is a gift. |
-| `gift_notice` | string \| null | A sentence to show in the cart when `has_gift` is true: everything in the cart ships together to one address, gift included. Null otherwise. |
+| `gift` | object | The gift details. Present on every cart and order; `is_gift` is false when it is not a gift. |
+| `gift.is_gift` | boolean | Whether the order is a gift. |
+| `gift.message` | string \| null | The card message, at most 200 characters, cleaned of control characters. May contain line breaks. |
+| `gift.recipient_name` | string \| null | Who the gift is for, at most 80 characters. |
+| `gift.recipient_email` | string \| null | The recipient's email as typed (lowercased), or null. Only the cart's owner reads it; it is dropped from the cart at checkout. |
 | `created_at` | ISO 8601 UTC string | UTC timestamp. |
 | `updated_at` | ISO 8601 UTC string | UTC timestamp. |
 
@@ -720,13 +704,7 @@ Body: `application/json`
       "unit_minor": 2500,
       "line_total_minor": 2500,
       "available": true,
-      "unavailable_reason": null,
-      "gift": {
-        "is_gift": true,
-        "message": "Happy birthday, Tolu!",
-        "recipient_name": "Tolu",
-        "recipient_email": "tolu@example.com"
-      }
+      "unavailable_reason": null
     }
   ],
   "has_unavailable": false,
@@ -734,8 +712,12 @@ Body: `application/json`
   "promotion": null,
   "discount_minor": 0,
   "changes": [],
-  "has_gift": false,
-  "gift_notice": null,
+  "gift": {
+    "is_gift": true,
+    "message": "Happy birthday, Tolu!",
+    "recipient_name": "Tolu",
+    "recipient_email": "tolu@example.com"
+  },
   "created_at": "2026-10-20T12:00:00Z",
   "updated_at": "2026-10-20T12:00:00Z"
 }
@@ -758,11 +740,6 @@ Body: `application/json`
 | `items[].line_total_minor` | integer \| null | `quantity * unit_minor`. |
 | `items[].available` | boolean | False when the line cannot be bought now. |
 | `items[].unavailable_reason` | string \| null | Why, when `available` is false (for example `out_of_stock` or `retired`). |
-| `items[].gift` | object | The gift details of this product. Always present. |
-| `items[].gift.is_gift` | boolean | Whether this product is a gift. |
-| `items[].gift.message` | string \| null | The card message, at most 200 characters, cleaned of control characters. May contain line breaks. |
-| `items[].gift.recipient_name` | string \| null | Who the gift is for, at most 80 characters. |
-| `items[].gift.recipient_email` | string \| null | The recipient's email as typed (lowercased), or null. Only the cart's owner reads it; it is dropped from the cart at checkout. |
 | `has_unavailable` | boolean | True when any line cannot be bought now; checkout would refuse with `variant_unavailable`. |
 | `subtotal_minor` | integer | Sum of available lines before the discount, in the cart's currency. |
 | `promotion` | object \| null | The discount code on the cart, or null. |
@@ -781,8 +758,11 @@ Body: `application/json`
 | `changes[].kind` | enum string | `price_up` or `price_down` (the unit price is not the one last seen), `unavailable` (could be bought, cannot now), `back_available` (could not be bought, can now). |
 | `changes[].was_minor` | integer \| null | Amount in minor currency units (cents). |
 | `changes[].now_minor` | integer \| null | Amount in minor currency units (cents). |
-| `has_gift` | boolean | True when any line is a gift. |
-| `gift_notice` | string \| null | A sentence to show in the cart when `has_gift` is true: everything in the cart ships together to one address, gift included. Null otherwise. |
+| `gift` | object | The gift details. Present on every cart and order; `is_gift` is false when it is not a gift. |
+| `gift.is_gift` | boolean | Whether the order is a gift. |
+| `gift.message` | string \| null | The card message, at most 200 characters, cleaned of control characters. May contain line breaks. |
+| `gift.recipient_name` | string \| null | Who the gift is for, at most 80 characters. |
+| `gift.recipient_email` | string \| null | The recipient's email as typed (lowercased), or null. Only the cart's owner reads it; it is dropped from the cart at checkout. |
 | `created_at` | ISO 8601 UTC string | UTC timestamp. |
 | `updated_at` | ISO 8601 UTC string | UTC timestamp. |
 
@@ -869,13 +849,7 @@ Body: `application/json`
       "unit_minor": 2500,
       "line_total_minor": 2500,
       "available": true,
-      "unavailable_reason": null,
-      "gift": {
-        "is_gift": true,
-        "message": "Happy birthday, Tolu!",
-        "recipient_name": "Tolu",
-        "recipient_email": "tolu@example.com"
-      }
+      "unavailable_reason": null
     }
   ],
   "has_unavailable": false,
@@ -883,8 +857,12 @@ Body: `application/json`
   "promotion": null,
   "discount_minor": 0,
   "changes": [],
-  "has_gift": false,
-  "gift_notice": null,
+  "gift": {
+    "is_gift": true,
+    "message": "Happy birthday, Tolu!",
+    "recipient_name": "Tolu",
+    "recipient_email": "tolu@example.com"
+  },
   "created_at": "2026-10-20T12:00:00Z",
   "updated_at": "2026-10-20T12:00:00Z"
 }
@@ -907,11 +885,6 @@ Body: `application/json`
 | `items[].line_total_minor` | integer \| null | `quantity * unit_minor`. |
 | `items[].available` | boolean | False when the line cannot be bought now. |
 | `items[].unavailable_reason` | string \| null | Why, when `available` is false (for example `out_of_stock` or `retired`). |
-| `items[].gift` | object | The gift details of this product. Always present. |
-| `items[].gift.is_gift` | boolean | Whether this product is a gift. |
-| `items[].gift.message` | string \| null | The card message, at most 200 characters, cleaned of control characters. May contain line breaks. |
-| `items[].gift.recipient_name` | string \| null | Who the gift is for, at most 80 characters. |
-| `items[].gift.recipient_email` | string \| null | The recipient's email as typed (lowercased), or null. Only the cart's owner reads it; it is dropped from the cart at checkout. |
 | `has_unavailable` | boolean | True when any line cannot be bought now; checkout would refuse with `variant_unavailable`. |
 | `subtotal_minor` | integer | Sum of available lines before the discount, in the cart's currency. |
 | `promotion` | object \| null | The discount code on the cart, or null. |
@@ -930,8 +903,11 @@ Body: `application/json`
 | `changes[].kind` | enum string | `price_up` or `price_down` (the unit price is not the one last seen), `unavailable` (could be bought, cannot now), `back_available` (could not be bought, can now). |
 | `changes[].was_minor` | integer \| null | Amount in minor currency units (cents). |
 | `changes[].now_minor` | integer \| null | Amount in minor currency units (cents). |
-| `has_gift` | boolean | True when any line is a gift. |
-| `gift_notice` | string \| null | A sentence to show in the cart when `has_gift` is true: everything in the cart ships together to one address, gift included. Null otherwise. |
+| `gift` | object | The gift details. Present on every cart and order; `is_gift` is false when it is not a gift. |
+| `gift.is_gift` | boolean | Whether the order is a gift. |
+| `gift.message` | string \| null | The card message, at most 200 characters, cleaned of control characters. May contain line breaks. |
+| `gift.recipient_name` | string \| null | Who the gift is for, at most 80 characters. |
+| `gift.recipient_email` | string \| null | The recipient's email as typed (lowercased), or null. Only the cart's owner reads it; it is dropped from the cart at checkout. |
 | `created_at` | ISO 8601 UTC string | UTC timestamp. |
 | `updated_at` | ISO 8601 UTC string | UTC timestamp. |
 
@@ -1003,13 +979,7 @@ Query parameters:
       "unit_minor": 2500,
       "line_total_minor": 2500,
       "available": true,
-      "unavailable_reason": null,
-      "gift": {
-        "is_gift": true,
-        "message": "Happy birthday, Tolu!",
-        "recipient_name": "Tolu",
-        "recipient_email": "tolu@example.com"
-      }
+      "unavailable_reason": null
     }
   ],
   "has_unavailable": false,
@@ -1017,8 +987,12 @@ Query parameters:
   "promotion": null,
   "discount_minor": 0,
   "changes": [],
-  "has_gift": false,
-  "gift_notice": null,
+  "gift": {
+    "is_gift": true,
+    "message": "Happy birthday, Tolu!",
+    "recipient_name": "Tolu",
+    "recipient_email": "tolu@example.com"
+  },
   "created_at": "2026-10-20T12:00:00Z",
   "updated_at": "2026-10-20T12:00:00Z"
 }
@@ -1041,11 +1015,6 @@ Query parameters:
 | `items[].line_total_minor` | integer \| null | `quantity * unit_minor`. |
 | `items[].available` | boolean | False when the line cannot be bought now. |
 | `items[].unavailable_reason` | string \| null | Why, when `available` is false (for example `out_of_stock` or `retired`). |
-| `items[].gift` | object | The gift details of this product. Always present. |
-| `items[].gift.is_gift` | boolean | Whether this product is a gift. |
-| `items[].gift.message` | string \| null | The card message, at most 200 characters, cleaned of control characters. May contain line breaks. |
-| `items[].gift.recipient_name` | string \| null | Who the gift is for, at most 80 characters. |
-| `items[].gift.recipient_email` | string \| null | The recipient's email as typed (lowercased), or null. Only the cart's owner reads it; it is dropped from the cart at checkout. |
 | `has_unavailable` | boolean | True when any line cannot be bought now; checkout would refuse with `variant_unavailable`. |
 | `subtotal_minor` | integer | Sum of available lines before the discount, in the cart's currency. |
 | `promotion` | object \| null | The discount code on the cart, or null. |
@@ -1064,8 +1033,11 @@ Query parameters:
 | `changes[].kind` | enum string | `price_up` or `price_down` (the unit price is not the one last seen), `unavailable` (could be bought, cannot now), `back_available` (could not be bought, can now). |
 | `changes[].was_minor` | integer \| null | Amount in minor currency units (cents). |
 | `changes[].now_minor` | integer \| null | Amount in minor currency units (cents). |
-| `has_gift` | boolean | True when any line is a gift. |
-| `gift_notice` | string \| null | A sentence to show in the cart when `has_gift` is true: everything in the cart ships together to one address, gift included. Null otherwise. |
+| `gift` | object | The gift details. Present on every cart and order; `is_gift` is false when it is not a gift. |
+| `gift.is_gift` | boolean | Whether the order is a gift. |
+| `gift.message` | string \| null | The card message, at most 200 characters, cleaned of control characters. May contain line breaks. |
+| `gift.recipient_name` | string \| null | Who the gift is for, at most 80 characters. |
+| `gift.recipient_email` | string \| null | The recipient's email as typed (lowercased), or null. Only the cart's owner reads it; it is dropped from the cart at checkout. |
 | `created_at` | ISO 8601 UTC string | UTC timestamp. |
 | `updated_at` | ISO 8601 UTC string | UTC timestamp. |
 
@@ -1136,13 +1108,7 @@ Query parameters:
       "unit_minor": 2500,
       "line_total_minor": 2500,
       "available": true,
-      "unavailable_reason": null,
-      "gift": {
-        "is_gift": true,
-        "message": "Happy birthday, Tolu!",
-        "recipient_name": "Tolu",
-        "recipient_email": "tolu@example.com"
-      }
+      "unavailable_reason": null
     }
   ],
   "has_unavailable": false,
@@ -1150,8 +1116,12 @@ Query parameters:
   "promotion": null,
   "discount_minor": 0,
   "changes": [],
-  "has_gift": false,
-  "gift_notice": null,
+  "gift": {
+    "is_gift": true,
+    "message": "Happy birthday, Tolu!",
+    "recipient_name": "Tolu",
+    "recipient_email": "tolu@example.com"
+  },
   "created_at": "2026-10-20T12:00:00Z",
   "updated_at": "2026-10-20T12:00:00Z"
 }
@@ -1174,11 +1144,6 @@ Query parameters:
 | `items[].line_total_minor` | integer \| null | `quantity * unit_minor`. |
 | `items[].available` | boolean | False when the line cannot be bought now. |
 | `items[].unavailable_reason` | string \| null | Why, when `available` is false (for example `out_of_stock` or `retired`). |
-| `items[].gift` | object | The gift details of this product. Always present. |
-| `items[].gift.is_gift` | boolean | Whether this product is a gift. |
-| `items[].gift.message` | string \| null | The card message, at most 200 characters, cleaned of control characters. May contain line breaks. |
-| `items[].gift.recipient_name` | string \| null | Who the gift is for, at most 80 characters. |
-| `items[].gift.recipient_email` | string \| null | The recipient's email as typed (lowercased), or null. Only the cart's owner reads it; it is dropped from the cart at checkout. |
 | `has_unavailable` | boolean | True when any line cannot be bought now; checkout would refuse with `variant_unavailable`. |
 | `subtotal_minor` | integer | Sum of available lines before the discount, in the cart's currency. |
 | `promotion` | object \| null | The discount code on the cart, or null. |
@@ -1197,8 +1162,11 @@ Query parameters:
 | `changes[].kind` | enum string | `price_up` or `price_down` (the unit price is not the one last seen), `unavailable` (could be bought, cannot now), `back_available` (could not be bought, can now). |
 | `changes[].was_minor` | integer \| null | Amount in minor currency units (cents). |
 | `changes[].now_minor` | integer \| null | Amount in minor currency units (cents). |
-| `has_gift` | boolean | True when any line is a gift. |
-| `gift_notice` | string \| null | A sentence to show in the cart when `has_gift` is true: everything in the cart ships together to one address, gift included. Null otherwise. |
+| `gift` | object | The gift details. Present on every cart and order; `is_gift` is false when it is not a gift. |
+| `gift.is_gift` | boolean | Whether the order is a gift. |
+| `gift.message` | string \| null | The card message, at most 200 characters, cleaned of control characters. May contain line breaks. |
+| `gift.recipient_name` | string \| null | Who the gift is for, at most 80 characters. |
+| `gift.recipient_email` | string \| null | The recipient's email as typed (lowercased), or null. Only the cart's owner reads it; it is dropped from the cart at checkout. |
 | `created_at` | ISO 8601 UTC string | UTC timestamp. |
 | `updated_at` | ISO 8601 UTC string | UTC timestamp. |
 
@@ -1286,13 +1254,7 @@ Body: `application/json`
       "unit_minor": 2500,
       "line_total_minor": 2500,
       "available": true,
-      "unavailable_reason": null,
-      "gift": {
-        "is_gift": true,
-        "message": "Happy birthday, Tolu!",
-        "recipient_name": "Tolu",
-        "recipient_email": "tolu@example.com"
-      }
+      "unavailable_reason": null
     }
   ],
   "has_unavailable": false,
@@ -1300,8 +1262,12 @@ Body: `application/json`
   "promotion": null,
   "discount_minor": 0,
   "changes": [],
-  "has_gift": false,
-  "gift_notice": null,
+  "gift": {
+    "is_gift": true,
+    "message": "Happy birthday, Tolu!",
+    "recipient_name": "Tolu",
+    "recipient_email": "tolu@example.com"
+  },
   "created_at": "2026-10-20T12:00:00Z",
   "updated_at": "2026-10-20T12:00:00Z"
 }
@@ -1324,11 +1290,6 @@ Body: `application/json`
 | `items[].line_total_minor` | integer \| null | `quantity * unit_minor`. |
 | `items[].available` | boolean | False when the line cannot be bought now. |
 | `items[].unavailable_reason` | string \| null | Why, when `available` is false (for example `out_of_stock` or `retired`). |
-| `items[].gift` | object | The gift details of this product. Always present. |
-| `items[].gift.is_gift` | boolean | Whether this product is a gift. |
-| `items[].gift.message` | string \| null | The card message, at most 200 characters, cleaned of control characters. May contain line breaks. |
-| `items[].gift.recipient_name` | string \| null | Who the gift is for, at most 80 characters. |
-| `items[].gift.recipient_email` | string \| null | The recipient's email as typed (lowercased), or null. Only the cart's owner reads it; it is dropped from the cart at checkout. |
 | `has_unavailable` | boolean | True when any line cannot be bought now; checkout would refuse with `variant_unavailable`. |
 | `subtotal_minor` | integer | Sum of available lines before the discount, in the cart's currency. |
 | `promotion` | object \| null | The discount code on the cart, or null. |
@@ -1347,8 +1308,11 @@ Body: `application/json`
 | `changes[].kind` | enum string | `price_up` or `price_down` (the unit price is not the one last seen), `unavailable` (could be bought, cannot now), `back_available` (could not be bought, can now). |
 | `changes[].was_minor` | integer \| null | Amount in minor currency units (cents). |
 | `changes[].now_minor` | integer \| null | Amount in minor currency units (cents). |
-| `has_gift` | boolean | True when any line is a gift. |
-| `gift_notice` | string \| null | A sentence to show in the cart when `has_gift` is true: everything in the cart ships together to one address, gift included. Null otherwise. |
+| `gift` | object | The gift details. Present on every cart and order; `is_gift` is false when it is not a gift. |
+| `gift.is_gift` | boolean | Whether the order is a gift. |
+| `gift.message` | string \| null | The card message, at most 200 characters, cleaned of control characters. May contain line breaks. |
+| `gift.recipient_name` | string \| null | Who the gift is for, at most 80 characters. |
+| `gift.recipient_email` | string \| null | The recipient's email as typed (lowercased), or null. Only the cart's owner reads it; it is dropped from the cart at checkout. |
 | `created_at` | ISO 8601 UTC string | UTC timestamp. |
 | `updated_at` | ISO 8601 UTC string | UTC timestamp. |
 
@@ -1420,13 +1384,7 @@ Query parameters:
       "unit_minor": 2500,
       "line_total_minor": 2500,
       "available": true,
-      "unavailable_reason": null,
-      "gift": {
-        "is_gift": true,
-        "message": "Happy birthday, Tolu!",
-        "recipient_name": "Tolu",
-        "recipient_email": "tolu@example.com"
-      }
+      "unavailable_reason": null
     }
   ],
   "has_unavailable": false,
@@ -1434,8 +1392,12 @@ Query parameters:
   "promotion": null,
   "discount_minor": 0,
   "changes": [],
-  "has_gift": false,
-  "gift_notice": null,
+  "gift": {
+    "is_gift": true,
+    "message": "Happy birthday, Tolu!",
+    "recipient_name": "Tolu",
+    "recipient_email": "tolu@example.com"
+  },
   "created_at": "2026-10-20T12:00:00Z",
   "updated_at": "2026-10-20T12:00:00Z"
 }
@@ -1458,11 +1420,6 @@ Query parameters:
 | `items[].line_total_minor` | integer \| null | `quantity * unit_minor`. |
 | `items[].available` | boolean | False when the line cannot be bought now. |
 | `items[].unavailable_reason` | string \| null | Why, when `available` is false (for example `out_of_stock` or `retired`). |
-| `items[].gift` | object | The gift details of this product. Always present. |
-| `items[].gift.is_gift` | boolean | Whether this product is a gift. |
-| `items[].gift.message` | string \| null | The card message, at most 200 characters, cleaned of control characters. May contain line breaks. |
-| `items[].gift.recipient_name` | string \| null | Who the gift is for, at most 80 characters. |
-| `items[].gift.recipient_email` | string \| null | The recipient's email as typed (lowercased), or null. Only the cart's owner reads it; it is dropped from the cart at checkout. |
 | `has_unavailable` | boolean | True when any line cannot be bought now; checkout would refuse with `variant_unavailable`. |
 | `subtotal_minor` | integer | Sum of available lines before the discount, in the cart's currency. |
 | `promotion` | object \| null | The discount code on the cart, or null. |
@@ -1481,8 +1438,11 @@ Query parameters:
 | `changes[].kind` | enum string | `price_up` or `price_down` (the unit price is not the one last seen), `unavailable` (could be bought, cannot now), `back_available` (could not be bought, can now). |
 | `changes[].was_minor` | integer \| null | Amount in minor currency units (cents). |
 | `changes[].now_minor` | integer \| null | Amount in minor currency units (cents). |
-| `has_gift` | boolean | True when any line is a gift. |
-| `gift_notice` | string \| null | A sentence to show in the cart when `has_gift` is true: everything in the cart ships together to one address, gift included. Null otherwise. |
+| `gift` | object | The gift details. Present on every cart and order; `is_gift` is false when it is not a gift. |
+| `gift.is_gift` | boolean | Whether the order is a gift. |
+| `gift.message` | string \| null | The card message, at most 200 characters, cleaned of control characters. May contain line breaks. |
+| `gift.recipient_name` | string \| null | Who the gift is for, at most 80 characters. |
+| `gift.recipient_email` | string \| null | The recipient's email as typed (lowercased), or null. Only the cart's owner reads it; it is dropped from the cart at checkout. |
 | `created_at` | ISO 8601 UTC string | UTC timestamp. |
 | `updated_at` | ISO 8601 UTC string | UTC timestamp. |
 
@@ -1510,9 +1470,9 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 | `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
 | `rate_limited` | 429 | null | `limit` | Too many requests |
 
-### PUT /carts/{cart_id}/items/{item_id}/gift
+### PUT /carts/{cart_id}/gift
 
-Make one product in the cart a gift, or not, and set what its card should say. The message belongs to that exact product, so two products can carry two different messages. The whole gift of the line is replaced each time: send everything you want kept. Gifting never changes a price, a quote or a total.
+Make the order a gift, or not, and set what the card should say. The whole gift is replaced each time: send everything you want kept. Gifting never changes a price, a quote or a total.
 
 **Access:** Customer Bearer token  
 **Rate limit:** `20/minute` (per customer, across all gift edits)
@@ -1524,7 +1484,6 @@ Path parameters:
 | Name | Type | Required | Constraints | Notes |
 |---|---|---|---|---|
 | `cart_id` | UUID string | Yes | - | Identifier of the cart. |
-| `item_id` | UUID string | Yes | - | Identifier of the cart line (`items[].id`). |
 
 Query parameters:
 
@@ -1546,7 +1505,7 @@ Body: `application/json`
 ```json
 {
   "is_gift": true,
-  "message": "Happy birthday, Tolu! Love, Ada",
+  "message": "Happy birthday, Tolu!",
   "recipient_name": "Tolu",
   "recipient_email": "tolu@example.com"
 }
@@ -1556,7 +1515,15 @@ Body: `application/json`
 
 `200` `application/json`
 
-The cart, exactly as `GET /carts/{cart_id}` returns it, with the line's `gift` set (see `items[].gift` there) and `has_gift` and `gift_notice` updated.
+The cart, exactly as `GET /carts/{cart_id}` returns it, with `gift` set. See that route for every field.
+
+| Field | Type | Notes |
+|---|---|---|
+| `gift` | object | The saved gift details. |
+| `gift.is_gift` | boolean | Whether the order is a gift. |
+| `gift.message` | string \| null | The message as saved (after cleaning). Show this, not what was typed. |
+| `gift.recipient_name` | string \| null | As saved. |
+| `gift.recipient_email` | string \| null | As saved, lowercased. |
 
 **Status Codes**
 
@@ -1564,7 +1531,7 @@ The cart, exactly as `GET /carts/{cart_id}` returns it, with the line's `gift` s
 |---|---|
 | `200` | Saved |
 | `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
-| `404` | No cart with this id belongs to the caller, or the cart has no such line |
+| `404` | No cart with this id belongs to the caller |
 | `409` | The cart was already checked out |
 | `422` | A field failed validation, or gift details were sent with `is_gift: false` |
 | `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
@@ -1577,7 +1544,6 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 | Code | HTTP | `field` | `meta` | When |
 |---|---|---|---|---|
 | `cart_not_found` | 404 | null | - | No cart with this id belongs to the caller. |
-| `cart_item_not_found` | 404 | null | - | The cart has no line with this id. |
 | `cart_converted` | 409 | null | - | The cart was already checked out; the gift on its order cannot be edited here. |
 | `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
 | `rate_limited` | 429 | null | `limit` | Too many requests |
@@ -1808,7 +1774,12 @@ Body: `application/json`
     "discount_limited": false
   },
   "fulfillment_release_at": null,
-  "is_gift": true,
+  "gift": {
+    "is_gift": true,
+    "message": "Happy birthday, Tolu!",
+    "recipient_name": "Tolu",
+    "recipient_email": "t***@example.com"
+  },
   "fulfillment": null,
   "items": [
     {
@@ -1818,13 +1789,7 @@ Body: `application/json`
       "title": "Sunset over hills, 18x24",
       "quantity": 1,
       "unit_minor": 2500,
-      "discount_minor": 0,
-      "gift": {
-        "is_gift": true,
-        "message": "Happy birthday, Tolu!",
-        "recipient_name": "Tolu",
-        "recipient_email": "t***@example.com"
-      }
+      "discount_minor": 0
     }
   ],
   "events": [
@@ -1854,7 +1819,11 @@ Body: `application/json`
 | `shipping_address` | object | The delivery address frozen at checkout; `phone` is included for the order's own customer. |
 | `price_breakdown` | object | How the total was computed, frozen at checkout (`subtotal_minor`, `discount_minor`, `shipping_minor`, `shipping_rule`, `tax_minor`, `tax_rule`, `total_minor`, `currency`, `fx`). |
 | `fulfillment_release_at` | ISO 8601 UTC string \| null | UTC time the production hold ends and the order goes to print; the last moment to cancel for an automatic refund. Null while unpaid. |
-| `is_gift` | boolean | True when any line of the order is a gift. |
+| `gift` | object | The gift details. Present on every cart and order; `is_gift` is false when it is not a gift. |
+| `gift.is_gift` | boolean | Whether the order is a gift. |
+| `gift.message` | string \| null | The card message, at most 200 characters, cleaned of control characters. May contain line breaks. |
+| `gift.recipient_name` | string \| null | Who the gift is for, at most 80 characters. |
+| `gift.recipient_email` | string \| null | The recipient's email, always masked (`t***@example.com`); null when none was given. |
 | `fulfillment` | object \| null | `{status, carrier, tracking_number, tracking_url}` once the order is sent to print, else null. |
 | `fulfillment.status` | string | `created`, `routed`, `fulfilled`, `shipped`, `delivered` or `cancelled`. |
 | `fulfillment.carrier` | string \| null | Carrier name; null until the provider ships. |
@@ -1868,11 +1837,6 @@ Body: `application/json`
 | `items[].quantity` | integer | Number of units. |
 | `items[].unit_minor` | integer | Price of one unit in minor currency units. |
 | `items[].discount_minor` | integer | Share of the order discount attributed to this line. |
-| `items[].gift` | object | The gift details of this product. Always present. |
-| `items[].gift.is_gift` | boolean | Whether this product is a gift. |
-| `items[].gift.message` | string \| null | The card message, at most 200 characters, cleaned of control characters. May contain line breaks. |
-| `items[].gift.recipient_name` | string \| null | Who the gift is for, at most 80 characters. |
-| `items[].gift.recipient_email` | string \| null | The recipient's email, always masked (`t***@example.com`); null when none was given. |
 | `events` | array of object | The customer-visible history (a projection; internal detail is removed). |
 | `events[].id` | UUID string | Stable identifier. |
 | `events[].kind` | string | `created`, `paid`, `payment_failed`, `routed`, `fulfilled`, `cancelled`, `refunded` or `adjustment`. |
@@ -1988,7 +1952,12 @@ This route returns a page of results. Send `page` (1-indexed) and `page_size` (d
         "discount_limited": false
       },
       "fulfillment_release_at": "2026-10-20T13:00:00Z",
-      "is_gift": true,
+      "gift": {
+        "is_gift": true,
+        "message": "Happy birthday, Tolu!",
+        "recipient_name": "Tolu",
+        "recipient_email": "t***@example.com"
+      },
       "fulfillment": null,
       "items": [
         {
@@ -1998,13 +1967,7 @@ This route returns a page of results. Send `page` (1-indexed) and `page_size` (d
           "title": "Sunset over hills, 18x24",
           "quantity": 1,
           "unit_minor": 2500,
-          "discount_minor": 0,
-          "gift": {
-            "is_gift": true,
-            "message": "Happy birthday, Tolu!",
-            "recipient_name": "Tolu",
-            "recipient_email": "t***@example.com"
-          }
+          "discount_minor": 0
         }
       ],
       "events": [
@@ -2041,7 +2004,11 @@ This route returns a page of results. Send `page` (1-indexed) and `page_size` (d
 | `items[].shipping_address` | object | The delivery address frozen at checkout; `phone` is included for the order's own customer. |
 | `items[].price_breakdown` | object | How the total was computed, frozen at checkout (`subtotal_minor`, `discount_minor`, `shipping_minor`, `shipping_rule`, `tax_minor`, `tax_rule`, `total_minor`, `currency`, `fx`). |
 | `items[].fulfillment_release_at` | ISO 8601 UTC string \| null | UTC time the production hold ends and the order goes to print; the last moment to cancel for an automatic refund. Null while unpaid. |
-| `items[].is_gift` | boolean | True when any line of the order is a gift. |
+| `items[].gift` | object | The gift details. Present on every cart and order; `is_gift` is false when it is not a gift. |
+| `items[].gift.is_gift` | boolean | Whether the order is a gift. |
+| `items[].gift.message` | string \| null | The card message, at most 200 characters, cleaned of control characters. May contain line breaks. |
+| `items[].gift.recipient_name` | string \| null | Who the gift is for, at most 80 characters. |
+| `items[].gift.recipient_email` | string \| null | The recipient's email, always masked (`t***@example.com`); null when none was given. |
 | `items[].fulfillment` | object \| null | `{status, carrier, tracking_number, tracking_url}` once the order is sent to print, else null. |
 | `items[].fulfillment.status` | string | `created`, `routed`, `fulfilled`, `shipped`, `delivered` or `cancelled`. |
 | `items[].fulfillment.carrier` | string \| null | Carrier name; null until the provider ships. |
@@ -2055,11 +2022,6 @@ This route returns a page of results. Send `page` (1-indexed) and `page_size` (d
 | `items[].items[].quantity` | integer | Number of units. |
 | `items[].items[].unit_minor` | integer | Price of one unit in minor currency units. |
 | `items[].items[].discount_minor` | integer | Share of the order discount attributed to this line. |
-| `items[].items[].gift` | object | The gift details of this product. Always present. |
-| `items[].items[].gift.is_gift` | boolean | Whether this product is a gift. |
-| `items[].items[].gift.message` | string \| null | The card message, at most 200 characters, cleaned of control characters. May contain line breaks. |
-| `items[].items[].gift.recipient_name` | string \| null | Who the gift is for, at most 80 characters. |
-| `items[].items[].gift.recipient_email` | string \| null | The recipient's email, always masked (`t***@example.com`); null when none was given. |
 | `items[].events` | array of object | The customer-visible history (a projection; internal detail is removed). |
 | `items[].events[].id` | UUID string | Stable identifier. |
 | `items[].events[].kind` | string | `created`, `paid`, `payment_failed`, `routed`, `fulfilled`, `cancelled`, `refunded` or `adjustment`. |
@@ -2155,7 +2117,12 @@ Path parameters:
     "discount_limited": false
   },
   "fulfillment_release_at": "2026-10-20T13:00:00Z",
-  "is_gift": true,
+  "gift": {
+    "is_gift": true,
+    "message": "Happy birthday, Tolu!",
+    "recipient_name": "Tolu",
+    "recipient_email": "t***@example.com"
+  },
   "fulfillment": null,
   "items": [
     {
@@ -2165,13 +2132,7 @@ Path parameters:
       "title": "Sunset over hills, 18x24",
       "quantity": 1,
       "unit_minor": 2500,
-      "discount_minor": 0,
-      "gift": {
-        "is_gift": true,
-        "message": "Happy birthday, Tolu!",
-        "recipient_name": "Tolu",
-        "recipient_email": "t***@example.com"
-      }
+      "discount_minor": 0
     }
   ],
   "events": [
@@ -2201,7 +2162,11 @@ Path parameters:
 | `shipping_address` | object | The delivery address frozen at checkout; `phone` is included for the order's own customer. |
 | `price_breakdown` | object | How the total was computed, frozen at checkout (`subtotal_minor`, `discount_minor`, `shipping_minor`, `shipping_rule`, `tax_minor`, `tax_rule`, `total_minor`, `currency`, `fx`). |
 | `fulfillment_release_at` | ISO 8601 UTC string \| null | UTC time the production hold ends and the order goes to print; the last moment to cancel for an automatic refund. Null while unpaid. |
-| `is_gift` | boolean | True when any line of the order is a gift. |
+| `gift` | object | The gift details. Present on every cart and order; `is_gift` is false when it is not a gift. |
+| `gift.is_gift` | boolean | Whether the order is a gift. |
+| `gift.message` | string \| null | The card message, at most 200 characters, cleaned of control characters. May contain line breaks. |
+| `gift.recipient_name` | string \| null | Who the gift is for, at most 80 characters. |
+| `gift.recipient_email` | string \| null | The recipient's email, always masked (`t***@example.com`); null when none was given. |
 | `fulfillment` | object \| null | `{status, carrier, tracking_number, tracking_url}` once the order is sent to print, else null. |
 | `fulfillment.status` | string | `created`, `routed`, `fulfilled`, `shipped`, `delivered` or `cancelled`. |
 | `fulfillment.carrier` | string \| null | Carrier name; null until the provider ships. |
@@ -2215,11 +2180,6 @@ Path parameters:
 | `items[].quantity` | integer | Number of units. |
 | `items[].unit_minor` | integer | Price of one unit in minor currency units. |
 | `items[].discount_minor` | integer | Share of the order discount attributed to this line. |
-| `items[].gift` | object | The gift details of this product. Always present. |
-| `items[].gift.is_gift` | boolean | Whether this product is a gift. |
-| `items[].gift.message` | string \| null | The card message, at most 200 characters, cleaned of control characters. May contain line breaks. |
-| `items[].gift.recipient_name` | string \| null | Who the gift is for, at most 80 characters. |
-| `items[].gift.recipient_email` | string \| null | The recipient's email, always masked (`t***@example.com`); null when none was given. |
 | `events` | array of object | The customer-visible history (a projection; internal detail is removed). |
 | `events[].id` | UUID string | Stable identifier. |
 | `events[].kind` | string | `created`, `paid`, `payment_failed`, `routed`, `fulfilled`, `cancelled`, `refunded` or `adjustment`. |
@@ -2313,7 +2273,12 @@ Path parameters:
     "discount_limited": false
   },
   "fulfillment_release_at": "2026-10-20T13:00:00Z",
-  "is_gift": true,
+  "gift": {
+    "is_gift": true,
+    "message": "Happy birthday, Tolu!",
+    "recipient_name": "Tolu",
+    "recipient_email": "t***@example.com"
+  },
   "fulfillment": null,
   "items": [
     {
@@ -2323,13 +2288,7 @@ Path parameters:
       "title": "Sunset over hills, 18x24",
       "quantity": 1,
       "unit_minor": 2500,
-      "discount_minor": 0,
-      "gift": {
-        "is_gift": true,
-        "message": "Happy birthday, Tolu!",
-        "recipient_name": "Tolu",
-        "recipient_email": "t***@example.com"
-      }
+      "discount_minor": 0
     }
   ],
   "events": [
@@ -2359,7 +2318,11 @@ Path parameters:
 | `shipping_address` | object | The delivery address frozen at checkout; `phone` is included for the order's own customer. |
 | `price_breakdown` | object | How the total was computed, frozen at checkout (`subtotal_minor`, `discount_minor`, `shipping_minor`, `shipping_rule`, `tax_minor`, `tax_rule`, `total_minor`, `currency`, `fx`). |
 | `fulfillment_release_at` | ISO 8601 UTC string \| null | UTC time the production hold ends and the order goes to print; the last moment to cancel for an automatic refund. Null while unpaid. |
-| `is_gift` | boolean | True when any line of the order is a gift. |
+| `gift` | object | The gift details. Present on every cart and order; `is_gift` is false when it is not a gift. |
+| `gift.is_gift` | boolean | Whether the order is a gift. |
+| `gift.message` | string \| null | The card message, at most 200 characters, cleaned of control characters. May contain line breaks. |
+| `gift.recipient_name` | string \| null | Who the gift is for, at most 80 characters. |
+| `gift.recipient_email` | string \| null | The recipient's email, always masked (`t***@example.com`); null when none was given. |
 | `fulfillment` | object \| null | `{status, carrier, tracking_number, tracking_url}` once the order is sent to print, else null. |
 | `fulfillment.status` | string | `created`, `routed`, `fulfilled`, `shipped`, `delivered` or `cancelled`. |
 | `fulfillment.carrier` | string \| null | Carrier name; null until the provider ships. |
@@ -2373,11 +2336,6 @@ Path parameters:
 | `items[].quantity` | integer | Number of units. |
 | `items[].unit_minor` | integer | Price of one unit in minor currency units. |
 | `items[].discount_minor` | integer | Share of the order discount attributed to this line. |
-| `items[].gift` | object | The gift details of this product. Always present. |
-| `items[].gift.is_gift` | boolean | Whether this product is a gift. |
-| `items[].gift.message` | string \| null | The card message, at most 200 characters, cleaned of control characters. May contain line breaks. |
-| `items[].gift.recipient_name` | string \| null | Who the gift is for, at most 80 characters. |
-| `items[].gift.recipient_email` | string \| null | The recipient's email, always masked (`t***@example.com`); null when none was given. |
 | `events` | array of object | The customer-visible history (a projection; internal detail is removed). |
 | `events[].id` | UUID string | Stable identifier. |
 | `events[].kind` | string | `created`, `paid`, `payment_failed`, `routed`, `fulfilled`, `cancelled`, `refunded` or `adjustment`. |
@@ -2458,10 +2416,10 @@ Every route-specific code this domain returns, with the routes that can return i
 |---|---|---|---|
 | `idempotency_key_required` | 400 | The `Idempotency-Key` header is missing. | `POST /checkout` |
 | `address_not_found` | 404 | No address with this id exists for the caller. | `POST /checkout`; `POST /quote` |
-| `cart_item_not_found` | 404 | The cart has no line with this id. | `DELETE /carts/{cart_id}/items/{item_id}`; `PATCH /carts/{cart_id}/items/{item_id}`; `PUT /carts/{cart_id}/items/{item_id}/gift` |
-| `cart_not_found` | 404 | No cart with this id belongs to the caller, or there is no active cart. | `DELETE /carts/{cart_id}/items/{item_id}`; `DELETE /carts/{cart_id}/promotion`; `GET /carts/active`; `GET /carts/{cart_id}`; `PATCH /carts/{cart_id}/items/{item_id}`; `POST /carts/{cart_id}/acknowledge`; `POST /carts/{cart_id}/items`; `POST /checkout`; `POST /quote`; `PUT /carts/{cart_id}/items/{item_id}/gift`; `PUT /carts/{cart_id}/promotion` |
+| `cart_item_not_found` | 404 | The cart has no line with this id. | `DELETE /carts/{cart_id}/items/{item_id}`; `PATCH /carts/{cart_id}/items/{item_id}` |
+| `cart_not_found` | 404 | No cart with this id belongs to the caller, or there is no active cart. | `DELETE /carts/{cart_id}/items/{item_id}`; `DELETE /carts/{cart_id}/promotion`; `GET /carts/active`; `GET /carts/{cart_id}`; `PATCH /carts/{cart_id}/items/{item_id}`; `POST /carts/{cart_id}/acknowledge`; `POST /carts/{cart_id}/items`; `POST /checkout`; `POST /quote`; `PUT /carts/{cart_id}/gift`; `PUT /carts/{cart_id}/promotion` |
 | `order_not_found` | 404 | No order with this id exists, or it belongs to another customer. | `GET /{order_id}`; `POST /{order_id}/cancel` |
-| `cart_converted` | 409 | The cart was already checked out; start or fetch the active cart. | `DELETE /carts/{cart_id}/items/{item_id}`; `DELETE /carts/{cart_id}/promotion`; `PATCH /carts/{cart_id}/items/{item_id}`; `POST /carts/{cart_id}/acknowledge`; `POST /carts/{cart_id}/items`; `PUT /carts/{cart_id}/items/{item_id}/gift`; `PUT /carts/{cart_id}/promotion` |
+| `cart_converted` | 409 | The cart was already checked out; start or fetch the active cart. | `DELETE /carts/{cart_id}/items/{item_id}`; `DELETE /carts/{cart_id}/promotion`; `PATCH /carts/{cart_id}/items/{item_id}`; `POST /carts/{cart_id}/acknowledge`; `POST /carts/{cart_id}/items`; `PUT /carts/{cart_id}/gift`; `PUT /carts/{cart_id}/promotion` |
 | `cart_unusable` | 409 | The cart is empty or was already converted. | `POST /checkout` |
 | `currency_unavailable` | 409 | The requested currency has no fresh exchange rate, so prices cannot be shown in it. | `POST /carts/{cart_id}/items` |
 | `email_not_verified` | 409 | The account's email is not confirmed yet. Show the confirm-email prompt; the cart is kept. | `POST /checkout` |
@@ -2480,12 +2438,11 @@ Every route-specific code this domain returns, with the routes that can return i
 ### 2026-10-21 (gifts) NON-BREAKING
 
 **Added**
-- `PUT /carts/{cart_id}/items/{item_id}/gift`. Cart lines and order lines gain a `gift` object
-  (`is_gift`, `message`, `recipient_name`, `recipient_email`); carts gain `has_gift` and
-  `gift_notice`; orders gain `is_gift`. A gift never changes a price.
+- `PUT /carts/{cart_id}/gift`. Carts and orders (checkout, list, get, cancel) gain a `gift` object
+  (`is_gift`, `message`, `recipient_name`, `recipient_email`). It never changes a price.
 
 **Frontend Migration**
-- None required. Existing carts and orders return `gift.is_gift: false` on every line.
+- None required. Existing carts and orders return `gift.is_gift: false`.
 
 ### 2026-10-20 NON-BREAKING
 
@@ -2702,20 +2659,9 @@ customer has ordered since they last touched the cart.
 
 ### Gifts
 
-Any product can be sent as a gift. Set the gift on its cart line with
-`PUT /carts/{cart_id}/items/{item_id}/gift`; checkout copies each line's gift onto the matching
-order line, so a message stays with the exact product it was written for and two gifts in one
-cart never collide. Nothing else about checkout changes: the price, quote and
+Every product can be sent as a gift. Set the gift on the cart with `PUT /carts/{cart_id}/gift`;
+checkout copies it onto the order and nothing else about checkout changes. The price, quote and
 `expected_total_minor` are the same with or without a gift.
-
-What the UI should do:
-
-- Hint under the message box: the recipient is not told who the gift is from unless the message
-  says so, so the sender should sign it (for example "Love, Ada") if they want to be known.
-- When `has_gift` is true, show `gift_notice` in the cart: everything in the cart ships together to
-  one address, gift included. Use the shipping address of the person who should receive it.
-
-Rules:
 
 - The message is free text from a customer that staff and a stranger will read. It is cleaned on
   the way in (control, zero-width and direction-override characters removed), limited to 200
@@ -2723,9 +2669,8 @@ Rules:
 - Only the order's own customer and staff can read it.
 - The recipient's email is optional and is personal data about someone who is not our customer.
   The cart returns it to its owner as typed. An order returns it masked (`t***@example.com`), also
-  to staff. It is dropped from the cart at checkout or when the cart is abandoned, kept encrypted
-  on the order only until the recipient has been written to, and dropped at once if the order is
-  cancelled or refunded.
+  to staff. It is dropped from the cart at checkout, kept encrypted on the order only until the
+  recipient has been written to, and dropped at once if the order is cancelled or refunded.
 - The gift is never sent to the print provider; the owner enters the message by hand.
 
 ### Quote (price preview)
