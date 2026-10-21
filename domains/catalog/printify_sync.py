@@ -366,7 +366,7 @@ def present_public(product: Product, rate: FxRate | None = None, currency: str =
             "compare_at_minor": rules.compare_at_for(v, rate)
             if rate or currency == "USD"
             else None,
-            "options": (v.attributes or {}).get("options", {}),
+            "options": {str(k): str(val) for k, val in _variant_options(v).items()},
             "position": v.position,
             # Same rule checkout enforces, so the storefront never offers a
             # variant that checkout will refuse.

@@ -7,7 +7,7 @@ from uuid import UUID
 from pydantic import BaseModel, Field, model_validator
 
 from core.pagination import PaginatedResponse
-from domains.catalog.schemas import CollectionRule, ProductResponse
+from domains.catalog.schemas import CollectionRule, ProductResponse, PublicProductResponse
 
 
 class RecommendationReason(BaseModel):
@@ -21,7 +21,7 @@ class RecommendationReason(BaseModel):
 
 class RecommendationItem(BaseModel):
     reason: RecommendationReason
-    product: ProductResponse | dict
+    product: ProductResponse | PublicProductResponse
 
 
 class RecommendationsResponse(BaseModel):
