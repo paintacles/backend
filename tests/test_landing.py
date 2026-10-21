@@ -62,3 +62,22 @@ def test_the_copy_keeps_to_the_brand_rules():
     html = landing.landing_html().lower()
     for banned in ("print on demand", "print-on-demand", "printify", "printful"):
         assert banned not in html
+
+
+def test_the_page_carries_the_brand_logo_inline_with_a_text_name():
+    html = landing.landing_html()
+    assert html.count("<svg") == 1
+    assert 'role="img"' in html and 'aria-label="Paintacles"' in html
+    assert html.count("<h1>") == 1
+
+
+def test_the_inlined_logo_is_inert():
+    import re
+
+    svg = landing.LOGO_SVG
+    assert svg.startswith("<svg") and svg.endswith("</svg>")
+    assert not re.search(
+        r"<script|<foreignObject|<image|<use|<style|\bon\w+\s*=|javascript:|href\s*=",
+        svg,
+        re.IGNORECASE,
+    )

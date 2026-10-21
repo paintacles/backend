@@ -137,7 +137,7 @@ SAMPLE_CONTEXTS: dict[str, dict[str, Any]] = {
         "paragraphs": [
             "Hi Ada, your review of Harbour at Dusk, A2 poster reached us.",
             "A person on our team reads each review before it goes on the product page, so it may take a short while to appear.",
-            "Everything here is made to order: Harbour at Dusk, A2 poster was printed after you placed order PT-10042.",
+            "Harbour at Dusk, A2 poster was chosen for a moment worth keeping. Thank you for choosing it for order PT-10042.",
         ],
         "unsubscribe_url": "https://shop.example.com/unsubscribe?token=abc123",
     },

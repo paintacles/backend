@@ -304,6 +304,7 @@ def _image_view(slot: str, row: CollectionImage | ProductImage, source: str) -> 
         "width": row.width_px,
         "height": row.height_px,
         "renditions": row.renditions or [],
+        "thumbhash": row.thumbhash,
         "source": source,
     }
 
@@ -361,6 +362,7 @@ async def set_collection_image(
     row.url, row.alt = data.url, data.alt
     row.width_px = row.height_px = None
     row.renditions = []
+    row.thumbhash = None
     row.rendition_status = "pending"
     row.rendition_error = None
     row.rendition_attempts = 0

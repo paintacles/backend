@@ -76,6 +76,7 @@ from domains.catalog.schemas import (
     ProductCreate,
     ProductResponse,
     ProductUpdate,
+    PublicProductResponse,
     SearchInsightsResponse,
     SearchResponse,
     SuggestResponse,
@@ -171,7 +172,7 @@ async def create_product(
     return product
 
 
-@router.get("/products", response_model=PaginatedResponse[ProductResponse | dict])
+@router.get("/products", response_model=PaginatedResponse[ProductResponse | PublicProductResponse])
 @limit("default")
 async def list_products(
     request: Request,
@@ -382,7 +383,7 @@ async def _unresolved(db: AsyncSession, fx: _Fx, code: str, handle: str) -> AppE
 
 # NOTE: handle route precedes the UUID route — Starlette skips non-matching
 # converters, but explicit order removes all doubt.
-@router.get("/products/handle/{handle}", response_model=ProductResponse | dict)
+@router.get("/products/handle/{handle}", response_model=ProductResponse | PublicProductResponse)
 @limit("default")
 async def get_product_by_handle(
     request: Request,
@@ -400,7 +401,7 @@ async def get_product_by_handle(
     return _view(product, is_admin, fx)
 
 
-@router.get("/products/handle/{handle}/storefront", response_model=dict)
+@router.get("/products/handle/{handle}/storefront", response_model=PublicProductResponse)
 @limit("default")
 async def get_product_storefront(
     request: Request,
@@ -425,7 +426,7 @@ async def get_product_storefront(
     return printify_sync.present_public(product, fx.rate, fx.currency)
 
 
-@router.get("/products/{product_id}", response_model=ProductResponse | dict)
+@router.get("/products/{product_id}", response_model=ProductResponse | PublicProductResponse)
 @limit("default")
 async def get_product(
     request: Request,
@@ -864,7 +865,7 @@ async def get_collection(
 
 @router.get(
     "/collections/{collection_id}/products",
-    response_model=PaginatedResponse[ProductResponse | dict],
+    response_model=PaginatedResponse[ProductResponse | PublicProductResponse],
 )
 @limit("default")
 async def list_collection_products(

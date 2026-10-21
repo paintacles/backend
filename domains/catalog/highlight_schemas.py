@@ -5,7 +5,7 @@ from uuid import UUID
 from pydantic import BaseModel, Field, field_validator
 
 from domains.catalog.models import HIGHLIGHT_LIMIT
-from domains.catalog.schemas import ProductResponse
+from domains.catalog.schemas import ProductResponse, PublicProductResponse
 
 
 class HighlightsSet(BaseModel):
@@ -24,7 +24,7 @@ class HighlightsSet(BaseModel):
 class HighlightItem(BaseModel):
     position: int  # the spot in the list as shown, 0 first
     curated: bool  # false: filled in from what is trending because a pick was unavailable
-    product: ProductResponse | dict
+    product: ProductResponse | PublicProductResponse
 
 
 class HighlightsResponse(BaseModel):

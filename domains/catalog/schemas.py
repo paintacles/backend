@@ -5,7 +5,7 @@ read-only fields (ids, timestamps) appear only on responses.
 import json
 import os
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -242,8 +242,9 @@ class RenditionResponse(BaseModel):
 
 
 class ImageResponse(BaseModel):
-    """`url` is the original. `renditions` (smallest first, WebP) fill in shortly after the image
-    is added; use them for `srcset` and fall back to `url` while the list is empty."""
+    """`url` is the original. `renditions` (smallest first, WebP) and `thumbhash` fill in shortly
+    after the image is added; use renditions for `srcset` and fall back to `url` while the list
+    is empty."""
 
     id: UUID
     product_id: UUID
@@ -255,6 +256,7 @@ class ImageResponse(BaseModel):
     width: int | None = Field(None, validation_alias=AliasChoices("width", "width_px"))
     height: int | None = Field(None, validation_alias=AliasChoices("height", "height_px"))
     renditions: list[RenditionResponse] = Field(default_factory=list)
+    thumbhash: str | None = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -311,7 +313,94 @@ class ProductResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
-class SearchResponse(PaginatedResponse[ProductResponse | dict]):
+class PublicOptionValue(BaseModel):
+    id: int | None = None  # the supplier's value id; absent on options added by hand
+    title: str
+    hex: str | None = None  # swatch colour, for colour options
+
+
+class PublicOption(BaseModel):
+    """One option group (Size, Colour): only the values a listed variant still uses."""
+
+    name: str
+    type: str = ""
+    values: list[PublicOptionValue] = Field(default_factory=list)
+
+
+class PublicVariant(BaseModel):
+    id: UUID
+    sku: str
+    title: str
+    # Null when the currency asked for has no fresh exchange rate (every variant is then
+    # unavailable with `unavailable_reason: currency_unavailable`).
+    price_minor: int | None
+    compare_at_minor: int | None
+    options: dict[str, str]  # option name to the value this variant has, e.g. {"Size": "M"}
+    position: int
+    available: bool
+    unavailable_reason: str | None
+
+
+class PublicImage(BaseModel):
+    url: str
+    alt: str | None
+    position: int
+    width: int | None
+    height: int | None
+    renditions: list[RenditionResponse] = Field(default_factory=list)
+    thumbhash: str | None = None
+
+
+class PublicProductResponse(BaseModel):
+    """The storefront view of a product: what a shopper (or any signed-out caller) gets. No
+    provider ids, cost, sync internals or print files. Prices are in `currency`.
+
+    Built by `printify_sync.present_public`; a test keeps the two in step."""
+
+    id: UUID
+    slug: str
+    uid: str
+    handle: str
+    title: str
+    description: str | None
+    status: str  # always "active" here
+    rating_avg: float | None
+    rating_count: int
+    options: list[PublicOption]
+    # The supplier's own size chart, passed through as received. Its shape is the supplier's, not
+    # ours, so it is an open object; null when the product has none.
+    size_guide: dict[str, Any] | None
+    currency: str
+    available: bool
+    price_from_minor: int | None
+    variants: list[PublicVariant]
+    images: list[PublicImage]
+
+
+class FacetCount(BaseModel):
+    value: str
+    count: int
+
+
+class PriceSpan(BaseModel):
+    """The cheapest buyable price of the lowest and highest priced matches, in minor units."""
+
+    min: int | None
+    max: int | None
+
+
+class SearchFacets(BaseModel):
+    total: int
+    tags: list[FacetCount]
+    options: dict[
+        str, list[FacetCount]
+    ]  # option name to its values with how many products have them
+    price_minor: PriceSpan
+    on_sale: int
+    available: int
+
+
+class SearchResponse(PaginatedResponse[ProductResponse | PublicProductResponse]):
     """A page of search results. `fuzzy` says nothing matched exactly and these are the close
     matches (typo tolerance); `suggestion` is the corrected query when one is clear."""
 
@@ -319,7 +408,7 @@ class SearchResponse(PaginatedResponse[ProductResponse | dict]):
     sort: str
     fuzzy: bool = False
     suggestion: str | None = None
-    facets: dict | None = None
+    facets: SearchFacets | None = None
 
 
 class SuggestedProduct(BaseModel):
@@ -478,8 +567,8 @@ class CollectionImageSet(BaseModel):
 class CollectionImageResponse(BaseModel):
     """`source` says where the picture came from: `own` (set for this slot), `card` (a banner
     that falls back to the card picture) or `product` (the first product's picture, used when
-    no card was set). `renditions` fill in shortly after an image is set; show `url` until
-    then."""
+    no card was set). `renditions` and `thumbhash` fill in shortly after an image is set; show
+    `url` until then."""
 
     slot: Literal["banner", "card"]
     url: str
@@ -487,6 +576,7 @@ class CollectionImageResponse(BaseModel):
     width: int | None
     height: int | None
     renditions: list[RenditionResponse]
+    thumbhash: str | None = None
     source: Literal["own", "card", "product"]
 
 

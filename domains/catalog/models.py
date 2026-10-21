@@ -190,6 +190,8 @@ class ProductImage(IdMixin, Base):
     width_px: Mapped[int | None] = mapped_column(Integer, nullable=True)
     height_px: Mapped[int | None] = mapped_column(Integer, nullable=True)
     renditions: Mapped[list] = mapped_column(JSONB, nullable=False, server_default="[]")
+    # Base64 ThumbHash of the smallest rendition: a blurred preview to show while the real picture loads.
+    thumbhash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     rendition_status: Mapped[str] = mapped_column(
         String(16), nullable=False, default="pending", server_default="pending", index=True
     )
@@ -335,6 +337,8 @@ class CollectionImage(IdMixin, TimestampMixin, Base):
     width_px: Mapped[int | None] = mapped_column(Integer, nullable=True)
     height_px: Mapped[int | None] = mapped_column(Integer, nullable=True)
     renditions: Mapped[list] = mapped_column(JSONB, nullable=False, server_default="[]")
+    # Base64 ThumbHash of the smallest rendition: a blurred preview to show while the real picture loads.
+    thumbhash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     rendition_status: Mapped[str] = mapped_column(
         String(16), nullable=False, default="pending", server_default="pending", index=True
     )

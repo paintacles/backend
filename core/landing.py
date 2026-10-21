@@ -5,8 +5,13 @@ from any deploy and never depends on the database. The copy is the constants bel
 """
 
 from html import escape
+from pathlib import Path
 
 from core.config import ConfigError, frontend_base_url
+
+# The brand logo, inlined so the page needs no other file. Read once at import. The lettering that
+# is navy in the light version is switched to cream in dark mode by the page's own CSS.
+LOGO_SVG = (Path(__file__).with_name("landing_logo.svg")).read_text(encoding="utf-8").strip()
 
 TAGLINE = "Own the moment."
 INTRO = (
@@ -43,9 +48,9 @@ _PAGE = """<!doctype html>
     background:var(--bg); color:var(--fg);
     font:16px/1.6 'Hanken Grotesk','Segoe UI',Arial,Helvetica,sans-serif; }}
   main {{ max-width:34rem; }}
-  .mark {{ width:3rem; height:.25rem; background:var(--amber); border-radius:2px; margin-bottom:1.5rem; }}
-  h1 {{ margin:0 0 .25rem; font:600 2.75rem/1.1 'Fraunces',Georgia,'Times New Roman',serif;
-    color:var(--navy); letter-spacing:-.01em; }}
+  h1 {{ margin:0 0 1rem; line-height:0; }}
+  .logo {{ display:block; width:100%; max-width:26rem; height:auto; }}
+  @media (prefers-color-scheme: dark) {{ .logo g[fill="#2e3a59"] {{ fill:#f4f1ec; }} }}
   .tag {{ margin:0 0 1.5rem; font:italic 1.25rem/1.4 'Fraunces',Georgia,serif; color:var(--amber); }}
   p {{ margin:0 0 1rem; }}
   .api {{ color:var(--muted); }}
@@ -58,8 +63,7 @@ _PAGE = """<!doctype html>
 </head>
 <body>
 <main>
-  <div class="mark" aria-hidden="true"></div>
-  <h1>Paintacles</h1>
+  <h1>{logo}</h1>
   <p class="tag">{tagline}</p>
 {intro}  <p class="api">{about_api}</p>
 {cta}  <footer>API status: <a href="/health">operational</a></footer>
@@ -77,4 +81,6 @@ def landing_html() -> str:
         shop = ""
     cta = f'  <a class="cta" href="{escape(shop, quote=True)}">Visit the shop</a>\n' if shop else ""
     intro = "".join(f"  <p>{escape(paragraph)}</p>\n" for paragraph in INTRO)
-    return _PAGE.format(tagline=escape(TAGLINE), intro=intro, about_api=escape(ABOUT_API), cta=cta)
+    return _PAGE.format(
+        logo=LOGO_SVG, tagline=escape(TAGLINE), intro=intro, about_api=escape(ABOUT_API), cta=cta
+    )
