@@ -5219,6 +5219,17 @@ Every route-specific code this domain returns, with the routes that can return i
 
 ## Changelog
 
+### 2026-10-21 NON-BREAKING
+
+**Changed**
+- Product reads are now typed in `openapi.json`. A caller without an admin token gets the storefront view, schema `PublicProductResponse` (with `PublicVariant`, `PublicImage`, `PublicOption`); an admin gets `ProductResponse`. The routes whose response is one or the other (`GET /products`, `GET /products/{product_id}`, `GET /products/handle/{handle}`, `GET /collections/{collection_id}/products`, `GET /search`, the highlights and the recommendation lists) are documented as that union; `GET /products/handle/{handle}/storefront` is always `PublicProductResponse`.
+- `GET /search` `facets` is typed (`SearchFacets`: `total`, `tags`, `options`, `price_minor`, `on_sale`, `available`).
+- In the storefront view, an option group is `{name, type, values}` and a value is `{id, title, hex}`. For options added by hand `type` is `""` and `id` and `hex` are `null` (before, those keys were missing), and a variant's `options` values are always strings. Any other keys on an option are no longer passed through.
+- `size_guide` is still an open object: it is the supplier's own chart, passed through, so its shape is theirs.
+
+**Frontend Migration**
+- Regenerate the client. Treat `id` and `hex` on an option value as nullable. A caller that only ever reads signed out can narrow the union to `PublicProductResponse` (the fields `currency`, `available` and `price_from_minor` are only on that member; `metafields` and `created_at` only on the admin member).
+
 ### 2026-10-20 NON-BREAKING
 
 **Changed**

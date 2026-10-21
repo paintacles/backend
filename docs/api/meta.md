@@ -196,6 +196,14 @@ An unexpected server failure returns `500`. Its body is not guaranteed to use th
 
 ## Changelog
 
+### 2026-10-21 NON-BREAKING
+
+**Changed**
+- `GET /countries` and `GET /currencies` now have typed response schemas (`CountryResponse`, `CurrencyResponse`) in `openapi.json`, so a generated client types them. The fields and values are unchanged.
+
+**Frontend Migration**
+- None required. Regenerate the client to get the types.
+
 ### 2026-10-20 NON-BREAKING
 
 **Changed**
