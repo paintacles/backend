@@ -70,6 +70,8 @@ from domains.orders.schemas import (
     CartPreviewResponse,
     CartResponse,
     CheckoutRequest,
+    Gift,
+    GiftUpdate,
 )
 from domains.promotions import repository as promotions_repo
 from domains.promotions import rewards
@@ -491,9 +493,32 @@ async def cart_view(db: AsyncSession, cart: Cart, currency: str) -> CartResponse
         promotion=applied,
         discount_minor=evaluation.discount.total_minor if evaluation else 0,
         changes=changes,
+        gift=Gift(**cart.gift),
         created_at=cart.created_at,
         updated_at=cart.updated_at,
     )
+
+
+async def set_gift(db: AsyncSession, customer_id: UUID, cart_id: UUID, data: GiftUpdate) -> Cart:
+    """Replace the cart's gift details. Turning gifting off clears all of them."""
+    cart = await get_cart(db, customer_id, cart_id)
+    if cart.status != CartStatus.ACTIVE:
+        raise CartConvertedError(cart.id)
+    cart.is_gift = data.is_gift
+    cart.gift_message = data.message
+    cart.gift_recipient_name = data.recipient_name
+    cart.gift_recipient_email = data.recipient_email
+    _touch(cart)
+    await repository.save(db, cart)
+    return cart
+
+
+async def forget_recipient_email(db: AsyncSession, order: Order) -> None:
+    """The recipient's email is kept only until it has been used. Called once the recipient
+    has been written to, and when the order can no longer reach that point."""
+    if order.gift_recipient_email is not None:
+        order.gift_recipient_email = None
+        await repository.save(db, order)
 
 
 async def apply_promotion(
@@ -888,6 +913,10 @@ async def checkout(
         provider=breakdown.provider,
         shipping_address=dest.snapshot(),
         price_breakdown=breakdown.model_dump(),
+        is_gift=cart.is_gift,
+        gift_message=cart.gift_message,
+        gift_recipient_name=cart.gift_recipient_name,
+        gift_recipient_email=cart.gift_recipient_email,
         items=[
             OrderItem(
                 variant_id=vid,
@@ -903,6 +932,7 @@ async def checkout(
         ],
     )
     cart.status = CartStatus.CONVERTED
+    cart.gift_recipient_email = None  # the order holds the only copy now
     await repository.save(db, order, cart)
     await repository.record_event(db, order, OrderEventKind.CREATED, actor)
     if quote.evaluation is not None:
@@ -966,6 +996,8 @@ async def _transition(
     if to not in _TRANSITIONS[order.status]:
         raise IllegalOrderTransitionError(order.status.value, to.value)
     order.status = to
+    if to in (OrderStatus.CANCELLED, OrderStatus.REFUNDED):
+        order.gift_recipient_email = None  # nothing will be sent to them now
     await repository.save(db, order)
     await repository.record_event(db, order, OrderEventKind[to.name], actor, amount_minor=amount)
     # Explicit, not identity-map luck: response serialization needs these loaded.

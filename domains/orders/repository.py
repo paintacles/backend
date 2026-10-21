@@ -70,7 +70,11 @@ async def mark_carts_abandoned(db: AsyncSession, idle_before: datetime) -> int:
             Cart.updated_at < idle_before,
             select(CartItem.id).where(CartItem.cart_id == Cart.id).exists(),
         )
-        .values(status=CartStatus.ABANDONED, updated_at=Cart.updated_at)
+        .values(
+            status=CartStatus.ABANDONED,
+            updated_at=Cart.updated_at,
+            gift_recipient_email=None,  # not kept for a cart nobody is coming back to
+        )
         .execution_options(synchronize_session=False)
     )
     return result.rowcount or 0

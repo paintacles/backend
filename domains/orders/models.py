@@ -25,6 +25,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from core.base import Base, IdMixin, TimestampMixin
+from core.encrypted import EncryptedText
 
 
 class CartStatus(str, enum.Enum):
@@ -53,7 +54,35 @@ class OrderEventKind(str, enum.Enum):
     ADJUSTMENT = "adjustment"
 
 
-class Cart(IdMixin, TimestampMixin, Base):
+GIFT_MESSAGE_MAX = 200  # the length of the card the gift message is typed onto
+
+
+class GiftMixin:
+    """Gift details, on the cart while the customer edits them and copied onto the order at
+    checkout. They never affect the price. The recipient's email is personal data about someone
+    who is not our customer: encrypted, and cleared once it has been used or can no longer be
+    (see orders.service.forget_recipient_email)."""
+
+    is_gift: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    gift_message: Mapped[str | None] = mapped_column(String(GIFT_MESSAGE_MAX), nullable=True)
+    gift_recipient_name: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    gift_recipient_email: Mapped[str | None] = mapped_column(
+        EncryptedText("order.gift_recipient_email"), nullable=True
+    )
+
+    @property
+    def gift(self) -> dict:
+        return {
+            "is_gift": self.is_gift,
+            "message": self.gift_message,
+            "recipient_name": self.gift_recipient_name,
+            "recipient_email": self.gift_recipient_email,
+        }
+
+
+class Cart(GiftMixin, IdMixin, TimestampMixin, Base):
     __tablename__ = "carts"
     # One active cart per customer: creating a cart returns the existing one. Enum labels
     # are the member names (see the orders migration), hence 'ACTIVE'.
@@ -113,7 +142,7 @@ class CartItem(IdMixin, TimestampMixin, Base):
     cart: Mapped[Cart] = relationship(back_populates="items")
 
 
-class Order(IdMixin, TimestampMixin, Base):
+class Order(GiftMixin, IdMixin, TimestampMixin, Base):
     __tablename__ = "orders"
     __table_args__ = (
         UniqueConstraint("customer_id", "idempotency_key", name="uq_order_idempotency"),
