@@ -1,0 +1,12 @@
+{% extends "layouts/message.html.j2" %}
+{% import "macros/ui.html.j2" as ui with context %}
+{% set eyebrow = "A gift for you" %}
+{% set heading = "Have you received your gift?" %}
+{% block body %}
+{% call ui.paragraph() %}Hi {{ name }},{% endcall %}
+{% call ui.paragraph() %}Someone special sent you a gift from Paintacles, and it should have reached you by now. Have you received it?{% endcall %}
+{% call ui.paragraph() %}Just reply to this email and tell us. If something is wrong, a real person will help.{% endcall %}
+{% call ui.paragraph() %}We hope it makes you smile.<br>The Paintacles team{% endcall %}
+{{ ui.spacer(28) }}
+{% call ui.meta() %}You are getting this one note because someone gave us your email address to send it. We have already removed your address and will not email you again.{% endcall %}
+{% endblock %}

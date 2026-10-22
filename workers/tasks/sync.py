@@ -327,6 +327,56 @@ async def run_gift_reminder(order_id: str) -> dict:
 gift_reminder = broker.task(task_name="gift.remind_owner")(run_gift_reminder)
 
 
+async def run_gift_check_in(order_id: str) -> dict:
+    """Send a gift recipient their one email and drop their address (own session)."""
+    from uuid import UUID
+
+    async with async_session_factory() as session:
+        try:
+            outcome = await fulfillment_service.send_gift_check_in(session, UUID(order_id))
+            await session.commit()
+            return {"order_id": order_id, "outcome": outcome}
+        except Exception as exc:
+            await session.rollback()
+            await ops_service.record_failure(
+                session,
+                "gift.recipient_check_in",
+                order_id,
+                f"{type(exc).__name__}: {exc}",
+                {"order_id": order_id},
+            )
+            await session.commit()
+            raise
+
+
+gift_check_in = broker.task(task_name="gift.recipient_check_in")(run_gift_check_in)
+
+
+async def run_forget_gift_email(order_id: str) -> dict:
+    """Drop a gift recipient's address that was never used (own session)."""
+    from uuid import UUID
+
+    async with async_session_factory() as session:
+        try:
+            outcome = await fulfillment_service.forget_gift_email(session, UUID(order_id))
+            await session.commit()
+            return {"order_id": order_id, "outcome": outcome}
+        except Exception as exc:
+            await session.rollback()
+            await ops_service.record_failure(
+                session,
+                "gift.forget_recipient_email",
+                order_id,
+                f"{type(exc).__name__}: {exc}",
+                {"order_id": order_id},
+            )
+            await session.commit()
+            raise
+
+
+forget_gift_email = broker.task(task_name="gift.forget_recipient_email")(run_forget_gift_email)
+
+
 async def run_release_held_orders(db: AsyncSession) -> dict:
     """Backstop sweep behind the per-order release. Flushes only; the caller owns the commit."""
     return await fulfillment_service.release_due(db)

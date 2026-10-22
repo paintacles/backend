@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.config import (
     SUPPORTED_CURRENCIES,
+    gift_email_keep_days,
     gift_reminder_hours,
     order_hold_minutes,
     require_verified_email,
@@ -1038,6 +1039,24 @@ async def mark_paid(db: AsyncSession, order_id: UUID, actor: str, amount: int) -
         meta={"production_hold_until": release_at.isoformat()},
     )
     if order.is_gift:
+        from workers import dispatch
+
+        # The owner hears at once; the message itself stays in the admin console.
+        await dispatch.enqueue_staff_alert(
+            db,
+            kind="gift_paid",
+            dedupe=f"gift:{order.id}:paid",
+            order_number=order.order_number,
+            release_at=release_at.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC"),
+        )
+        # The recipient's address is dropped even if it is never used.
+        await ops_service.enqueue_once(
+            db,
+            "gift.forget_recipient_email",
+            {"order_id": str(order.id)},
+            dedupe_key=f"order:{order.id}:gift-email-expiry",
+            run_at=datetime.now(UTC) + timedelta(days=gift_email_keep_days()),
+        )
         # No automatic release: the owner sends a gift order by hand after typing its message.
         # If it is still waiting a few hours after the refund hold, the owner is reminded.
         await ops_service.enqueue_once(
