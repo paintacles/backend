@@ -1181,9 +1181,6 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 
 | Code | HTTP | `field` | `meta` | When |
 |---|---|---|---|---|
-| `mfa_already_enabled` | 409 | The authenticator is already on. | `POST /auth/mfa/confirm`; `POST /auth/mfa/enrol` |
-| `mfa_not_enabled` | 409 | The authenticator is off. | `POST /auth/backup-codes`; `POST /auth/mfa/disable` |
-| `mfa_not_started` | 409 | No authenticator setup is pending. | `POST /auth/mfa/confirm` |
 | `last_owner` | 409 | null | - | The change would leave the console without an active owner. |
 | `self_change` | 409 | null | - | An owner cannot change their own role or disable themselves. |
 | `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
@@ -1628,6 +1625,9 @@ Every route-specific code this domain returns, with the routes that can return i
 | `admin_disabled` | 409 | The admin is disabled; enable them first. | `POST /team/admins/{admin_id}/reset-mfa` |
 | `admin_exists` | 409 | That email already has an admin account. | `POST /auth/accept-invite`; `POST /team/invites` |
 | `last_owner` | 409 | The change would leave the console without an active owner. | `POST /team/admins/{admin_id}/disable`; `POST /team/admins/{admin_id}/role` |
+| `mfa_already_enabled` | 409 | The authenticator is already on. | `POST /auth/mfa/confirm`; `POST /auth/mfa/enrol` |
+| `mfa_not_enabled` | 409 | The authenticator is off. | `POST /auth/backup-codes`; `POST /auth/mfa/disable` |
+| `mfa_not_started` | 409 | No authenticator setup is pending. | `POST /auth/mfa/confirm` |
 | `self_change` | 409 | An owner cannot change their own role or disable themselves. | `POST /team/admins/{admin_id}/disable`; `POST /team/admins/{admin_id}/role` |
 | `unconfirmed` | 422 | `confirmed` was not `true`, or the `reason` is too short. Unsafe actions need an explicit second intent. | `POST /team/invites`; `POST /team/invites/{invite_id}/revoke` |
 | `too_many_attempts` | 429 | Too many wrong passwords in a short time. `meta.retry_after_seconds` says how long the lock lasts. | `POST /auth/backup-codes`; `POST /auth/mfa/confirm`; `POST /auth/mfa/disable`; `POST /auth/mfa/enrol`; `POST /auth/password` |
