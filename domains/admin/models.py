@@ -1,10 +1,14 @@
 """Admin accounts. Admins exist only by invitation (or the bootstrap script), sign in with a
-password AND an authenticator code, hold short-lived sessions like customers do, and every
-administrative action leaves a row in the append-only audit log.
+password, plus an authenticator code once they have switched the authenticator on from their
+profile, hold short-lived sessions like customers do, and every administrative action leaves a
+row in the append-only audit log.
 
 Roles: `owner` (everything, plus managing the team) and `admin` (everything else).
-Statuses: `pending_mfa` (set a password, authenticator not yet proven: the first sign-in with a
-valid code activates it), `active`, `disabled`.
+Statuses: `active`, `disabled`.
+
+The authenticator is on only when `totp_confirmed_at` is set: a code from the secret has been
+proven. A secret without it is an enrolment in progress and is never asked for at sign-in, so
+an unfinished setup cannot lock anyone out.
 """
 
 import uuid
@@ -21,12 +25,10 @@ OWNER = "owner"
 ADMIN = "admin"
 ROLES = (OWNER, ADMIN)
 
-PENDING_MFA = "pending_mfa"
 ACTIVE = "active"
 DISABLED = "disabled"
 
 INVITE = "invite"
-MFA_SETUP = "mfa_setup"
 PASSWORD_RESET = "password_reset"
 
 
@@ -37,8 +39,13 @@ class Admin(IdMixin, TimestampMixin, Base):
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     role: Mapped[str] = mapped_column(String(16), nullable=False, default=ADMIN)
-    status: Mapped[str] = mapped_column(String(16), nullable=False, default=PENDING_MFA)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default=ACTIVE)
     totp_secret: Mapped[str | None] = mapped_column(EncryptedText("admin.totp"), nullable=True)
+    # When a code from `totp_secret` was first proven: the authenticator is on. Null with a
+    # secret means an enrolment not yet confirmed.
+    totp_confirmed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     # The last accepted 30-second step: a code can be used once.
     totp_last_step: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     failed_login_count: Mapped[int] = mapped_column(
@@ -55,6 +62,10 @@ class Admin(IdMixin, TimestampMixin, Base):
         JSONB, nullable=False, default=list, server_default="[]"
     )
 
+    @property
+    def mfa_enabled(self) -> bool:
+        return self.totp_confirmed_at is not None
+
 
 class AdminBackupCode(IdMixin, TimestampMixin, Base):
     """A single-use recovery code for an admin who lost their authenticator. Stored as a hash."""
@@ -69,8 +80,7 @@ class AdminBackupCode(IdMixin, TimestampMixin, Base):
 
 
 class AdminToken(IdMixin, TimestampMixin, Base):
-    """A single-use emailed link: an invitation, an authenticator re-enrolment or a password
-    reset. Stored as a hash. An invitation has no admin yet (`admin_id` is null) and carries
+    """A single-use emailed link: an invitation or a password reset. Stored as a hash. An invitation has no admin yet (`admin_id` is null) and carries
     the role it grants."""
 
     __tablename__ = "admin_tokens"

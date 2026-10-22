@@ -33,6 +33,10 @@ class AdminInvalidCredentialsError(Exception):
     """Wrong email, password, authenticator code or a disabled account: never says which."""
 
 
+class AdminMfaRequiredError(Exception):
+    """The password was right and the authenticator is on, but no code was sent: ask for it."""
+
+
 class AdminLockedError(Exception):
     def __init__(self, retry_after_seconds: int) -> None:
         super().__init__("too many failed attempts, try again later")
@@ -69,3 +73,15 @@ class ResendTooSoonError(Exception):
     def __init__(self, retry_after_seconds: int) -> None:
         super().__init__("a message was sent a moment ago")
         self.retry_after_seconds = retry_after_seconds
+
+
+class AdminMfaAlreadyEnabledError(Exception):
+    """The authenticator is already on: switch it off before setting up another."""
+
+
+class AdminMfaNotEnabledError(Exception):
+    """The authenticator is off, so there is nothing to switch off or to back up."""
+
+
+class AdminMfaNotStartedError(Exception):
+    """No authenticator setup is in progress to confirm."""
