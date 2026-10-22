@@ -95,7 +95,9 @@ TEMPLATE_META: dict[str, TemplateMeta] = {
     # Recorded on the customer's behalf by an admin: a notice about their account, so mandatory.
     "review_added": TemplateMeta(CUSTOMER, ACCOUNT_SECURITY, True, _NAME),
     "admin_invite": TemplateMeta(STAFF, ADMIN, True, {**_NAME, **_LINK, "invited_by": ""}),
-    "admin_mfa_reset": TemplateMeta(STAFF, ADMIN, True, {**_NAME, **_LINK}),
+    "admin_mfa_reset": TemplateMeta(STAFF, ADMIN, True, _NAME),
+    "admin_mfa_enabled": TemplateMeta(STAFF, ADMIN, True, _NAME),
+    "admin_mfa_disabled": TemplateMeta(STAFF, ADMIN, True, _NAME),
     "admin_password_reset": TemplateMeta(STAFF, ADMIN, True, {**_NAME, **_LINK}),
     "admin_password_changed": TemplateMeta(STAFF, ADMIN, True, _NAME),
     "admin_new_signin": TemplateMeta(STAFF, ADMIN, True, _NAME),

@@ -2,7 +2,7 @@
 
 ## Overview
 
-The Admin Accounts domain handles who may use the admin console: invite-only accounts, sign-in with a password and an authenticator code, short-lived sessions, and the owner-managed team with its audit log. The admin console uses it for sign-in, device and backup-code management, accepting invitations, and the team screens. Roles are `owner` (everything, plus the team and the audit log) and `admin` (everything else); every administrative action is attributed to a person and recorded in an append-only log.
+The Admin Accounts domain handles who may use the admin console: invite-only accounts, sign-in with a password (plus an authenticator code for admins who switch the authenticator on), short-lived sessions, and the owner-managed team with its audit log. The admin console uses it for sign-in, the opt-in authenticator, device and backup-code management, accepting invitations, and the team screens. Roles are `owner` (everything, plus the team and the audit log) and `admin` (everything else); every administrative action is attributed to a person and recorded in an append-only log.
 
 ## Base URL
 
@@ -14,7 +14,7 @@ All routes in this document are relative to this base unless a path starts with 
 
 ## Authentication
 
-16 route(s) need an admin access token (from `POST /api/v1/admin/auth/login`); 8 of them are limited to the owner role. Admin requests can also be refused by the network allowlist. 6 route(s) are public or use a shared secret instead of a token; each route's **Access** line says which.
+19 route(s) need an admin access token (from `POST /api/v1/admin/auth/login`); 8 of them are limited to the owner role. Admin requests can also be refused by the network allowlist. 5 route(s) are public or use a shared secret instead of a token; each route's **Access** line says which.
 
 Every route states its requirement in its **Access** line. A missing, expired or invalid token returns `401`; a valid token of the wrong kind returns `403 forbidden_role`. Codes are listed under Domain-Wide Codes.
 
@@ -30,7 +30,7 @@ Every route states its requirement in its **Access** line. A missing, expired or
 
 ### POST /auth/login
 
-Password plus the current authenticator code (or an unused backup code), in one call.
+Password, plus the current authenticator code (or an unused backup code) when the authenticator is on, in one call.
 
 **Access:** Public (no token)  
 **Rate limit:** `10/minute`
@@ -43,7 +43,7 @@ Body: `application/json`
 |---|---|---|---|---|
 | `email` | string | Yes | Min length 3; Max length 320; Pattern `^[^\s@]+@[^\s@]+\.[^\s@]+$` | Email address. |
 | `password` | string | Yes | Min length 1; Max length 128 | The admin's password. |
-| `code` | string | Yes | Min length 6; Max length 16 | Authenticator code, or one of your single-use backup codes |
+| `code` | string \| null | No | Min length 6; Max length 16 | Only for an admin with the authenticator on: the current authenticator code, or one of their single-use backup codes. Ignored when the authenticator is off. |
 
 **Example**
 
@@ -70,13 +70,10 @@ Body: `application/json`
     "name": "Ada Lovelace",
     "role": "owner",
     "status": "active",
+    "mfa_enabled": false,
     "last_login_at": "2026-10-20T12:00:00Z",
     "created_at": "2026-10-20T12:00:00Z"
   },
-  "backup_codes": [
-    "k3m9x-p2q7r",
-    "a8d4f-z6t1w"
-  ],
   "backup_codes_remaining": 10
 }
 ```
@@ -91,18 +88,18 @@ Body: `application/json`
 | `admin.email` | string | Email address. |
 | `admin.name` | string | Display name chosen when the invitation was accepted. |
 | `admin.role` | string | `owner` or `admin`. |
-| `admin.status` | string | `pending_mfa` (invited, authenticator not confirmed yet), `active` or `disabled`. |
+| `admin.status` | string | `active` or `disabled`. |
+| `admin.mfa_enabled` | boolean | The authenticator is on: sign-in asks for a code as well as the password. |
 | `admin.last_login_at` | ISO 8601 UTC string \| null | UTC timestamp. |
 | `admin.created_at` | ISO 8601 UTC string | UTC timestamp. |
-| `backup_codes` | array of string | Ten single-use backup codes, shown once, only on the sign-in that switches the account on. Later sign-ins return an empty list. |
-| `backup_codes_remaining` | integer | How many unused backup codes are left. |
+| `backup_codes_remaining` | integer | How many unused backup codes are left (always 0 while the authenticator is off). |
 
 **Status Codes**
 
 | Code | When |
 |---|---|
 | `200` | Success |
-| `401` | Unknown email, wrong password, wrong authenticator code, a disabled account and a locked one all answer the same way, on purpose |
+| `401` | Unknown email, wrong password, wrong authenticator code, a disabled account and a locked one all answer the same way, on purpose (`invalid_credentials`); or the password was right and the authenticator is on but no code was sent (`mfa_required`) |
 | `403` | The request came from an address outside the admin network allowlist |
 | `422` | Request validation failed (`validation_error`) |
 | `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
@@ -115,13 +112,14 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 | Code | HTTP | `field` | `meta` | When |
 |---|---|---|---|---|
 | `invalid_credentials` | 401 | null | - | Unknown email, wrong password, wrong authenticator code, a disabled account and a locked one all answer the same way, on purpose. |
+| `mfa_required` | 401 | null | - | The password was right and the authenticator is on, but no `code` was sent. Ask for the code (or a backup code) and send the same email and password with it. Not counted as a failed attempt. |
 | `network_not_allowed` | 403 | null | - | The request came from an address outside the admin network allowlist. |
 | `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
 | `rate_limited` | 429 | null | `limit` | Too many requests |
 
 **Notes**
 
-`code` is the 6-digit authenticator code, or one of the backup codes (`xxxxx-xxxxx`, case and dashes optional). A code works once. Five wrong answers (password or code) inside 15 minutes lock the account for 15 minutes; an owner (or the first-admin script) can unlock it, and a password reset clears it. A sign-in from a device and network not seen before emails "new sign-in" (the very first sign-in does not). Access tokens last 15 minutes and a session 12 idle hours: handle `401 token_expired` by refreshing and `401 session_ended` by sending the admin to the login page.
+Sign-in is two steps for an admin with the authenticator on (`mfa_enabled`): send email and password; a right password answers `401 mfa_required`; then send email, password and `code`: the 6-digit authenticator code, or one of the backup codes (`xxxxx-xxxxx`, case and dashes optional). A wrong code answers `401 invalid_credentials`. `mfa_required` only ever follows a right password on an unlocked account, so it reveals nothing to someone who does not know the password. A code works once. With the authenticator off the password alone signs in, and a code sent anyway is ignored. Five wrong answers (password or code) inside 15 minutes lock the account for 15 minutes; an owner (or the first-admin script) can unlock it, and a password reset clears it. A sign-in from a device and network not seen before emails "new sign-in" (the very first sign-in does not). Access tokens last 15 minutes and a session 12 idle hours: handle `401 token_expired` by refreshing and `401 session_ended` by sending the admin to the login page.
 
 ### POST /auth/refresh
 
@@ -206,6 +204,7 @@ None. This route takes no path, query or body parameters.
   "name": "Ada Lovelace",
   "role": "owner",
   "status": "active",
+  "mfa_enabled": false,
   "last_login_at": "2026-10-20T12:00:00Z",
   "created_at": "2026-10-20T12:00:00Z"
 }
@@ -217,7 +216,8 @@ None. This route takes no path, query or body parameters.
 | `email` | string | Email address. |
 | `name` | string | Display name chosen when the invitation was accepted. |
 | `role` | string | `owner` or `admin`. |
-| `status` | string | `pending_mfa` (invited, authenticator not confirmed yet), `active` or `disabled`. |
+| `status` | string | `active` or `disabled`. |
+| `mfa_enabled` | boolean | The authenticator is on: sign-in asks for a code as well as the password. |
 | `last_login_at` | ISO 8601 UTC string \| null | UTC timestamp. |
 | `created_at` | ISO 8601 UTC string | UTC timestamp. |
 
@@ -307,7 +307,7 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 
 ### POST /auth/accept-invite
 
-Spend an invitation: choose a name and password.
+Spend an invitation: choose a name and password, then sign in with them. The authenticator is optional and switched on later from the profile.
 
 **Access:** Public (no token)  
 **Rate limit:** `10/minute`
@@ -338,17 +338,27 @@ Body: `application/json`
 
 ```json
 {
+  "id": "550e8400-e29b-41d4-a716-446655440000",
   "email": "customer@example.com",
-  "totp_secret": "JBSWY3DPEHPK3PXP",
-  "otpauth_uri": "otpauth://totp/Paintacles:ada@example.com?secret=JBSWY3DPEHPK3PXP&issuer=Paintacles"
+  "name": "Ada Lovelace",
+  "role": "admin",
+  "status": "active",
+  "mfa_enabled": false,
+  "last_login_at": null,
+  "created_at": "2026-10-20T12:00:00Z"
 }
 ```
 
 | Field | Type | Notes |
 |---|---|---|
+| `id` | UUID string | Stable identifier. |
 | `email` | string | Email address. |
-| `totp_secret` | string | Authenticator secret, shown once. Show it as text next to the QR code. |
-| `otpauth_uri` | string | `otpauth://` URI, shown once. Render it as a QR code. |
+| `name` | string | Display name chosen when the invitation was accepted. |
+| `role` | string | `owner` or `admin`, from the invitation. |
+| `status` | string | Always `active` for a new account. |
+| `mfa_enabled` | boolean | Always `false` for a new account. |
+| `last_login_at` | ISO 8601 UTC string \| null | `null` until the first sign-in. |
+| `created_at` | ISO 8601 UTC string | UTC timestamp. |
 
 **Status Codes**
 
@@ -374,77 +384,7 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 
 **Notes**
 
-The invitation email links to `{ADMIN_BASE_URL}/accept-invite?token=...` (valid 72 hours, once); build that page. Render `otpauth_uri` as a QR code and also show `totp_secret` as text, because both are shown once. The account stays `pending_mfa` until the admin signs in with a valid code from that secret.
-
-### POST /auth/mfa-setup
-
-After an owner reset the authenticator: the emailed link plus the password give a new secret (shown once).
-
-**Access:** Public (no token)  
-**Rate limit:** `10/minute`
-
-**Request**
-
-Body: `application/json`
-
-| Field | Type | Required | Constraints | Notes |
-|---|---|---|---|---|
-| `token` | string | Yes | Min length 20; Max length 200 | The `token` query parameter of the authenticator-reset link. |
-| `password` | string | Yes | Min length 1; Max length 128 | The admin's current password. |
-
-**Example**
-
-```json
-{
-  "token": "eyJhbGciOiJIUzI1NiJ9...",
-  "password": "correct horse battery staple"
-}
-```
-
-**Response**
-
-`200` `application/json`
-
-```json
-{
-  "email": "customer@example.com",
-  "totp_secret": "JBSWY3DPEHPK3PXP",
-  "otpauth_uri": "otpauth://totp/Paintacles:ada@example.com?secret=JBSWY3DPEHPK3PXP&issuer=Paintacles"
-}
-```
-
-| Field | Type | Notes |
-|---|---|---|
-| `email` | string | Email address. |
-| `totp_secret` | string | Authenticator secret, shown once. Show it as text next to the QR code. |
-| `otpauth_uri` | string | `otpauth://` URI, shown once. Render it as a QR code. |
-
-**Status Codes**
-
-| Code | When |
-|---|---|
-| `200` | Success |
-| `400` | The emailed link is invalid, already used or expired |
-| `401` | Unknown email, wrong password, wrong authenticator code, a disabled account and a locked one all answer the same way, on purpose |
-| `422` | Request validation failed (`validation_error`) |
-| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
-| `500` | Unexpected server error; the body may not use the error envelope |
-
-**Error Codes**
-
-Errors use the standard envelope documented under Domain-Wide Codes.
-
-| Code | HTTP | `field` | `meta` | When |
-|---|---|---|---|---|
-| `invalid_or_expired_token` | 400 | null | - | The emailed link is invalid, already used or expired. |
-| `invalid_credentials` | 401 | null | - | Unknown email, wrong password, wrong authenticator code, a disabled account and a locked one all answer the same way, on purpose. |
-| `too_many_attempts` | 429 | null | `retry_after_seconds` | Too many wrong passwords in a short time. `meta.retry_after_seconds` says how long the lock lasts. |
-| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
-| `rate_limited` | 429 | null | `limit` | Too many requests |
-
-**Notes**
-
-Used when an owner reset the admin's authenticator: the emailed link goes to `{ADMIN_BASE_URL}/mfa-setup?token=...`, which asks for the password and calls this route for a new secret.
+The invitation email links to `{ADMIN_BASE_URL}/accept-invite?token=...` (valid 72 hours, once); build that page. The account is active at once: send the admin to the login page to sign in with the email and the new password.
 
 ### POST /auth/password/forgot
 
@@ -597,7 +537,7 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 
 ### POST /auth/backup-codes
 
-A new set of single-use recovery codes (the old ones stop working).
+A new set of single-use recovery codes (the old ones stop working). Only while the authenticator is on.
 
 **Access:** Admin Bearer token (any role)  
 **Rate limit:** `10/minute`
@@ -642,10 +582,11 @@ Body: `application/json`
 | Code | When |
 |---|---|
 | `200` | Success |
-| `401` | Missing, expired or invalid token (see Domain-Wide Codes); Unknown email, wrong password, wrong authenticator code, a disabled account and a locked one all answer the same way, on purpose |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes); wrong password or code (`invalid_credentials`) |
 | `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `409` | The authenticator is off, so there are no backup codes (`mfa_not_enabled`) |
 | `422` | Request validation failed (`validation_error`) |
-| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `429` | Rate limit exceeded or too many wrong answers (`rate_limited`, `too_many_attempts`) |
 | `500` | Unexpected server error; the body may not use the error envelope |
 
 **Error Codes**
@@ -654,10 +595,206 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 
 | Code | HTTP | `field` | `meta` | When |
 |---|---|---|---|---|
-| `invalid_credentials` | 401 | null | - | Unknown email, wrong password, wrong authenticator code, a disabled account and a locked one all answer the same way, on purpose. |
-| `too_many_attempts` | 429 | null | `retry_after_seconds` | Too many wrong passwords in a short time. `meta.retry_after_seconds` says how long the lock lasts. |
+| `mfa_not_enabled` | 409 | null | - | The authenticator is off: there are no backup codes. Checked before the password, so it never counts toward the lockout. |
+| `invalid_credentials` | 401 | null | - | Wrong password or code. Counts toward the sign-in lockout. |
+| `too_many_attempts` | 429 | null | `retry_after_seconds` | Too many wrong answers in a short time. `meta.retry_after_seconds` says how long the lock lasts. |
 | `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
 | `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### POST /auth/mfa/enrol
+
+Start switching the authenticator on: returns a new secret to add to an authenticator app. Nothing changes at sign-in until `POST /auth/mfa/confirm` proves a code from it.
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `10/minute`
+
+**Request**
+
+Body: `application/json`
+
+| Field | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `password` | string | Yes | Min length 1; Max length 128 | The admin's password. |
+
+**Example**
+
+```json
+{
+  "password": "correct horse battery staple"
+}
+```
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "email": "customer@example.com",
+  "totp_secret": "JBSWY3DPEHPK3PXP",
+  "otpauth_uri": "otpauth://totp/Paintacles%20Admin:customer%40example.com?secret=JBSWY3DPEHPK3PXP&issuer=Paintacles%20Admin&algorithm=SHA1&digits=6&period=30"
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `email` | string | Email address. |
+| `totp_secret` | string | Authenticator secret, shown once. Show it as text next to the QR code. |
+| `otpauth_uri` | string | `otpauth://` URI, shown once. Render it as a QR code. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes); wrong password or code (`invalid_credentials`) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `409` | The authenticator is already on (`mfa_already_enabled`) |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded or too many wrong answers (`rate_limited`, `too_many_attempts`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `mfa_already_enabled` | 409 | null | - | The authenticator is already on. Switch it off first to move to a new app. |
+| `invalid_credentials` | 401 | null | - | Wrong password or code. Counts toward the sign-in lockout. |
+| `too_many_attempts` | 429 | null | `retry_after_seconds` | Too many wrong answers in a short time. `meta.retry_after_seconds` says how long the lock lasts. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+**Notes**
+
+Calling it again before confirming replaces the pending secret, so an admin who lost the QR code just starts over. A pending secret is never asked for at sign-in.
+
+### POST /auth/mfa/confirm
+
+Prove a code from the new authenticator. The authenticator is on from this moment: sign-in asks for a code as well as the password. Returns the backup codes.
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `10/minute`
+
+**Request**
+
+Body: `application/json`
+
+| Field | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `code` | string | Yes | Min length 6; Max length 7 | The current 6-digit code from the app set up with `POST /auth/mfa/enrol`. |
+
+**Example**
+
+```json
+{
+  "code": "123456"
+}
+```
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "backup_codes": [
+    "k3m9x-p2q7r",
+    "a8d4f-z6t1w"
+  ]
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `backup_codes` | array of string | Ten single-use codes in the form `xxxxx-xxxxx`, shown once. Each signs in once in place of an authenticator code. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes); wrong password or code (`invalid_credentials`) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `409` | The authenticator is already on (`mfa_already_enabled`), or no setup was started (`mfa_not_started`) |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded or too many wrong answers (`rate_limited`, `too_many_attempts`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `mfa_already_enabled` | 409 | null | - | The authenticator is already on. |
+| `mfa_not_started` | 409 | null | - | No setup is pending: call `POST /auth/mfa/enrol` first. |
+| `invalid_credentials` | 401 | null | - | Wrong password or code. Counts toward the sign-in lockout. |
+| `too_many_attempts` | 429 | null | `retry_after_seconds` | Too many wrong answers in a short time. `meta.retry_after_seconds` says how long the lock lasts. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+**Notes**
+
+The admin is emailed that the authenticator was switched on.
+
+### POST /auth/mfa/disable
+
+Switch the authenticator off. Needs the password and a second factor. Backup codes are deleted and the admin's other sessions end; this one stays.
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `10/minute`
+
+**Request**
+
+Body: `application/json`
+
+| Field | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `password` | string | Yes | Min length 1; Max length 128 | The admin's password. |
+| `code` | string | Yes | Min length 6; Max length 16 | Current authenticator code, or one of the admin's single-use backup codes. |
+
+**Example**
+
+```json
+{
+  "password": "correct horse battery staple",
+  "code": "123456"
+}
+```
+
+**Response**
+
+`204` No content.
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `204` | Switched off |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes); wrong password or code (`invalid_credentials`) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `409` | The authenticator is already off (`mfa_not_enabled`) |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded or too many wrong answers (`rate_limited`, `too_many_attempts`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `mfa_not_enabled` | 409 | null | - | The authenticator is already off. |
+| `invalid_credentials` | 401 | null | - | Wrong password or code. Counts toward the sign-in lockout. |
+| `too_many_attempts` | 429 | null | `retry_after_seconds` | Too many wrong answers in a short time. `meta.retry_after_seconds` says how long the lock lasts. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+**Notes**
+
+The admin is emailed that the authenticator was switched off. From then on the password alone signs in.
 
 ### GET /auth/sessions
 
@@ -779,6 +916,7 @@ None. This route takes no path, query or body parameters.
       "name": "Ada Lovelace",
       "role": "owner",
       "status": "active",
+      "mfa_enabled": false,
       "last_login_at": "2026-10-20T12:00:00Z",
       "created_at": "2026-10-20T12:00:00Z"
     }
@@ -802,7 +940,8 @@ None. This route takes no path, query or body parameters.
 | `admins[].email` | string | Email address. |
 | `admins[].name` | string | Display name chosen when the invitation was accepted. |
 | `admins[].role` | string | `owner` or `admin`. |
-| `admins[].status` | string | `pending_mfa` (invited, authenticator not confirmed yet), `active` or `disabled`. |
+| `admins[].status` | string | `active` or `disabled`. |
+| `admins[].mfa_enabled` | boolean | The authenticator is on: sign-in asks for a code as well as the password. |
 | `admins[].last_login_at` | ISO 8601 UTC string \| null | UTC timestamp. |
 | `admins[].created_at` | ISO 8601 UTC string | UTC timestamp. |
 | `invites` | array of object | Pending invitations. |
@@ -1007,6 +1146,7 @@ Body: `application/json`
   "name": "Ada Lovelace",
   "role": "owner",
   "status": "active",
+  "mfa_enabled": false,
   "last_login_at": "2026-10-20T12:00:00Z",
   "created_at": "2026-10-20T12:00:00Z"
 }
@@ -1018,7 +1158,8 @@ Body: `application/json`
 | `email` | string | Email address. |
 | `name` | string | Display name chosen when the invitation was accepted. |
 | `role` | string | `owner` or `admin`. |
-| `status` | string | `pending_mfa` (invited, authenticator not confirmed yet), `active` or `disabled`. |
+| `status` | string | `active` or `disabled`. |
+| `mfa_enabled` | boolean | The authenticator is on: sign-in asks for a code as well as the password. |
 | `last_login_at` | ISO 8601 UTC string \| null | UTC timestamp. |
 | `created_at` | ISO 8601 UTC string | UTC timestamp. |
 
@@ -1040,6 +1181,9 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 
 | Code | HTTP | `field` | `meta` | When |
 |---|---|---|---|---|
+| `mfa_already_enabled` | 409 | The authenticator is already on. | `POST /auth/mfa/confirm`; `POST /auth/mfa/enrol` |
+| `mfa_not_enabled` | 409 | The authenticator is off. | `POST /auth/backup-codes`; `POST /auth/mfa/disable` |
+| `mfa_not_started` | 409 | No authenticator setup is pending. | `POST /auth/mfa/confirm` |
 | `last_owner` | 409 | null | - | The change would leave the console without an active owner. |
 | `self_change` | 409 | null | - | An owner cannot change their own role or disable themselves. |
 | `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
@@ -1087,6 +1231,7 @@ Body: `application/json`
   "name": "Ada Lovelace",
   "role": "owner",
   "status": "active",
+  "mfa_enabled": false,
   "last_login_at": "2026-10-20T12:00:00Z",
   "created_at": "2026-10-20T12:00:00Z"
 }
@@ -1098,7 +1243,8 @@ Body: `application/json`
 | `email` | string | Email address. |
 | `name` | string | Display name chosen when the invitation was accepted. |
 | `role` | string | `owner` or `admin`. |
-| `status` | string | `pending_mfa` (invited, authenticator not confirmed yet), `active` or `disabled`. |
+| `status` | string | `active` or `disabled`. |
+| `mfa_enabled` | boolean | The authenticator is on: sign-in asks for a code as well as the password. |
 | `last_login_at` | ISO 8601 UTC string \| null | UTC timestamp. |
 | `created_at` | ISO 8601 UTC string | UTC timestamp. |
 
@@ -1167,6 +1313,7 @@ Body: `application/json`
   "name": "Ada Lovelace",
   "role": "owner",
   "status": "active",
+  "mfa_enabled": false,
   "last_login_at": "2026-10-20T12:00:00Z",
   "created_at": "2026-10-20T12:00:00Z"
 }
@@ -1178,7 +1325,8 @@ Body: `application/json`
 | `email` | string | Email address. |
 | `name` | string | Display name chosen when the invitation was accepted. |
 | `role` | string | `owner` or `admin`. |
-| `status` | string | `pending_mfa` (invited, authenticator not confirmed yet), `active` or `disabled`. |
+| `status` | string | `active` or `disabled`. |
+| `mfa_enabled` | boolean | The authenticator is on: sign-in asks for a code as well as the password. |
 | `last_login_at` | ISO 8601 UTC string \| null | UTC timestamp. |
 | `created_at` | ISO 8601 UTC string | UTC timestamp. |
 
@@ -1204,7 +1352,7 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 
 ### POST /team/admins/{admin_id}/reset-mfa
 
-Invalidate their authenticator and sign them out; they get an email link to set up a new one.
+Switch their authenticator off and sign them out (for an admin who lost it). Their backup codes are deleted and they are emailed; they sign in with their password and can set the authenticator up again from their profile.
 
 **Access:** Admin Bearer token with the owner role  
 **Rate limit:** `200/minute`
@@ -1244,6 +1392,7 @@ Body: `application/json`
   "name": "Ada Lovelace",
   "role": "owner",
   "status": "active",
+  "mfa_enabled": false,
   "last_login_at": "2026-10-20T12:00:00Z",
   "created_at": "2026-10-20T12:00:00Z"
 }
@@ -1255,7 +1404,8 @@ Body: `application/json`
 | `email` | string | Email address. |
 | `name` | string | Display name chosen when the invitation was accepted. |
 | `role` | string | `owner` or `admin`. |
-| `status` | string | `pending_mfa` (invited, authenticator not confirmed yet), `active` or `disabled`. |
+| `status` | string | `active` or `disabled`. |
+| `mfa_enabled` | boolean | The authenticator is on: sign-in asks for a code as well as the password. |
 | `last_login_at` | ISO 8601 UTC string \| null | UTC timestamp. |
 | `created_at` | ISO 8601 UTC string | UTC timestamp. |
 
@@ -1467,9 +1617,10 @@ Every route-specific code this domain returns, with the routes that can return i
 
 | Code | HTTP | When | Routes |
 |---|---|---|---|
-| `invalid_or_expired_token` | 400 | The emailed link is invalid, already used or expired. | `POST /auth/accept-invite`; `POST /auth/mfa-setup`; `POST /auth/password/reset` |
-| `invalid_credentials` | 401 | Unknown email, wrong password, wrong authenticator code, a disabled account and a locked one all answer the same way, on purpose. | `POST /auth/backup-codes`; `POST /auth/login`; `POST /auth/mfa-setup`; `POST /auth/password` |
+| `invalid_or_expired_token` | 400 | The emailed link is invalid, already used or expired. | `POST /auth/accept-invite`; `POST /auth/password/reset` |
+| `invalid_credentials` | 401 | Unknown email, wrong password, wrong authenticator code, a disabled account and a locked one all answer the same way, on purpose. | `POST /auth/backup-codes`; `POST /auth/login`; `POST /auth/mfa/confirm`; `POST /auth/mfa/disable`; `POST /auth/mfa/enrol`; `POST /auth/password` |
 | `invalid_refresh_token` | 401 | The refresh token is unknown, already used, expired or revoked. Send the admin to the login page. | `POST /auth/refresh` |
+| `mfa_required` | 401 | The password was right and the authenticator is on, but no code was sent: ask for it. | `POST /auth/login` |
 | `network_not_allowed` | 403 | The request came from an address outside the admin network allowlist. | `POST /auth/login` |
 | `owner_required` | 403 | Only an admin with the owner role may do this. | `POST /team/invites` |
 | `invite_not_found` | 404 | No such pending invitation. | `POST /team/invites/{invite_id}/revoke` |
@@ -1479,9 +1630,28 @@ Every route-specific code this domain returns, with the routes that can return i
 | `last_owner` | 409 | The change would leave the console without an active owner. | `POST /team/admins/{admin_id}/disable`; `POST /team/admins/{admin_id}/role` |
 | `self_change` | 409 | An owner cannot change their own role or disable themselves. | `POST /team/admins/{admin_id}/disable`; `POST /team/admins/{admin_id}/role` |
 | `unconfirmed` | 422 | `confirmed` was not `true`, or the `reason` is too short. Unsafe actions need an explicit second intent. | `POST /team/invites`; `POST /team/invites/{invite_id}/revoke` |
-| `too_many_attempts` | 429 | Too many wrong passwords in a short time. `meta.retry_after_seconds` says how long the lock lasts. | `POST /auth/backup-codes`; `POST /auth/mfa-setup`; `POST /auth/password` |
+| `too_many_attempts` | 429 | Too many wrong passwords in a short time. `meta.retry_after_seconds` says how long the lock lasts. | `POST /auth/backup-codes`; `POST /auth/mfa/confirm`; `POST /auth/mfa/disable`; `POST /auth/mfa/enrol`; `POST /auth/password` |
 
 ## Changelog
+
+### 2026-10-22 BREAKING
+
+**Changed**
+- The authenticator is optional. A new account signs in with email and password; the admin switches the authenticator on from their profile (`POST /auth/mfa/enrol`, then `POST /auth/mfa/confirm`) and off again (`POST /auth/mfa/disable`). Only a confirmed authenticator is asked for at sign-in.
+- `POST /auth/login`: `code` is optional and only read when the authenticator is on. For such an admin a right password without a code answers `401 mfa_required` (a second step, not a failed attempt). The response no longer has `backup_codes`; they come from `POST /auth/mfa/confirm`.
+- `POST /auth/accept-invite` returns the new admin's profile (`201`), not an authenticator secret.
+- Every admin profile gains `mfa_enabled`. The `pending_mfa` status is gone: accounts are `active` or `disabled`.
+- `POST /team/admins/{admin_id}/reset-mfa` switches the admin's authenticator off (they sign in with their password) instead of emailing a re-enrolment link.
+- `POST /auth/backup-codes` answers `409 mfa_not_enabled` while the authenticator is off.
+
+**Removed**
+- `POST /auth/mfa-setup` and the `{ADMIN_BASE_URL}/mfa-setup` page. Links already sent stop working.
+
+**Frontend Migration**
+- Profile: show `mfa_enabled`; offer "turn on" (password, then QR code from `otpauth_uri` plus `totp_secret` as text, then a code, then show the backup codes once) and "turn off" (password plus a code or backup code).
+- Login: ask for email and password only. On `401 mfa_required`, ask for the authenticator or backup code (a dialog) and send email, password and `code` again. A wrong code is `401 invalid_credentials`.
+- Accept-invite: after `201`, go to the login page; there is no secret to show.
+- Delete the `/mfa-setup` page.
 
 ### 2026-10-20 NON-BREAKING
 
@@ -1511,16 +1681,20 @@ Rules and background that sit behind the routes above. The route sections are th
 ### Introduction
 
 Admins exist **by invitation only** (the very first one is created with a script, see the end).
-They sign in with a password **and** an authenticator-app code, hold short-lived sessions, and every
+They sign in with a password, plus an authenticator-app code if they switched the authenticator on
+from their profile, hold short-lived sessions, and every
 administrative action is attributed to a person and recorded in an append-only audit log. Roles:
 `owner` (everything, plus the team and the audit log) and `admin` (everything else).
 
 ### Sign-in
 
-`code` is the 6-digit code from the authenticator app, or one of your **backup codes**
+The authenticator is **optional**. With it off, the password alone signs in. With it on (`mfa_enabled`),
+sign-in is two steps: a right password answers `401 mfa_required`, and the same request again with `code`
+signs in. `code` is the 6-digit code from the authenticator app, or one of your **backup codes**
 (`xxxxx-xxxxx`, case and dashes optional). A code works **once** (the app shows a new one
 every 30 seconds). Unknown email, wrong password, wrong code, a disabled account and a locked one all
-answer `401 invalid_credentials`. Five wrong answers (password or code) inside 15 minutes lock the
+answer `401 invalid_credentials`; `mfa_required` only follows a right password on an unlocked account
+and does not count as a failed attempt. Five wrong answers (password or code) inside 15 minutes lock the
 account for 15 minutes; an owner (or the script, below) can unlock it, and a password reset clears it.
 
 Access tokens last 15 minutes, a session 12 idle hours; handle `401 token_expired` by refreshing and
@@ -1530,10 +1704,11 @@ their password ends their access at once.
 
 ### Backup codes, devices and alerts
 
-- The sign-in that switches the account on returns 10 single-use `backup_codes` (stored only as hashes,
-  shown once; later sign-ins return `[]` and `backup_codes_remaining`). A backup code signs in without the
-  app, counts toward the same lockout when wrong, and emails the admin "a backup code was used".
-  Regenerate with `POST /auth/backup-codes`. Resetting the authenticator deletes the codes.
+- Switching the authenticator on (`POST /auth/mfa/confirm`) returns 10 single-use backup codes (stored only
+  as hashes, shown once; sign-in reports `backup_codes_remaining`). A backup code signs in without the app,
+  counts toward the same lockout when wrong, and emails the admin "a backup code was used". Regenerate with
+  `POST /auth/backup-codes`. Switching the authenticator off, or an owner reset, deletes the codes.
+- Switching the authenticator on or off emails the admin.
 - `GET /auth/sessions` lists where the admin is signed in; `DELETE /auth/sessions/{id}` signs a device out.
 - A sign-in from a device and network (/24 IPv4, /48 IPv6) not seen before emails "new sign-in". The very
   first sign-in does not.
@@ -1542,18 +1717,18 @@ their password ends their access at once.
   as `/api/v1/admin/team/admins/{admin_id}/disable`; never the request body). Services still add their own,
   more specific rows (`invite_created`, ...), so one action can leave two rows.
 - `ADMIN_ALLOWED_IPS` (comma-separated IPs or CIDRs, unset = open) restricts every admin route, including
-  sign-in and password recovery, to those networks: `403 network_not_allowed`. The caller address follows
+  sign-in and password recovery, to those networks: `403 network_not_allowed`. With it unset, an admin
+  without the authenticator is protected by their password alone. The caller address follows
   `TRUSTED_PROXY_HEADER` / `TRUSTED_PROXY_HOPS` as for rate limits; a bad entry stops the app starting.
 
 ### Accepting an invitation
 
 The invitation email links to `{ADMIN_BASE_URL}/accept-invite?token=...` (valid 72 hours, once; build that
-page). The admin chooses a name and a password (14+ characters), and the response shows the authenticator
-secret and an `otpauth://` URI **once**: render the URI as a QR code and also show the secret as text.
-The account stays `pending_mfa` until the admin signs in with a valid code from that secret, which switches
-it on. If an owner resets someone's authenticator the email link goes to `{ADMIN_BASE_URL}/mfa-setup?token=...`;
-that page asks for the password and calls `POST /auth/mfa-setup` for a new secret. Password recovery uses
-`{ADMIN_BASE_URL}/reset-password?token=...`.
+page). The admin chooses a name and a password (14+ characters); the account is active at once and signs in
+with them. The authenticator is set up later from the profile (`POST /auth/mfa/enrol`, then
+`POST /auth/mfa/confirm`): render `otpauth_uri` as a QR code and also show `totp_secret` as text, because
+both are shown once. If an owner resets someone's authenticator it is simply switched off; they sign in
+with their password. Password recovery uses `{ADMIN_BASE_URL}/reset-password?token=...`.
 
 ### The team (owners change it; every admin can read it)
 
@@ -1569,10 +1744,12 @@ history).
 There is no signup and no invitation without an existing admin, so whoever holds the database runs:
 
 ```
-.venv/bin/python scripts/create_first_admin.py --email you@example.com --name "Your Name"
+.venv/bin/python scripts/create_first_admin.py
 ```
 
-It asks for a password (14+ characters; or set `ADMIN_BOOTSTRAP_PASSWORD` for provisioning and unset it
-afterwards) and prints the authenticator secret **once**. It refuses to run when any admin exists. Recovery
-for the same person: `--reset-mfa EMAIL` prints a new secret (signs them out), `--unlock EMAIL` lifts a
-lockout. Everyone else is invited from the console.
+In a terminal it asks for the email, the name and a password (14+ characters; or set
+`ADMIN_BOOTSTRAP_PASSWORD` for provisioning and unset it afterwards), then creates the owner, who signs in
+with the email and password and can switch the authenticator on from their profile. `--email` and `--name`
+answer their questions up front; without a terminal and without both flags it exits with an error instead
+of waiting for input. It refuses to run when any admin exists. Recovery for anyone: `--reset-mfa EMAIL`
+switches their authenticator off (signs them out), `--unlock EMAIL` lifts a lockout. Everyone else is invited from the console.

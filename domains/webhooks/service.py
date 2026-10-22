@@ -10,6 +10,7 @@ a 500 loop helps nobody.
 import base64
 import hashlib
 import hmac
+import logging
 import os
 from uuid import UUID
 
@@ -23,6 +24,8 @@ from domains.webhooks import repository
 from domains.webhooks.errors import BadSharedSecretError, ClaimNotFoundError, UnknownProviderError
 from domains.webhooks.models import ClaimStatus, ProviderClaim
 from shared.providers import ProviderError, ProviderNotFound, ProviderWebhookEvent
+
+log = logging.getLogger("paintacles.webhooks")
 
 _PROVIDERS = ("printful", "printify", "test")
 
@@ -319,6 +322,40 @@ async def _dispatch_product_event(
 
 
 async def _close_publish_handshake(db: AsyncSession, pid: object) -> None:
+    """Run the publish handshake so that no local failure leaves the listing locked.
+
+    Printify retries a webhook that answers 4xx/5xx three times and then blocks it for an
+    hour, and the product stays locked until the channel reports an outcome. So an error
+    of ours must not escape as a 500. Provider and network failures still propagate (the
+    row rolls back and the redelivery starts clean; nothing was decided). Anything else is
+    a bug or a bad local state: it is logged with its traceback, its partial writes are
+    rolled back to the savepoint, and the publish is refused to Printify with a reason so
+    the lock clears and an admin sees a warning.
+    """
+    from domains.fulfillment.adapters import registry
+    from domains.ops import service as ops_service
+
+    adapter = registry.get("printify")  # unconfigured → RuntimeError → router 503 → redelivery
+    try:
+        async with db.begin_nested():
+            await _run_publish_handshake(db, pid)
+    except ProviderError, httpx2.HTTPError:
+        raise  # nothing was decided: Printify's redelivery retries
+    except Exception as exc:  # the lock must clear whatever broke
+        log.exception("publish handshake failed for printify product %s", pid)
+        reason = f"channel error: {type(exc).__name__}"
+        if pid:
+            await adapter.confirm_publish_failed(printify_product_id=str(pid), reason=reason)
+        await ops_service.record_warning(
+            db,
+            kind="publish_handshake",
+            source="printify webhook",
+            message="publish refused as failed: the handshake raised an unexpected error",
+            details={"printify_product_id": str(pid) if pid else None, "error": reason},
+        )
+
+
+async def _run_publish_handshake(db: AsyncSession, pid: object) -> None:
     """Report a publish request's outcome to Printify.
 
     The channel contract: publishing locks the listing and waits for this channel to

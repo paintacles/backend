@@ -216,7 +216,12 @@ catalog's own sellability gates) and confirms the publish to Printify with the
 storefront listing reference (`{id, handle}`). A product that cannot be mirrored
 (import rejected, e.g. a bad or colliding payload) or is not sellable, or archived
 locally, is refused to Printify with `publishing_failed.json` and a reason, and a
-`publish_handshake` sync warning is raised for admin action. `succeeded` queues a
+`publish_handshake` sync warning is raised for admin action. An unexpected error of
+ours during the handshake is treated the same way (logged with its traceback, partial
+writes rolled back, `publishing_failed.json` with `channel error: <ExceptionType>`, a
+warning) and still answers `202`: Printify retries a `4xx`/`5xx` three times and then
+blocks the webhook for an hour, with the product locked meanwhile. Only a Printify or
+network failure answers non-2xx, so the redelivery can retry. `succeeded` queues a
 refresh of the linked product, other product topics are only recorded.
 
 ### POST /brevo/{token}
@@ -682,7 +687,11 @@ import left behind, notably provider maps whose print files were never wired),
 then activated the same way. Not mirrorable (import rejected) / not refreshable
 (refresh rejected) / not sellable / archived locally →
 `publishing_failed.json` with a reason, plus a `publish_handshake` sync warning
-so an admin sees the refusal.
+so an admin sees the refusal. An unexpected error of ours (a bug, a bad local state)
+is refused the same way with reason `channel error: <ExceptionType>`, after its
+partial writes are rolled back, and the webhook still answers `202`; Printify blocks a
+webhook that fails three retries for an hour. Printify/network failures are the only
+non-2xx answers (nothing was decided, so the redelivery retries).
 `succeeded` enqueues a `sync.printify_refresh` outbox row for the linked local product
 (executed by the route pull / worker relay; no-op when the hash matches). All other
 product topics record-only.
