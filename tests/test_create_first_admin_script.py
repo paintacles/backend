@@ -28,7 +28,8 @@ def script(monkeypatch):
             pass
 
     monkeypatch.setattr(module, "async_session_factory", lambda: _Session())
-    monkeypatch.setattr(module, "_show", lambda enrolment: None)
+    monkeypatch.setattr(module, "_show_created", lambda admin: None)
+    monkeypatch.setattr(module, "_show_reset", lambda admin: None)
     monkeypatch.setattr(module, "_password", lambda: "a-long-enough-password")
     return module
 

@@ -1,5 +1,5 @@
-"""Admin accounts: invitation only, password + authenticator code, sessions, the team, the
-audit trail and the bootstrap script's logic."""
+"""Admin accounts: invitation only, password sign-in with the opt-in authenticator, sessions,
+the team, the audit trail and the bootstrap script's logic."""
 
 import re
 import uuid
@@ -54,19 +54,29 @@ async def _invite(client, db, owner_headers, email=None, role="admin") -> tuple[
     return email, _token_in((await _mails(db, email))[-1])
 
 
-async def _join(client, db, owner_headers, *, role="admin", password=PASSWORD) -> dict:
-    """Invite, accept, and sign in with the first code. Returns the sign-in response plus secret."""
+async def _join(client, db, owner_headers, *, role="admin", password=PASSWORD, mfa=True) -> dict:
+    """Invite, accept and sign in with the password. With `mfa` (the default) the new admin then
+    switches the authenticator on from their profile. Returns the sign-in response plus email,
+    password and, with `mfa`, the secret and backup codes."""
     email, token = await _invite(client, db, owner_headers, role=role)
     accepted = await client.post(
         f"{A}/accept-invite", json={"token": token, "name": "New Admin", "password": password}
     )
     assert accepted.status_code == 201, accepted.text[:300]
-    secret = accepted.json()["totp_secret"]
-    login = await client.post(
-        f"{A}/login", json={"email": email, "password": password, "code": totp.code_at(secret)}
-    )
+    login = await client.post(f"{A}/login", json={"email": email, "password": password})
     assert login.status_code == 200, login.text[:300]
-    return {**login.json(), "email": email, "secret": secret, "password": password}
+    joined = {**login.json(), "email": email, "password": password}
+    if mfa:
+        headers = _bearer(joined["token"])
+        enrol = await client.post(f"{A}/mfa/enrol", json={"password": password}, headers=headers)
+        assert enrol.status_code == 200, enrol.text[:300]
+        secret = enrol.json()["totp_secret"]
+        confirm = await client.post(
+            f"{A}/mfa/confirm", json={"code": totp.code_at(secret)}, headers=headers
+        )
+        assert confirm.status_code == 200, confirm.text[:300]
+        joined.update(secret=secret, backup_codes=confirm.json()["backup_codes"])
+    return joined
 
 
 @pytest.fixture
@@ -89,29 +99,23 @@ async def test_invite_accept_and_first_sign_in(client, db, owner):
     )
     body = accepted.json()
     assert accepted.status_code == 201 and body["email"] == email
-    assert (
-        body["otpauth_uri"].startswith("otpauth://totp/")
-        and body["totp_secret"] in body["otpauth_uri"]
-    )
+    assert body["status"] == "active" and body["mfa_enabled"] is False
+    assert "totp_secret" not in body and "otpauth_uri" not in body
     row = (await db.execute(select(Admin).where(Admin.email == email))).scalar_one()
-    assert row.status == "pending_mfa" and row.role == "admin"
-    raw = (
-        await db.execute(text("SELECT totp_secret FROM admins WHERE email = :e"), {"e": email})
-    ).scalar()
-    assert raw.startswith("v1:") and body["totp_secret"] not in raw  # encrypted at rest
+    assert row.status == "active" and row.role == "admin" and row.totp_secret is None
 
-    # Not usable until a valid code is presented; a bad code is refused like any bad credential.
-    bad = await client.post(
-        f"{A}/login", json={"email": email, "password": PASSWORD, "code": "000000"}
-    )
+    # No authenticator yet: the password alone signs in, and a stray code is ignored.
+    bad = await client.post(f"{A}/login", json={"email": email, "password": "not-the-pass-1"})
     assert bad.status_code == 401 and bad.json()["error"]["code"] == "invalid_credentials"
-    good = await client.post(
-        f"{A}/login",
-        json={"email": email, "password": PASSWORD, "code": totp.code_at(body["totp_secret"])},
-    )
+    good = await client.post(f"{A}/login", json={"email": email, "password": PASSWORD})
     assert good.status_code == 200
     out = good.json()
-    assert out["admin"]["status"] == "active" and out["expires_in"] == 900 and out["refresh_token"]
+    assert out["admin"]["status"] == "active" and out["admin"]["mfa_enabled"] is False
+    assert out["expires_in"] == 900 and out["refresh_token"] and out["backup_codes_remaining"] == 0
+    stray = await client.post(
+        f"{A}/login", json={"email": email, "password": PASSWORD, "code": "000000"}
+    )
+    assert stray.status_code == 200
     me = await client.get(f"{A}/me", headers=_bearer(out["token"]))
     assert me.status_code == 200 and me.json()["email"] == email and me.json()["name"] == "Grace"
     assert (
@@ -228,6 +232,129 @@ async def test_unknown_and_wrong_credentials_look_the_same(client, db, owner):
         unknown.status_code == wrong.status_code == 401
         and unknown.json()["error"] == wrong.json()["error"]
     )
+
+
+# -- the opt-in authenticator ----------------------------------------------------------------
+
+
+async def test_switching_the_authenticator_on_needs_a_proven_code(client, db, owner):
+    joined = await _join(client, db, owner[1], mfa=False)
+    h = _bearer(joined["token"])
+    wrong = await client.post(f"{A}/mfa/enrol", json={"password": "not-the-pass-1"}, headers=h)
+    assert wrong.status_code == 401
+    first = await client.post(f"{A}/mfa/enrol", json={"password": PASSWORD}, headers=h)
+    assert first.status_code == 200
+    first_secret = first.json()["totp_secret"]
+    assert first.json()["otpauth_uri"].startswith("otpauth://totp/")
+    assert first_secret in first.json()["otpauth_uri"]
+    raw = (
+        await db.execute(
+            text("SELECT totp_secret FROM admins WHERE email = :e"), {"e": joined["email"]}
+        )
+    ).scalar()
+    assert raw.startswith("v1:") and first_secret not in raw  # encrypted at rest
+
+    # A setup that was never confirmed is not asked for: logging out cannot lock anyone out.
+    again = await client.post(f"{A}/login", json={"email": joined["email"], "password": PASSWORD})
+    assert again.status_code == 200 and again.json()["admin"]["mfa_enabled"] is False
+
+    # Starting over replaces the pending secret; the old one cannot confirm.
+    second = await client.post(f"{A}/mfa/enrol", json={"password": PASSWORD}, headers=h)
+    secret = second.json()["totp_secret"]
+    assert secret != first_secret
+    stale = await client.post(
+        f"{A}/mfa/confirm", json={"code": totp.code_at(first_secret)}, headers=h
+    )
+    assert stale.status_code == 401
+    ok = await client.post(f"{A}/mfa/confirm", json={"code": totp.code_at(secret)}, headers=h)
+    assert ok.status_code == 200 and len(ok.json()["backup_codes"]) == 10
+    assert (await client.get(f"{A}/me", headers=h)).json()["mfa_enabled"] is True
+    assert any(
+        m["subject"] == "Your authenticator is on" for m in await _mails(db, joined["email"])
+    )
+
+    for path, body in (("enrol", {"password": PASSWORD}), ("confirm", {"code": "123456"})):
+        r = await client.post(f"{A}/mfa/{path}", json=body, headers=h)
+        assert r.status_code == 409 and r.json()["error"]["code"] == "mfa_already_enabled"
+
+    # From now on sign-in needs a code.
+    bare = await client.post(f"{A}/login", json={"email": joined["email"], "password": PASSWORD})
+    assert bare.status_code == 401 and bare.json()["error"]["code"] == "invalid_credentials"
+    coded = await client.post(
+        f"{A}/login",
+        json={"email": joined["email"], "password": PASSWORD, "code": _next_code(secret)},
+    )
+    assert coded.status_code == 200 and coded.json()["admin"]["mfa_enabled"] is True
+
+
+async def test_confirming_without_a_setup_is_refused(client, db, owner):
+    joined = await _join(client, db, owner[1], mfa=False)
+    r = await client.post(
+        f"{A}/mfa/confirm", json={"code": "123456"}, headers=_bearer(joined["token"])
+    )
+    assert r.status_code == 409 and r.json()["error"]["code"] == "mfa_not_started"
+
+
+async def test_a_missing_code_counts_toward_the_lockout(client, db, owner):
+    joined = await _join(client, db, owner[1])
+    for _ in range(5):
+        r = await client.post(f"{A}/login", json={"email": joined["email"], "password": PASSWORD})
+        assert r.status_code == 401
+    locked = await client.post(
+        f"{A}/login",
+        json={"email": joined["email"], "password": PASSWORD, "code": _next_code(joined["secret"])},
+    )
+    assert locked.status_code == 401
+
+
+async def test_switching_the_authenticator_off_needs_both_factors(client, db, owner):
+    joined = await _join(client, db, owner[1])
+    h = _bearer(joined["token"])
+    other = await client.post(
+        f"{A}/login",
+        json={"email": joined["email"], "password": PASSWORD, "code": _next_code(joined["secret"])},
+    )
+    assert other.status_code == 200
+    no_code = await client.post(f"{A}/mfa/disable", json={"password": PASSWORD}, headers=h)
+    assert no_code.status_code == 422
+    wrong = await client.post(
+        f"{A}/mfa/disable", json={"password": PASSWORD, "code": "aaaaa-aaaaa"}, headers=h
+    )
+    assert wrong.status_code == 401
+    row = (await db.execute(select(Admin).where(Admin.email == joined["email"]))).scalar_one()
+    assert row.failed_login_count == 1  # a wrong second factor counts toward the lockout
+
+    off = await client.post(
+        f"{A}/mfa/disable",
+        json={"password": PASSWORD, "code": joined["backup_codes"][0]},
+        headers=h,
+    )
+    assert off.status_code == 204
+    me = await client.get(f"{A}/me", headers=h)
+    assert me.status_code == 200 and me.json()["mfa_enabled"] is False  # this session stays
+    gone = await client.get(f"{A}/me", headers=_bearer(other.json()["token"]))
+    assert gone.status_code == 401  # the others end
+    await db.refresh(row)
+    assert row.totp_secret is None and row.totp_confirmed_at is None
+    plain = await client.post(f"{A}/login", json={"email": joined["email"], "password": PASSWORD})
+    assert plain.status_code == 200 and plain.json()["backup_codes_remaining"] == 0
+    twice = await client.post(
+        f"{A}/mfa/disable", json={"password": PASSWORD, "code": "123456"}, headers=h
+    )
+    assert twice.status_code == 409 and twice.json()["error"]["code"] == "mfa_not_enabled"
+    assert any(
+        m["subject"] == "Your authenticator was switched off"
+        for m in await _mails(db, joined["email"])
+    )
+
+    # An authenticator code works as the second factor too.
+    second = await _join(client, db, owner[1])
+    by_app = await client.post(
+        f"{A}/mfa/disable",
+        json={"password": PASSWORD, "code": _next_code(second["secret"])},
+        headers=_bearer(second["token"]),
+    )
+    assert by_app.status_code == 204
 
 
 # -- sessions --------------------------------------------------------------------------------
@@ -382,44 +509,24 @@ async def test_the_console_always_keeps_an_owner(client, db, owner):
     assert (await client.get(f"{A}/me", headers=oh)).status_code == 401
 
 
-async def test_resetting_the_authenticator_signs_them_out_and_needs_the_emailed_link(
-    client, db, owner
-):
+async def test_resetting_the_authenticator_switches_it_off_and_signs_them_out(client, db, owner):
     _, oh = owner
     member = await _join(client, db, oh)
     mid = member["admin"]["id"]
     r = await client.post(f"{T}/admins/{mid}/reset-mfa", json=REASON, headers=oh)
-    assert r.status_code == 200 and r.json()["status"] == "pending_mfa"
+    assert r.status_code == 200
+    assert r.json()["status"] == "active" and r.json()["mfa_enabled"] is False
     assert (await client.get(f"{A}/me", headers=_bearer(member["token"]))).status_code == 401
-    old = await client.post(
-        f"{A}/login",
-        json={
-            "email": member["email"],
-            "password": PASSWORD,
-            "code": _next_code(member["secret"]),
-        },
-    )
-    assert old.status_code == 401  # the old secret is gone
+    login = await client.post(f"{A}/login", json={"email": member["email"], "password": PASSWORD})
+    assert login.status_code == 200 and login.json()["admin"]["mfa_enabled"] is False
     mail = next(
-        m for m in await _mails(db, member["email"]) if "authenticator" in m["subject"].lower()
+        m
+        for m in await _mails(db, member["email"])
+        if m["subject"] == "An owner switched off your authenticator"
     )
-    token = _token_in(mail)
-    wrong = await client.post(
-        f"{A}/mfa-setup", json={"token": token, "password": "not-the-password-1"}
-    )
-    assert wrong.status_code == 401  # and the link is still good
-    setup = await client.post(f"{A}/mfa-setup", json={"token": token, "password": PASSWORD})
-    assert setup.status_code == 200
-    secret = setup.json()["totp_secret"]
-    assert secret != member["secret"]
-    assert (
-        await client.post(f"{A}/mfa-setup", json={"token": token, "password": PASSWORD})
-    ).status_code == 400
-    login = await client.post(
-        f"{A}/login",
-        json={"email": member["email"], "password": PASSWORD, "code": totp.code_at(secret)},
-    )
-    assert login.status_code == 200 and login.json()["admin"]["status"] == "active"
+    assert "token=" not in mail["text"]  # nothing to follow: the password signs in
+    gone = await client.post(f"{A}/mfa-setup", json={"token": "t" * 30, "password": PASSWORD})
+    assert gone.status_code == 404
 
 
 async def test_owners_can_sign_an_admin_out_everywhere(client, db, owner):
@@ -526,27 +633,32 @@ async def test_everything_leaves_an_audit_row_the_owner_can_read(client, db, own
 async def test_the_first_owner_can_only_be_created_when_no_admin_exists(db):
     with pytest.raises(bootstrap.BootstrapError, match="14"):
         await bootstrap.create_first_owner(db, "boss@example.com", "Boss", "short")
-    enrol = await bootstrap.create_first_owner(db, " Boss@Example.com ", "Boss", PASSWORD)
-    assert enrol.email == "boss@example.com" and enrol.totp_secret
-    row = (await db.execute(select(Admin).where(Admin.email == "boss@example.com"))).scalar_one()
-    assert row.role == "owner" and row.status == "pending_mfa"
+    created = await bootstrap.create_first_owner(db, " Boss@Example.com ", "Boss", PASSWORD)
+    assert created.email == "boss@example.com" and created.role == "owner"
+    assert created.status == "active" and created.totp_secret is None
     with pytest.raises(bootstrap.BootstrapError, match="already exists"):
         await bootstrap.create_first_owner(db, "other@example.com", "Other", PASSWORD)
 
 
-async def test_first_owner_signs_in_and_recovery_replaces_the_secret(client, db):
-    enrol = await bootstrap.create_first_owner(db, "boss@example.com", "Boss", PASSWORD)
+async def test_first_owner_signs_in_with_the_password_and_recovery_switches_mfa_off(client, db):
+    await bootstrap.create_first_owner(db, "boss@example.com", "Boss", PASSWORD)
     login = await client.post(
-        f"{A}/login",
-        json={
-            "email": "boss@example.com",
-            "password": PASSWORD,
-            "code": totp.code_at(enrol.totp_secret),
-        },
+        f"{A}/login", json={"email": "boss@example.com", "password": PASSWORD}
     )
     assert login.status_code == 200 and login.json()["admin"]["role"] == "owner"
-    fresh = await bootstrap.reset_mfa(db, "boss@example.com")
-    assert fresh.totp_secret != enrol.totp_secret
-    assert (await client.get(f"{A}/me", headers=_bearer(login.json()["token"]))).status_code == 401
+    h = _bearer(login.json()["token"])
+    secret = (await client.post(f"{A}/mfa/enrol", json={"password": PASSWORD}, headers=h)).json()[
+        "totp_secret"
+    ]
+    on = await client.post(f"{A}/mfa/confirm", json={"code": totp.code_at(secret)}, headers=h)
+    assert on.status_code == 200
+
+    reset = await bootstrap.reset_mfa(db, "boss@example.com")
+    assert reset.mfa_enabled is False and reset.totp_secret is None
+    assert (await client.get(f"{A}/me", headers=h)).status_code == 401
+    again = await client.post(
+        f"{A}/login", json={"email": "boss@example.com", "password": PASSWORD}
+    )
+    assert again.status_code == 200
     with pytest.raises(bootstrap.BootstrapError):
         await bootstrap.reset_mfa(db, "nobody@example.com")

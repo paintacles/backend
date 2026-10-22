@@ -1,16 +1,22 @@
-"""Admin authentication: sign-in with password + authenticator code, rotating refresh
-sessions, invitations, authenticator re-enrolment and password recovery.
+"""Admin authentication: sign-in with a password (plus an authenticator code once the admin
+has switched the authenticator on), rotating refresh sessions, invitations, the opt-in
+authenticator and password recovery.
 
-Sign-in checks the password, then the code; either failing counts toward the same lockout
-(core.password_guard), and the counters only reset once BOTH pass, so knowing the password
-does not allow unlimited guessing of the six-digit code. A code works once (its 30-second step
-is remembered). Unknown email, wrong password, wrong code, disabled account and locked account
-all answer the same way.
+Sign-in checks the password, then, when the authenticator is on, the code; either failing counts
+toward the same lockout (core.password_guard), and the counters only reset once both pass, so
+knowing the password does not allow unlimited guessing of the six-digit code. A code works once
+(its 30-second step is remembered). Unknown email, wrong password, wrong code, disabled account
+and locked account all answer the same way.
+
+The authenticator is on only once a code from its secret has been proven
+(`Admin.totp_confirmed_at`): a setup started and never confirmed is not asked for at sign-in,
+so it cannot lock anyone out.
 """
 
 import hashlib
 import ipaddress
 import secrets
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
@@ -33,6 +39,9 @@ from domains.admin.errors import (
     AdminExistsError,
     AdminInvalidCredentialsError,
     AdminLockedError,
+    AdminMfaAlreadyEnabledError,
+    AdminMfaNotEnabledError,
+    AdminMfaNotStartedError,
     InvalidAdminRefreshError,
     InvalidAdminTokenError,
 )
@@ -40,9 +49,7 @@ from domains.admin.models import (
     ACTIVE,
     DISABLED,
     INVITE,
-    MFA_SETUP,
     PASSWORD_RESET,
-    PENDING_MFA,
     Admin,
 )
 from workers import dispatch
@@ -73,7 +80,6 @@ class Tokens:
 class LoginResult:
     admin: Admin
     tokens: Tokens
-    backup_codes: list[str]  # only on the sign-in that switches the account on
     backup_codes_remaining: int
 
 
@@ -152,9 +158,9 @@ async def create_admin(
     password: str,
     role: str,
     invited_by_id: UUID | None = None,
-) -> Enrolment:
-    """A new admin in `pending_mfa` with a fresh authenticator secret. Shared by invitations
-    and the bootstrap script."""
+) -> Admin:
+    """A new active admin who signs in with their password; switching the authenticator on is
+    theirs to do from their profile. Shared by invitations and the bootstrap script."""
     if await repo.get_by_email(db, email) is not None:
         raise AdminExistsError(email)
     admin = Admin(
@@ -162,8 +168,7 @@ async def create_admin(
         name=name,
         password_hash=await ahash_password(password),
         role=role,
-        status=PENDING_MFA,
-        totp_secret=totp.new_secret(),
+        status=ACTIVE,
         invited_by_id=invited_by_id,
     )
     try:
@@ -171,7 +176,7 @@ async def create_admin(
     except IntegrityError as exc:
         await db.rollback()
         raise AdminExistsError(email) from exc
-    return _enrolment(admin)
+    return admin
 
 
 async def _issue_link(
@@ -233,12 +238,12 @@ async def send_invite(
     return row
 
 
-async def accept_invite(db: AsyncSession, raw_token: str, name: str, password: str) -> Enrolment:
+async def accept_invite(db: AsyncSession, raw_token: str, name: str, password: str) -> Admin:
     now = datetime.now(UTC)
     row = await repo.consume_token(db, _digest(raw_token), INVITE, now)
     if row is None:
         raise InvalidAdminTokenError()
-    enrolment = await create_admin(
+    created = await create_admin(
         db,
         email=row.email,
         name=name,
@@ -246,56 +251,115 @@ async def accept_invite(db: AsyncSession, raw_token: str, name: str, password: s
         role=row.role or "admin",
         invited_by_id=row.invited_by_id,
     )
-    created = await repo.get_by_email(db, row.email)
-    assert created is not None
     await audit.record(db, created, "invite_accepted", "admin", created.id, role=created.role)
-    return enrolment
+    return created
 
 
-async def send_mfa_setup(db: AsyncSession, admin: Admin) -> None:
-    """Start authenticator re-enrolment: the old secret stops working, the admin is signed out
-    everywhere, and a one-time link (emailed) lets them set up a new one after proving the
-    password."""
-    now = datetime.now(UTC)
-    admin.totp_secret = None
-    admin.totp_last_step = None
-    admin.status = PENDING_MFA
-    await repo.save(db, admin)
-    await repo.delete_backup_codes(db, admin.id)  # they were tied to the old authenticator
-    await repo.revoke_sessions(db, admin.id, now, "mfa_reset")
-    await repo.void_tokens(db, MFA_SETUP, now, admin_id=admin.id)
-    hours = admin_invite_hours()
-    row, raw = await _issue_link(
-        db, purpose=MFA_SETUP, email=admin.email, ttl=timedelta(hours=hours), admin_id=admin.id
-    )
-    await dispatch.enqueue_admin_email(
-        db,
-        kind="mfa_reset",
-        dedupe=f"mfa:{row.id}",
-        to_email=admin.email,
-        to_name=admin.name,
-        link=f"{admin_base_url()}/mfa-setup?token={raw}",
-        valid_hours=hours,
-    )
+# -- authenticator (opt-in) ----------------------------------------------------------------
 
 
-async def mfa_setup(db: AsyncSession, raw_token: str, password: str) -> Enrolment:
-    now = datetime.now(UTC)
-    digest = _digest(raw_token)
-    peeked = await repo.peek_token(db, digest, MFA_SETUP, now)
-    if peeked is None or peeked.admin_id is None:
-        raise InvalidAdminTokenError()
-    admin = await repo.get_admin(db, peeked.admin_id)
-    if admin is None or admin.status == DISABLED:
-        raise InvalidAdminTokenError()
-    await _check_password_only(db, admin, password)  # a wrong password leaves the link usable
-    if await repo.consume_token(db, digest, MFA_SETUP, now) is None:
-        raise InvalidAdminTokenError()
+async def begin_mfa(db: AsyncSession, admin: Admin, password: str) -> Enrolment:
+    """Start switching the authenticator on: a fresh secret to add to an app (shown once). It is
+    not asked for at sign-in until `confirm_mfa` proves a code from it; starting again replaces
+    an unconfirmed secret."""
+    if admin.totp_confirmed_at is not None:
+        raise AdminMfaAlreadyEnabledError()
+    await _check_password_only(db, admin, password)
     admin.totp_secret = totp.new_secret()
     admin.totp_last_step = None
     await repo.save(db, admin)
-    await audit.record(db, admin, "mfa_enrolled", "admin", admin.id)
+    await audit.record(db, admin, "mfa_setup_started", "admin", admin.id)
     return _enrolment(admin)
+
+
+async def confirm_mfa(db: AsyncSession, admin: Admin, code: str) -> list[str]:
+    """Prove a code from the pending secret: the authenticator is on from now, and the admin
+    gets their backup codes (returned once)."""
+    if admin.totp_confirmed_at is not None:
+        raise AdminMfaAlreadyEnabledError()
+    if not admin.totp_secret:
+        raise AdminMfaNotStartedError()
+    password_guard.assert_not_locked(admin, AdminLockedError)
+    step = totp.verify(admin.totp_secret, code, admin.totp_last_step)
+    if step is None:
+        await password_guard.fail(db, admin, AdminInvalidCredentialsError)
+    admin.totp_last_step = step
+    admin.totp_confirmed_at = datetime.now(UTC)
+    await repo.save(db, admin)
+    codes = await issue_backup_codes(db, admin)
+    await audit.record(db, admin, "mfa_enabled", "admin", admin.id)
+    await dispatch.enqueue_admin_email(
+        db,
+        kind="mfa_enabled",
+        dedupe=f"mfa-on:{admin.id}:{secrets.token_hex(6)}",
+        to_email=admin.email,
+        to_name=admin.name,
+    )
+    return codes
+
+
+async def disable_mfa(
+    db: AsyncSession, admin: Admin, password: str, code: str, keep_session: UUID | None
+) -> None:
+    """Switch the authenticator off: needs the password and a second factor (an authenticator
+    code or an unused backup code). The admin's other sessions end; this one stays."""
+    if admin.totp_confirmed_at is None:
+        raise AdminMfaNotEnabledError()
+    await _check_password_only(db, admin, password)
+    await _check_second_factor(db, admin, code)
+    await _switch_off_mfa(db, admin)
+    await repo.revoke_sessions(db, admin.id, datetime.now(UTC), "mfa_disabled", keep=keep_session)
+    await audit.record(db, admin, "mfa_disabled", "admin", admin.id)
+    await dispatch.enqueue_admin_email(
+        db,
+        kind="mfa_disabled",
+        dedupe=f"mfa-off:{admin.id}:{secrets.token_hex(6)}",
+        to_email=admin.email,
+        to_name=admin.name,
+    )
+
+
+async def reset_mfa(db: AsyncSession, admin: Admin) -> None:
+    """Switch someone's authenticator off for them (an owner, or the bootstrap script, for an
+    admin who lost it). They are signed out everywhere and told by email; they sign in with
+    their password and can set the authenticator up again from their profile."""
+    await _switch_off_mfa(db, admin)
+    await repo.revoke_sessions(db, admin.id, datetime.now(UTC), "mfa_reset")
+    await dispatch.enqueue_admin_email(
+        db,
+        kind="mfa_reset",
+        dedupe=f"mfa:{admin.id}:{secrets.token_hex(6)}",
+        to_email=admin.email,
+        to_name=admin.name,
+    )
+
+
+async def _switch_off_mfa(db: AsyncSession, admin: Admin) -> None:
+    admin.totp_secret = None
+    admin.totp_last_step = None
+    admin.totp_confirmed_at = None
+    await repo.save(db, admin)
+    await repo.delete_backup_codes(db, admin.id)  # they belong to the authenticator
+
+
+async def _check_second_factor(
+    db: AsyncSession,
+    admin: Admin,
+    code: str | None,
+    on_lock: Callable[[], Awaitable[None]] | None = None,
+) -> bool:
+    """An authenticator code or an unused backup code; a wrong or missing one counts toward the
+    lockout. True when a backup code was spent."""
+    backup = _backup_form(code or "")
+    if backup is not None:
+        if not await repo.spend_backup_code(db, admin.id, _digest(backup), datetime.now(UTC)):
+            await password_guard.fail(db, admin, AdminInvalidCredentialsError, on_lock)
+        return True
+    step = totp.verify(admin.totp_secret or "", code or "", admin.totp_last_step)
+    if step is None:
+        await password_guard.fail(db, admin, AdminInvalidCredentialsError, on_lock)
+    admin.totp_last_step = step
+    return False
 
 
 # -- passwords ------------------------------------------------------------------------------
@@ -356,7 +420,8 @@ async def forgot_password(db: AsyncSession, email: str) -> None:
 
 
 async def reset_password(db: AsyncSession, raw_token: str, new_password: str) -> None:
-    """Needs the emailed link; the authenticator is still required to sign in afterwards."""
+    """Needs the emailed link. An admin with the authenticator on still needs a code (or a
+    backup code) to sign in afterwards."""
     now = datetime.now(UTC)
     row = await repo.consume_token(db, _digest(raw_token), PASSWORD_RESET, now)
     if row is None or row.admin_id is None:
@@ -393,7 +458,9 @@ async def regenerate_backup_codes(
     db: AsyncSession, admin: Admin, password: str, code: str
 ) -> list[str]:
     """Needs the password and a current authenticator code (a backup code will not do: this is
-    how you replace them)."""
+    how you replace them). An admin without the authenticator has no backup codes."""
+    if admin.totp_confirmed_at is None:
+        raise AdminMfaNotEnabledError()
     await _check_password_only(db, admin, password)
     step = totp.verify(admin.totp_secret or "", code, admin.totp_last_step)
     if step is None:
@@ -409,10 +476,14 @@ async def regenerate_backup_codes(
 
 
 async def login(
-    db: AsyncSession, email: str, password: str, code: str, client: ClientInfo | None = None
+    db: AsyncSession,
+    email: str,
+    password: str,
+    code: str | None,
+    client: ClientInfo | None = None,
 ) -> LoginResult:
     admin = await repo.get_by_email(db, email)
-    if admin is None or admin.status == DISABLED or not admin.totp_secret:
+    if admin is None or admin.status == DISABLED:
         await _burn(password)
         raise AdminInvalidCredentialsError()
     try:
@@ -425,20 +496,10 @@ async def login(
 
     if not await averify_password(admin.password_hash, password):
         await password_guard.fail(db, admin, AdminInvalidCredentialsError, on_lock)
-    now = datetime.now(UTC)
-    backup = _backup_form(code)
     used_backup = False
-    if backup is not None:
-        used_backup = await repo.spend_backup_code(db, admin.id, _digest(backup), now)
-        if not used_backup:
-            await password_guard.fail(db, admin, AdminInvalidCredentialsError, on_lock)
-    else:
-        step = totp.verify(admin.totp_secret, code, admin.totp_last_step)
-        if step is None:
-            await password_guard.fail(db, admin, AdminInvalidCredentialsError, on_lock)
-        admin.totp_last_step = step
-    first_activation = admin.status == PENDING_MFA
-    admin.status = ACTIVE  # the first valid code proves the authenticator is set up
+    if admin.totp_confirmed_at is not None:  # an unconfirmed setup is never asked for
+        used_backup = await _check_second_factor(db, admin, code, on_lock)
+    now = datetime.now(UTC)
     admin.last_login_at = now
     password_guard.clear(admin)
     await repo.save(db, admin)
@@ -452,8 +513,7 @@ async def login(
         device=(client.device if client else None),
     )
     await _announce_device(db, admin, client)
-    backup_codes = await issue_backup_codes(db, admin) if first_activation else []
-    remaining = len(backup_codes) or await repo.count_backup_codes(db, admin.id)
+    remaining = await repo.count_backup_codes(db, admin.id)
     if used_backup:
         await dispatch.enqueue_admin_email(
             db,
@@ -463,7 +523,7 @@ async def login(
             to_name=admin.name,
             remaining=remaining,
         )
-    return LoginResult(admin, tokens, backup_codes, remaining)
+    return LoginResult(admin, tokens, remaining)
 
 
 async def _announce_device(db: AsyncSession, admin: Admin, client: ClientInfo | None) -> None:

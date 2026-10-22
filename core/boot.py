@@ -155,7 +155,10 @@ def advisories(env: Mapping[str, str]) -> list[str]:
             "behind a proxy is the proxy itself, and the per-address card limit is switched off"
         )
     if is_production(env) and not _get(env, "ADMIN_ALLOWED_IPS"):
-        out.append("ADMIN_ALLOWED_IPS is not set: the admin API accepts any network")
+        out.append(
+            "ADMIN_ALLOWED_IPS is not set: the admin API accepts any network, and an admin "
+            "without the authenticator switched on is protected by their password alone"
+        )
     if is_production(env) and _get(env, "FLUTTERWAVE_SANDBOX_SCENARIO_KEY"):
         out.append("FLUTTERWAVE_SANDBOX_SCENARIO_KEY is set and ignored in production")
     return out

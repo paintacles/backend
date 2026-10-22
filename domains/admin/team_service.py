@@ -14,7 +14,7 @@ from domains.admin.errors import (
     TeamRuleError,
     UnconfirmedError,
 )
-from domains.admin.models import ACTIVE, DISABLED, INVITE, OWNER, PENDING_MFA, Admin, AdminToken
+from domains.admin.models import ACTIVE, DISABLED, INVITE, OWNER, Admin, AdminToken
 
 
 def need_confirmation(confirmed: bool) -> None:
@@ -106,8 +106,7 @@ async def enable(
     target = await _target(db, target_id)
     if target.status != DISABLED:
         return target
-    # Someone who never completed their first sign-in goes back to setting up the authenticator.
-    target.status = ACTIVE if target.totp_last_step is not None else PENDING_MFA
+    target.status = ACTIVE
     await repo.save(db, target)
     await audit.record(db, actor, "admin_enabled", "admin", target.id, reason=reason)
     return target
@@ -120,7 +119,7 @@ async def reset_mfa(
     target = await _target(db, target_id)
     if target.status == DISABLED:
         raise TeamRuleError("admin_disabled", "Enable the admin first")
-    await auth_service.send_mfa_setup(db, target)
+    await auth_service.reset_mfa(db, target)
     await audit.record(db, actor, "mfa_reset", "admin", target.id, reason=reason)
     return target
 
