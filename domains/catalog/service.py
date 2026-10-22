@@ -338,15 +338,34 @@ async def _with_images(db: AsyncSession, *collections: Collection) -> None:
         collection.card, collection.banner = card_view, banner_view
 
 
-async def _with_counts(db: AsyncSession, *collections: Collection) -> None:
+async def _product_counts(
+    db: AsyncSession, collections: list[Collection], status: ProductStatus | None
+) -> dict[UUID, int]:
+    """Real product counts, rule matches included: the collection's own membership clause,
+    the one every read uses, summed in a single query."""
+    dialect, now = _dialect(db), datetime.now(UTC)
+    return await repository.product_counts(
+        db, {c.id: membership_clause(c, dialect, now) for c in collections}, status
+    )
+
+
+async def _with_counts(
+    db: AsyncSession,
+    *collections: Collection,
+    status: ProductStatus | None = None,
+    counts: dict[UUID, int] | None = None,
+) -> None:
     """Stamp each collection with its pinned-member count (which also decides its kind), its
-    exclusion count and the pictures to show."""
+    exclusion count, its real product count (of products in `status`; every status when None)
+    and the pictures to show. `counts` are real product counts the caller already has."""
     ids = [c.id for c in collections]
     pinned = await repository.member_counts(db, ids)
     excluded = await repository.exclusion_counts(db, ids)
+    shown = counts if counts is not None else await _product_counts(db, list(collections), status)
     for collection in collections:
         collection.member_count = pinned.get(collection.id, 0)
         collection.exclusion_count = excluded.get(collection.id, 0)
+        collection.product_count = shown.get(collection.id, 0)
     await _with_images(db, *collections)
 
 
@@ -411,32 +430,55 @@ async def create_collection(db: AsyncSession, data: CollectionCreate) -> Collect
     await repository.save(db, collection)
     collection.member_count = 0
     collection.exclusion_count = 0
+    collection.product_count = 0
     return collection
 
 
 async def list_collections(
-    db: AsyncSession, page: int, page_size: int
+    db: AsyncSession, page: int, page_size: int, *, public: bool = False
 ) -> tuple[list[Collection], int]:
-    items, total = await repository.list_collections(db, page_size, (page - 1) * page_size)
-    await _with_counts(db, *items)
-    return items, total
+    """The collections, newest first. Staff see all of them. The public sees only those with at
+    least one active product, so the total and the pages count what the public can see; which
+    are empty is decided over all of them in one query before paging."""
+    if not public:
+        items, total = await repository.list_collections(db, page_size, (page - 1) * page_size)
+        await _with_counts(db, *items)
+        return items, total
+    everything = await repository.all_collections(db)
+    counts = await _product_counts(db, everything, ProductStatus.ACTIVE)
+    visible = [c for c in everything if counts[c.id] > 0]
+    start = (page - 1) * page_size
+    items = visible[start : start + page_size]
+    await _with_counts(db, *items, status=ProductStatus.ACTIVE, counts=counts)
+    return items, len(visible)
 
 
-async def get_collection(db: AsyncSession, collection_id: UUID) -> Collection:
-    collection = await repository.get_collection(db, collection_id)
-    if collection is None:
-        raise CollectionNotFoundError(collection_id)
-    await _with_counts(db, collection)
+async def _visible(db: AsyncSession, collection: Collection, public: bool) -> Collection:
+    """Stamp the counts; to the public a collection with no active product does not exist."""
+    status = ProductStatus.ACTIVE if public else None
+    await _with_counts(db, collection, status=status)
+    if public and collection.product_count == 0:
+        raise CollectionNotFoundError(collection.id)
     return collection
 
 
-async def get_collection_by_handle(db: AsyncSession, handle: str) -> Collection:
+async def get_collection(
+    db: AsyncSession, collection_id: UUID, *, public: bool = False
+) -> Collection:
+    collection = await repository.get_collection(db, collection_id)
+    if collection is None:
+        raise CollectionNotFoundError(collection_id)
+    return await _visible(db, collection, public)
+
+
+async def get_collection_by_handle(
+    db: AsyncSession, handle: str, *, public: bool = False
+) -> Collection:
     uid = handles.parse_uid(handle)
     collection = await repository.get_collection_by_uid(db, uid) if uid else None
     if collection is None:
         raise CollectionNotFoundError(handle)
-    await _with_counts(db, collection)
-    return collection
+    return await _visible(db, collection, public)
 
 
 async def _locked_collection(db: AsyncSession, collection_id: UUID) -> Collection:
