@@ -22210,6 +22210,14 @@
               }
             ],
             "title": "Thumbhash"
+          },
+          "variant_ids": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "title": "Variant Ids"
           }
         },
         "type": "object",
