@@ -10,7 +10,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from core.config import DATABASE_URL, DB_CONNECT_ARGS
 
-engine = create_async_engine(DATABASE_URL, pool_pre_ping=True, connect_args=DB_CONNECT_ARGS)
+# hide_parameters: a failed statement's error text (which the logs now carry) names the SQL but
+# not the values bound to it, so emails and addresses stay out of the log.
+engine = create_async_engine(
+    DATABASE_URL, pool_pre_ping=True, connect_args=DB_CONNECT_ARGS, hide_parameters=True
+)
 async_session_factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
 
