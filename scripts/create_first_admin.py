@@ -5,10 +5,15 @@ here, by someone with access to the database. Everyone after that is invited fro
 
 Usage (DATABASE_URL, SECRET_KEY and PII_ENCRYPTION_KEYS must be set, as for the app):
 
-    .venv/bin/python scripts/create_first_admin.py --email you@example.com --name "Your Name"
-        prompts for a password (14+ characters), then prints the authenticator secret ONCE.
+    .venv/bin/python scripts/create_first_admin.py
+        in a terminal, asks for the email, name and password (14+ characters), then prints the
+        authenticator secret ONCE. --email and --name skip their questions.
         Add it to an authenticator app, then sign in with email + password + the 6-digit code.
         Set ADMIN_BOOTSTRAP_PASSWORD to skip the prompt (provisioning), and unset it afterwards.
+
+    .venv/bin/python scripts/create_first_admin.py --email you@example.com --name "Your Name"
+        the same without the email and name questions; still asks for the password,
+        then prints the authenticator secret ONCE.
 
     .venv/bin/python scripts/create_first_admin.py --reset-mfa you@example.com
         a new authenticator secret for an admin who lost theirs (signs them out)
@@ -55,7 +60,21 @@ def _password() -> str:
     return first
 
 
+def _ask(label: str, given: str | None) -> str:
+    """The flag's value, else a question. Without a terminal there is nobody to ask."""
+    if given:
+        return given
+    if not sys.stdin.isatty():
+        raise bootstrap.BootstrapError(
+            "give --email and --name (or --reset-mfa / --unlock), or run it in a terminal"
+        )
+    return input(f"{label}: ").strip()
+
+
 async def run(args: argparse.Namespace) -> None:
+    creating = not (args.reset_mfa or args.unlock)
+    email = _ask("Email", args.email) if creating else ""
+    name = _ask("Name", args.name) if creating else ""
     async with async_session_factory() as db:
         if args.reset_mfa:
             _show(await bootstrap.reset_mfa(db, args.reset_mfa))
@@ -63,11 +82,7 @@ async def run(args: argparse.Namespace) -> None:
             await bootstrap.unlock(db, args.unlock)
             print(f"Unlocked {args.unlock}.")
         else:
-            if not (args.email and args.name):
-                raise bootstrap.BootstrapError(
-                    "give --email and --name (or --reset-mfa / --unlock)"
-                )
-            _show(await bootstrap.create_first_owner(db, args.email, args.name, _password()))
+            _show(await bootstrap.create_first_owner(db, email, name, _password()))
         await db.commit()
 
 
