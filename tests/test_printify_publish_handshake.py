@@ -8,6 +8,7 @@ the event, so every dashboard publish hung and quietly reverted.
 
 import json
 import uuid
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -50,6 +51,20 @@ async def _post(client, body: dict) -> object:
         content=json.dumps(body).encode(),
         headers=HEADERS,
     )
+
+
+async def _run_queued(db) -> dict:
+    """What `/internal/tasks/pull` does every minute: run the due outbox rows."""
+    from workers.runner import run_pulled
+
+    return await run_pulled(db, worker_id="test-pull", limit=10)
+
+
+async def _publish(client, db, body: dict) -> object:
+    """Deliver the webhook, then run the handshake it queued, as the task runner would."""
+    r = await _post(client, body)
+    await _run_queued(db)
+    return r
 
 
 class _Handshake:
@@ -181,7 +196,7 @@ async def test_started_imports_an_unknown_product_then_confirms_succeeded(
 
     monkeypatch.setattr(printify_sync, "sync_artwork", fake_sync_artwork)
 
-    r = await _post(client, started_event(pid=raw["id"]))
+    r = await _publish(client, db, started_event(pid=raw["id"]))
     assert r.status_code == 202
     products = (await db.execute(select(Product))).scalars().all()
     assert len(products) == 1
@@ -201,7 +216,7 @@ async def test_started_reports_an_unimportable_product(client, db, raw, serve):
     handshake = serve(
         {**raw, "variants": [{**raw["variants"][0], "price": 0}]}
     )  # no positive price
-    r = await _post(client, started_event(pid=raw["id"]))
+    r = await _publish(client, db, started_event(pid=raw["id"]))
     assert r.status_code == 202
     assert handshake.failed and handshake.failed[0][0] == raw["id"]
     assert handshake.failed[0][1].startswith("import rejected: ")
@@ -230,7 +245,7 @@ async def test_started_refuses_when_not_sellable(client, db, serve, no_refresh):
     assert rp.status_code == 201, rp.text[:200]
     local_id = rp.json()["id"]  # no provider mapping: the readiness gate will refuse
     await _link(db, local_id, "6112337")
-    r = await _post(client, started_event())
+    r = await _publish(client, db, started_event())
     assert r.status_code == 202
     assert handshake.failed and handshake.failed[0][0] == "6112337"
     assert "not sellable" in handshake.failed[0][1]
@@ -247,7 +262,7 @@ async def test_started_activates_and_confirms_succeeded(client, db, serve, no_re
     handshake = serve()
     _admin, headers = await add_admin(db)
     local_id = await _make_draft(db, client, headers)
-    r = await _post(client, started_event())
+    r = await _publish(client, db, started_event())
     assert r.status_code == 202
     product = await repository.get_product(db, uuid.UUID(local_id))
     # the draft went live through the storefront's own publish gates, and
@@ -320,7 +335,7 @@ async def test_started_rewires_empty_print_files_then_activates(
         m.print_files = {"urls": []}
     await db.flush()
 
-    r = await _post(client, started_event(pid=raw["id"]))
+    r = await _publish(client, db, started_event(pid=raw["id"]))
     assert r.status_code == 202
     product = (await db.execute(select(Product))).scalars().one()
     assert product.status == ProductStatus.ACTIVE  # the gate passed once files were wired
@@ -352,7 +367,7 @@ async def test_started_for_an_active_product_confirms_succeeded_unchanged(
     product = await repository.get_product(db, uuid.UUID(local_id))
     product.status = ProductStatus.ACTIVE  # already live; the handshake must still be closed
     await db.flush()
-    r = await _post(client, started_event())
+    r = await _publish(client, db, started_event())
     assert r.status_code == 202
     assert handshake.succeeded == [
         ("6112337", {"id": local_id, "handle": product.uid}),
@@ -399,7 +414,7 @@ async def test_started_unexpected_error_refuses_the_publish_and_rolls_back(
         raise KeyError("blueprint_id")
 
     monkeypatch.setattr("domains.admin.service.printify_import", _boom)
-    r = await _post(client, started_event(pid=raw["id"]))
+    r = await _publish(client, db, started_event(pid=raw["id"]))
     assert r.status_code == 202  # a 5xx would be retried, then block the webhook for an hour
     assert handshake.succeeded == []
     assert handshake.failed == [(raw["id"], "channel error: KeyError")]
@@ -407,7 +422,9 @@ async def test_started_unexpected_error_refuses_the_publish_and_rolls_back(
     assert (await db.execute(select(func.count()).select_from(Product))).scalar_one() == 0
 
 
-async def test_started_provider_failure_still_asks_for_a_retry(client, db, raw, serve, monkeypatch):
+async def test_started_provider_failure_retries_later_without_deciding(
+    client, db, raw, serve, monkeypatch
+):
     from shared.providers import ProviderError
 
     handshake = serve(raw)
@@ -416,6 +433,145 @@ async def test_started_provider_failure_still_asks_for_a_retry(client, db, raw, 
         raise ProviderError("503: printify is down")
 
     monkeypatch.setattr("domains.admin.service.printify_import", _down)
-    with pytest.raises(ProviderError):
-        await _post(client, started_event(pid=raw["id"]))
+    r = await _publish(client, db, started_event(pid=raw["id"]))
+    assert r.status_code == 202
     assert handshake.succeeded == [] and handshake.failed == []  # nothing was decided
+    retry = (
+        (
+            await db.execute(
+                select(TaskOutbox).where(
+                    TaskOutbox.task_name == "sync.printify_publish",
+                    TaskOutbox.status == OutboxStatus.PENDING,
+                )
+            )
+        )
+        .scalars()
+        .one()
+    )
+    assert retry.payload == {"printify_product_id": raw["id"], "attempt": 2}
+    assert retry.run_at.replace(tzinfo=None) > datetime.now(UTC).replace(tzinfo=None)
+
+
+async def test_started_gives_up_after_the_last_attempt(db, raw, serve, monkeypatch):
+    from shared.providers import ProviderError
+    from workers.tasks.sync import PUBLISH_ATTEMPTS, run_printify_publish
+
+    serve(raw)
+
+    async def _down(db, *args, **kwargs):
+        raise ProviderError("503: printify is down")
+
+    monkeypatch.setattr("domains.admin.service.printify_import", _down)
+    with pytest.raises(ProviderError):  # the runner dead-letters it for an operator
+        await run_printify_publish(db, raw["id"], attempt=PUBLISH_ATTEMPTS)
+
+
+async def test_started_rate_limit_waits_as_long_as_printify_asks(db, raw, serve, monkeypatch):
+    from shared.providers import ProviderRateLimited
+    from workers.tasks.sync import run_printify_publish
+
+    serve(raw)
+
+    async def _busy(db, *args, **kwargs):
+        raise ProviderRateLimited(90.0)
+
+    monkeypatch.setattr("domains.admin.service.printify_import", _busy)
+    report = await run_printify_publish(db, raw["id"])
+    assert report == {"retry_in_seconds": 90.0, "attempt": 1}
+
+
+# --- the webhook answers at once; the handshake runs as a task ---------------------
+
+
+async def test_started_answers_at_once_and_queues_one_handshake_per_product(client, db, raw, serve):
+    handshake = serve(raw)
+    first = await _post(client, started_event(event_id="e-a", pid=raw["id"]))
+    again = await _post(client, started_event(event_id="e-b", pid=raw["id"]))
+    assert first.status_code == again.status_code == 202
+    # Nothing is decided inside the webhook: Printify waits for the task's answer.
+    assert handshake.succeeded == [] and handshake.failed == []
+    assert (await db.execute(select(func.count()).select_from(Product))).scalar_one() == 0
+    queued = (
+        (
+            await db.execute(
+                select(TaskOutbox).where(TaskOutbox.task_name == "sync.printify_publish")
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert [row.payload for row in queued] == [{"printify_product_id": raw["id"]}]
+
+
+async def test_a_redelivery_that_loses_the_race_is_acknowledged_not_a_500(
+    client, db, raw, serve, monkeypatch
+):
+    """The second delivery checked for duplicates while the first was still in flight, so it
+    saw nothing, then found the event id taken when it tried to record it."""
+    from domains.webhooks import repository as webhooks_repository
+
+    serve(raw)
+    body = started_event(event_id="e-race", pid=raw["id"])
+    assert (await _post(client, body)).status_code == 202
+
+    async def _in_flight(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(webhooks_repository, "get_event", _in_flight)
+    r = await _post(client, body)
+    assert r.status_code == 202 and r.json() == {"applied": False, "note": "duplicate acknowledged"}
+
+
+async def test_recording_an_event_twice_keeps_the_session_usable(db):
+    from domains.webhooks import repository as webhooks_repository
+
+    first = await webhooks_repository.record(db, "printify", "e-twice", applied=True)
+    assert first is not None
+    assert await webhooks_repository.record(db, "printify", "e-twice", applied=True) is None
+    # The failed insert rolled back to its savepoint only: the transaction goes on.
+    assert await webhooks_repository.get_event(db, "printify", "e-twice") is not None
+
+
+# --- the handshake's cost does not grow with the variants ---------------------------
+
+
+async def test_mirroring_a_large_product_takes_a_bounded_number_of_queries(
+    db, raw, serve, monkeypatch
+):
+    """In production every statement is a network round trip. A 91-variant tee took 960 of
+    them (83 seconds, past Printify's wait) while mappings, artwork lookups and stock levels
+    were written one variant at a time; batched, the count no longer grows with the variants."""
+    from sqlalchemy import event
+
+    from domains.catalog import printify_sync
+    from shared.storage import r2
+    from tests.imagefiles import png
+    from workers.tasks.sync import run_printify_publish
+
+    handshake = serve(raw)
+    artwork = png()
+
+    async def _fetch(url, declared):
+        return artwork, "image/png"
+
+    async def _put(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(printify_sync, "_fetch_artwork", _fetch)
+    monkeypatch.setattr(r2, "aput_bytes", _put)
+    monkeypatch.setattr(r2, "public_url", lambda key: f"https://cdn.example/{key}")
+    statements: list[str] = []
+    engine = db.bind.sync_engine
+
+    def _count(conn, cursor, statement, *args):
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", _count)
+    try:
+        await run_printify_publish(db, raw["id"])
+    finally:
+        event.remove(engine, "before_cursor_execute", _count)
+    assert sum(v["is_enabled"] for v in raw["variants"]) == 100
+    assert handshake.failed == [] and len(handshake.succeeded) == 1
+    # 64 today; any per-variant loop adds at least another 100.
+    assert len(statements) <= 100, f"{len(statements)} statements for 100 variants"

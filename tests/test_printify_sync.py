@@ -272,9 +272,25 @@ async def test_publish_succeeded_enqueues_refresh(db, monkeypatch, raw):
         db, "printify", _publish_body("product:publish:started"), actor="test"
     )
     assert applied is True
-    # started now closes the handshake instead of hanging: the product is found, the
-    # content refresh wires nothing (no artwork was ever stored — maps stay empty),
-    # and the readiness gate refuses, so the publish is reported as failed
+    # started answers at once and queues the handshake; nothing is reported yet
+    assert recorded == []
+    queued = (
+        (
+            await db.execute(
+                select(TaskOutbox).where(TaskOutbox.task_name == "sync.printify_publish")
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert [row.payload for row in queued] == [{"printify_product_id": raw["id"]}]
+
+    # The task closes it: the product is found, the content refresh wires nothing (no
+    # artwork was ever stored, so the maps stay empty) and the readiness gate refuses,
+    # so the publish is reported as failed instead of hanging.
+    from workers.tasks.sync import run_printify_publish
+
+    await run_printify_publish(db, **queued[0].payload)
     assert len(recorded) == 1
     pid, reason = recorded[0]
     assert pid == raw["id"]
@@ -284,7 +300,7 @@ async def test_publish_succeeded_enqueues_refresh(db, monkeypatch, raw):
         .select_from(TaskOutbox)
         .where(TaskOutbox.task_name == "sync.printify_refresh")
     )
-    assert n == 1  # started closes the handshake, enqueues nothing
+    assert n == 1  # the handshake itself queues no refresh
 
 
 async def test_runner_executes_queued_refresh(db, monkeypatch, raw):
@@ -348,3 +364,29 @@ async def test_imported_products_get_a_clean_slug_and_a_uid(db, raw):
     first, _ = await printify_sync.import_printify_product(db, raw, None)
     assert first.slug == printify_sync.slug_for(first.title)
     assert first.handle == f"{first.slug}-{first.uid}" and len(first.uid) == 8
+
+
+async def test_refresh_drops_a_mockup_the_provider_removed(db, raw):
+    """Republishing after a mockup was removed in Printify deletes its image row. The
+    deleted row must also leave `product.images`, or saving the product cascades onto
+    it and the whole sync fails ("Instance ... has been deleted")."""
+    from domains.catalog import service as catalog_service
+
+    product, _ = await printify_sync.import_printify_product(db, raw, None)
+    dropped = printify_sync._pick_sync_images(printify_sync.normalize_product(raw, None)["images"])[
+        0
+    ]["mockup_id"]
+    changed = json.loads(json.dumps(raw))
+    changed["images"] = [i for i in changed["images"] if str(i.get("mockup_id")) != dropped]
+
+    fresh = await catalog_service.get_by_id(db, product.id, for_update=True)
+    report = await printify_sync.apply_content_sync(db, fresh, changed, None)
+
+    assert report["unchanged"] is False
+    assert dropped not in {i.alt for i in fresh.images}
+    reloaded = await catalog_service.get_by_id(db, product.id)
+    assert dropped not in {i.alt for i in reloaded.images}
+    wanted = printify_sync._pick_sync_images(
+        printify_sync.normalize_product(changed, None)["images"]
+    )
+    assert {i.alt for i in reloaded.images} == {img["mockup_id"] for img in wanted}

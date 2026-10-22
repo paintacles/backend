@@ -664,21 +664,38 @@ async def _ensure_maps(db: AsyncSession, product: Product, norm: dict) -> int:
     provider refs current. The artwork flow owns `print_files`: existing rows
     never have them overwritten, only `provider_refs` is refreshed."""
     from domains.fulfillment import repository as fulfillment_repo
+    from domains.fulfillment.models import ProviderVariantMap
 
-    created = 0
+    mapped: list[tuple[Variant, str]] = []
     for variant in product.variants:
         attrs = variant.attributes or {}
-        if attrs.get("provider") != "printify" or not attrs.get("provider_variant_id"):
-            continue
-        refs = _variant_refs(norm, attrs["provider_variant_id"])
-        existing = await fulfillment_repo.get_map(db, variant.id, "printify")
-        if existing is None:
-            await fulfillment_repo.upsert_map(
-                db, variant.id, "printify", attrs["provider_variant_id"], {"urls": []}, refs
+        if attrs.get("provider") == "printify" and attrs.get("provider_variant_id"):
+            mapped.append((variant, str(attrs["provider_variant_id"])))
+    # One read for every mapping and one flush for every write. A lookup, an insert and a
+    # refresh per variant made a 91-variant publish run past Printify's webhook timeout.
+    existing = {
+        row.variant_id: row
+        for row in await fulfillment_repo.list_maps(db, [variant.id for variant, _ in mapped])
+        if row.provider == "printify"
+    }
+    created = 0
+    for variant, provider_variant_id in mapped:
+        refs = _variant_refs(norm, provider_variant_id)
+        row = existing.get(variant.id)
+        if row is None:
+            db.add(
+                ProviderVariantMap(
+                    variant_id=variant.id,
+                    provider="printify",
+                    provider_variant_id=provider_variant_id,
+                    print_files={"urls": []},
+                    provider_refs=refs,
+                )
             )
             created += 1
-        else:
-            await fulfillment_repo.set_refs(db, existing, refs)
+        elif (row.provider_refs or {}) != refs:
+            row.provider_refs = refs
+    await db.flush()
     await _queue_shipping_sync(db, norm)
     return created
 
@@ -708,6 +725,8 @@ async def wire_print_files(db: AsyncSession, product: Product) -> int:
     # would run outside greenlet context.
     result = await db.execute(select(Variant.id).where(Variant.product_id == product.id))
     maps = await fulfillment_repo.list_maps(db, list(result.scalars()))
+    # Every variant prints on the same few positions: look each one's file up once.
+    current: dict[str, object] = {}
     wired = 0
     for map_row in maps:
         if map_row.provider != "printify" or (map_row.print_files or {}).get("urls"):
@@ -717,9 +736,12 @@ async def wire_print_files(db: AsyncSession, product: Product) -> int:
             continue
         urls: list[str] = []
         for position in positions:
-            asset = await artwork_service.latest_for_placement(
-                db, product.id, _placement_name(position)
-            )
+            placement = _placement_name(position)
+            if placement not in current:
+                current[placement] = await artwork_service.latest_for_placement(
+                    db, product.id, placement
+                )
+            asset = current[placement]
             if asset is None:
                 urls = []  # cannot order a surface whose file we do not hold
                 break
@@ -983,7 +1005,9 @@ async def _reconcile_images(
             touched += 1
     for row in managed:
         if (row.alt or "") not in set(wanted):
-            await db.delete(row)
+            # Through the collection (delete-orphan), not db.delete(): a deleted row left in
+            # `product.images` makes the product's next save cascade onto it and fail.
+            product.images.remove(row)
             touched += 1
     if touched:
         await db.flush()
