@@ -3,12 +3,19 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from domains.customers.models import Customer
-from domains.orders.models import Cart, CartItem, CartStatus, Order, OrderEvent
+from domains.orders.models import (
+    Cart,
+    CartItem,
+    CartStatus,
+    GiftRecipientRecord,
+    Order,
+    OrderEvent,
+)
 from shared.audit import check_actor
 
 _ORDER_DETAIL = (
@@ -225,3 +232,11 @@ async def record_event(
     db.add(event)
     await db.flush()
     return event
+
+
+async def purge_gift_records(db: AsyncSession, now: datetime) -> int:
+    """Delete gift recipient audit records past their `expires_at`."""
+    result = await db.execute(
+        delete(GiftRecipientRecord).where(GiftRecipientRecord.expires_at < now)
+    )
+    return result.rowcount or 0

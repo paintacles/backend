@@ -193,7 +193,7 @@ Each template has a **category**. Mandatory categories are never affected by a c
 | `charge_returned` | `order_money` | yes | An unexpected charge is being returned |
 | `order_shipped`, `order_delivered` | `order_updates` | **no** | Fulfillment reports shipped, delivered |
 | `account_verify_email`, `account_password_reset`, `account_password_changed`, `account_confirm_email_change`, `account_email_change_requested`, `account_email_changed`, `account_locked`, `account_data_exported`, `account_deleted` | `account_security` | yes | The matching account event |
-| `gift_check_in` | `gifts` | yes (a gift's recipient has no account or preferences) | Once, about 24 hours after a gift order is delivered, to the recipient email the sender gave. Asks "Have you received your gift?"; no prices, order number, address, message, marketing or sender name, and nothing follows it. The address is deleted as it is sent |
+| `gift_check_in` | `gifts` | yes (a gift's recipient has no account or preferences) | Once, about 24 hours after a gift order is delivered, to the recipient email the sender gave. Asks "Have you received your gift?"; no prices, order number, address, message, marketing or sender name, and nothing follows it. The address leaves the order as it is sent and is kept in an audit record for `GIFT_AUDIT_DAYS` (90) days, which the email states |
 | `admin_invite`, `admin_mfa_reset`, `admin_password_reset`, `admin_password_changed`, `admin_new_signin`, `admin_backup_code_used`, `admin_gift_paid`, `admin_gift_waiting` | `admin` | yes (staff only) | The matching admin event |
 
 | `wishlist_digest` | `wishlist_alerts` | **no** | Saturdays, when saved items are back in stock (wishlist.md) |

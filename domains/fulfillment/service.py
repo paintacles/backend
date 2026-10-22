@@ -15,7 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from core.config import gift_recipient_delay_hours
+from core.config import gift_audit_days, gift_recipient_delay_hours
 from core.crypto import decrypt_field
 from core.logging import get_logger
 from domains.fulfillment import repository
@@ -421,8 +421,8 @@ async def _schedule_gift_check_in(db: AsyncSession, order_id: UUID) -> None:
 
 
 async def send_gift_check_in(db: AsyncSession, order_id: UUID) -> str:
-    """Send the recipient their one "have you received your gift?" email, then drop their
-    address. Returns `sent`, `skipped` when the address is suppressed (it is dropped), or
+    """Send the recipient their one "have you received your gift?" email, then move their
+    address off the order into its audit record. Returns `sent`, `skipped` when the address is suppressed (it is dropped), or
     `noop` when there is nobody to write to (no address, the order was cancelled or refunded,
     the gift is not delivered).
 
@@ -438,7 +438,7 @@ async def send_gift_check_in(db: AsyncSession, order_id: UUID) -> str:
     if not order.is_gift or not address:
         return "noop"
     if order.status in (OrderStatus.CANCELLED, OrderStatus.REFUNDED):
-        await _forget_gift_email_locked(db, order_id)
+        await _forget_gift_email_locked(db, order_id, order.status.value)
         return "noop"
     shipment = await repository.get_for_order(db, order_id)
     if shipment is None or shipment.status != FulfillmentStatus.DELIVERED:
@@ -447,10 +447,10 @@ async def send_gift_check_in(db: AsyncSession, order_id: UUID) -> str:
         db, template="gift_check_in", to_email=address, customer_id=None
     )
     if skip is not None:
-        await _forget_gift_email_locked(db, order_id)
+        await _forget_gift_email_locked(db, order_id, "suppressed")
         return "skipped"
     name = order.gift_recipient_name or ""
-    subject, html, text = render("gift_check_in", {"name": name})
+    subject, html, text = render("gift_check_in", {"name": name, "keep_days": gift_audit_days()})
     port = notifier_from_env()
     try:
         await notify_service.send_email(
@@ -465,23 +465,23 @@ async def send_gift_check_in(db: AsyncSession, order_id: UUID) -> str:
         )
     finally:
         await port.aclose()
-    await _forget_gift_email_locked(db, order_id)
+    await _forget_gift_email_locked(db, order_id, "sent")
     return "sent"
 
 
-async def _forget_gift_email_locked(db: AsyncSession, order_id: UUID) -> bool:
-    """Drop the recipient's address under the order's row lock. False when it was already
-    gone."""
+async def _forget_gift_email_locked(db: AsyncSession, order_id: UUID, reason: str) -> bool:
+    """Move the recipient's address off the order (into its audit record) under the order's
+    row lock. False when it was already gone."""
     order = await _load_order(db, order_id, lock=True)
     if not order.gift_recipient_email:
         return False
-    await orders_service.forget_recipient_email(db, order)
+    await orders_service.forget_recipient_email(db, order, reason)
     return True
 
 
 async def forget_gift_email(db: AsyncSession, order_id: UUID) -> str:
     """The expiry: drop the recipient's address if it was never used."""
-    return "forgotten" if await _forget_gift_email_locked(db, order_id) else "noop"
+    return "forgotten" if await _forget_gift_email_locked(db, order_id, "expired") else "noop"
 
 
 async def release_due(

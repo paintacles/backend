@@ -73,7 +73,7 @@ only a clock: it knows when each route is due and calls it. All the real work ha
 
 | Job id | Group | Schedule (UTC) | Importance | If it stops |
 |---|---|---|---|---|
-| `tasks-pull` | Core | every minute | **Critical** | No queued email is sent; paid orders are not released to print on time; owners are not reminded of waiting gifts; gift recipients' addresses are kept past their deletion date. |
+| `tasks-pull` | Core | every minute | **Critical** | No queued email is sent; paid orders are not released to print on time; owners are not reminded of waiting gifts; gift recipients' addresses stay on orders past their keep period. |
 | `health` | Health | every 5 min | Monitoring | Nothing breaks; you lose the "is the API up" signal. |
 | `ready` | Health | every 5 min | Monitoring | Nothing breaks; you lose the "can it reach its database" signal. |
 | `release-held-orders` | Orders and fulfilment | every 15 min | **Critical** (backstop) | A lost release task leaves a paid order unprinted. |
@@ -91,7 +91,7 @@ only a clock: it knows when each route is due and calls it. All the real work ha
 | `review-aggregates` | Customer messages | daily 04:15 | Low | A wrong rating counter is not repaired. |
 | `wishlist-digest` | Customer messages | Saturdays, :20 past each hour 10 to 15 | Low | The weekly back-in-stock email is skipped. |
 | `expire-promotions` | Customer messages | daily 04:45 | Low | Ended promotions keep an "active" status (customers already see them as archived). |
-| `purge-outbox` | Maintenance | daily 04:00 | Low | Old data piles up; nothing breaks quickly. |
+| `purge-outbox` | Maintenance | daily 04:00 | Low | Old data piles up, and gift recipient addresses are kept past their 90-day audit period; nothing breaks quickly. |
 | `prune-visits` | Maintenance | daily 04:40 | Low | Old visit tallies are kept longer than the retention window. |
 
 **If the cron budget ever has to be cut, keep these three:** `tasks-pull`, `release-held-orders`,
@@ -112,10 +112,10 @@ For every job: the request is `POST /internal/sync/<id>` unless stated, with `X-
     after its refund hold ended (outcome `sent`, `noop`, or `skipped` when no owner address could
     be written to).
   - `gift.recipient_check_in`: sends a gift's recipient their one email a day after delivery, then
-    deletes their address.
-  - `gift.forget_recipient_email`: deletes a recipient's address that was never used, once its keep
-    period ends. This is a privacy deletion: if `tasks-pull` stops, addresses are kept past the date
-    we promised to delete them.
+    moves their address off the order into its 90-day audit record.
+  - `gift.forget_recipient_email`: moves a recipient's address that was never used off the order
+    (into the same audit record) once its keep period ends. If `tasks-pull` stops, addresses stay on
+    orders past that date.
 - **Why every minute:** the production hold ends at an exact minute and customers expect emails
   quickly. Calling it less often makes holds end late.
 - **Response:** `{"executed": 3, "failed": 0}`. `executed` is how many tasks ran; `failed` how many
@@ -263,8 +263,11 @@ them.
 - **What it does:** daily clean-up of data that should not be kept: finished outbox rows older than
   14 days (they hold rendered emails, some with live links), anonymous search-term counts older than
   `SEARCH_LOG_RETENTION_DAYS` (90), and read sync warnings older than `SYNC_WARNING_RETENTION_DAYS`
-  (180). Unread warnings and failed rows are never deleted.
-- **Response:** `{"purged", "search_terms_purged", "sync_warnings_purged"}`.
+  (180), and gift recipient audit records past their `expires_at` (`GIFT_AUDIT_DAYS`, 90 days after
+  the address left the order). Unread warnings and failed rows are never deleted. The gift records are
+  a privacy deletion: if this job stops, recipients' addresses are kept longer than the 90 days their
+  email promised.
+- **Response:** `{"purged", "search_terms_purged", "sync_warnings_purged", "gift_records_purged"}`.
 
 #### `prune-visits`
 - **What it does:** deletes anonymous visit tallies older than 26 months, one day at a time.

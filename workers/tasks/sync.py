@@ -370,9 +370,11 @@ OUTBOX_RETENTION = timedelta(days=14)
 
 async def run_purge_outbox(db: AsyncSession) -> dict:
     """The daily clean-up of data that should not be kept: finished outbox rows past retention
-    (they hold rendered emails), search term counts past theirs and sync warnings read long ago. Flushes only."""
+    (they hold rendered emails), search term counts past theirs, sync warnings read long ago and
+    gift recipient audit records past GIFT_AUDIT_DAYS. Flushes only."""
     from core.config import search_log_retention_days, sync_warning_retention_days
     from domains.catalog import search_repository
+    from domains.orders import repository as orders_repository
 
     return {
         "purged": await ops_service.purge_finished(db, OUTBOX_RETENTION),
@@ -380,6 +382,7 @@ async def run_purge_outbox(db: AsyncSession) -> dict:
         "sync_warnings_purged": await ops_service.purge_read_warnings(
             db, datetime.now(UTC) - timedelta(days=sync_warning_retention_days())
         ),
+        "gift_records_purged": await orders_repository.purge_gift_records(db, datetime.now(UTC)),
     }
 
 

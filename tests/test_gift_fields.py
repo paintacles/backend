@@ -259,8 +259,8 @@ async def test_forget_recipient_email_is_idempotent(client, db, admin_headers):
     h = await register(client)
     order = await make_order(client, h, admin_headers, gift=GIFT)
     row = (await db.execute(select(Order).where(Order.id == UUID(order["id"])))).scalar_one()
-    await orders_service.forget_recipient_email(db, row)
-    await orders_service.forget_recipient_email(db, row)
+    await orders_service.forget_recipient_email(db, row, "expired")
+    await orders_service.forget_recipient_email(db, row, "expired")
     assert row.gift_recipient_email is None
 
 

@@ -109,7 +109,7 @@ TEMPLATE_META: dict[str, TemplateMeta] = {
     "admin_new_signin": TemplateMeta(STAFF, ADMIN, True, _NAME),
     "admin_backup_code_used": TemplateMeta(STAFF, ADMIN, True, _NAME),
     # Work waiting for the owner. Sent to every active owner, never to a customer.
-    "gift_check_in": TemplateMeta(RECIPIENT, GIFTS, True, _NAME),
+    "gift_check_in": TemplateMeta(RECIPIENT, GIFTS, True, {**_NAME, "keep_days": 90}),
     "admin_gift_paid": TemplateMeta(STAFF, ADMIN, True, {**_NAME, "release_at": ""}),
     "admin_gift_waiting": TemplateMeta(STAFF, ADMIN, True, {**_NAME, "link": ""}),
 }

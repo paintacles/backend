@@ -2455,6 +2455,17 @@ Every route-specific code this domain returns, with the routes that can return i
 
 ## Changelog
 
+### 2026-10-22 (gift recipient audit record) NON-BREAKING
+
+**Changed**
+- A gift recipient's email address is no longer deleted outright when it leaves the order: it is
+  kept encrypted in an audit record for `GIFT_AUDIT_DAYS` (default 90), then deleted. Responses are
+  unchanged.
+
+**Frontend Migration**
+- Update the gift form's note on the recipient's email: the address is kept for 90 days as a record
+  and then deleted (it is still only used for the one check-in email).
+
 ### 2026-10-22 (abandoned carts drop the gift) NON-BREAKING
 
 **Changed**
@@ -2715,8 +2726,10 @@ What the UI should do:
 - The recipient's email is optional and is personal data about someone who is not our customer.
   The cart returns it to its owner as typed. An order returns it masked (`t***@example.com`), also
   to staff. It is dropped from the cart at checkout, and when the cart is abandoned (with the rest of
-  the gift details), kept encrypted on the order only until the
-  recipient has been written to, and dropped at once if the order is cancelled or refunded.
+  the gift details). It stays encrypted on the order only until the recipient has been written to,
+  and leaves the order at once if the order is cancelled or refunded. When it leaves the order it is
+  kept, encrypted, in an audit record for `GIFT_AUDIT_DAYS` (default 90) and then deleted; nothing
+  writes to it from there and no route returns it. Tell the customer this where they type it.
 - The gift is never sent to the print provider; the owner enters the message by hand.
 
 ### Quote (price preview)
