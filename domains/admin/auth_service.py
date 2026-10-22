@@ -6,7 +6,10 @@ Sign-in checks the password, then, when the authenticator is on, the code; eithe
 toward the same lockout (core.password_guard), and the counters only reset once both pass, so
 knowing the password does not allow unlimited guessing of the six-digit code. A code works once
 (its 30-second step is remembered). Unknown email, wrong password, wrong code, disabled account
-and locked account all answer the same way.
+and locked account all answer the same way. The one exception is the two-step sign-in: a right
+password for an admin with the authenticator on, sent without a code, answers "code required"
+(not counted as a failure) so the console can ask for the code in a second step. That tells
+whoever typed it the password was right, which is how every two-step sign-in works.
 
 The authenticator is on only once a code from its secret has been proven
 (`Admin.totp_confirmed_at`): a setup started and never confirmed is not asked for at sign-in,
@@ -42,6 +45,7 @@ from domains.admin.errors import (
     AdminMfaAlreadyEnabledError,
     AdminMfaNotEnabledError,
     AdminMfaNotStartedError,
+    AdminMfaRequiredError,
     InvalidAdminRefreshError,
     InvalidAdminTokenError,
 )
@@ -498,6 +502,10 @@ async def login(
         await password_guard.fail(db, admin, AdminInvalidCredentialsError, on_lock)
     used_backup = False
     if admin.totp_confirmed_at is not None:  # an unconfirmed setup is never asked for
+        if not (code or "").strip():
+            # Second step: the password stands, ask for the code. Not a failure: the next request
+            # carries the code, and every wrong code still counts toward the lockout.
+            raise AdminMfaRequiredError()
         used_backup = await _check_second_factor(db, admin, code, on_lock)
     now = datetime.now(UTC)
     admin.last_login_at = now

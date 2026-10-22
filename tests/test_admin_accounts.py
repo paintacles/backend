@@ -279,7 +279,7 @@ async def test_switching_the_authenticator_on_needs_a_proven_code(client, db, ow
 
     # From now on sign-in needs a code.
     bare = await client.post(f"{A}/login", json={"email": joined["email"], "password": PASSWORD})
-    assert bare.status_code == 401 and bare.json()["error"]["code"] == "invalid_credentials"
+    assert bare.status_code == 401 and bare.json()["error"]["code"] == "mfa_required"
     coded = await client.post(
         f"{A}/login",
         json={"email": joined["email"], "password": PASSWORD, "code": _next_code(secret)},
@@ -295,16 +295,48 @@ async def test_confirming_without_a_setup_is_refused(client, db, owner):
     assert r.status_code == 409 and r.json()["error"]["code"] == "mfa_not_started"
 
 
-async def test_a_missing_code_counts_toward_the_lockout(client, db, owner):
+async def test_the_code_is_a_second_step_after_a_right_password(client, db, owner):
     joined = await _join(client, db, owner[1])
-    for _ in range(5):
-        r = await client.post(f"{A}/login", json={"email": joined["email"], "password": PASSWORD})
-        assert r.status_code == 401
-    locked = await client.post(
-        f"{A}/login",
-        json={"email": joined["email"], "password": PASSWORD, "code": _next_code(joined["secret"])},
+    email = joined["email"]
+
+    def code_of(r) -> str:
+        return r.json()["error"]["code"]
+
+    # Only a right password learns that a code is needed; everything else looks the same.
+    bare = await client.post(f"{A}/login", json={"email": email, "password": PASSWORD})
+    assert bare.status_code == 401 and code_of(bare) == "mfa_required"
+    wrong = await client.post(f"{A}/login", json={"email": email, "password": "not-the-pass-1"})
+    unknown = await client.post(
+        f"{A}/login", json={"email": "nobody@example.com", "password": PASSWORD}
     )
-    assert locked.status_code == 401
+    plain = await client.post(
+        f"{A}/login",
+        json={"email": (await _join(client, db, owner[1], mfa=False))["email"], "password": "x"},
+    )
+    assert {code_of(r) for r in (wrong, unknown, plain)} == {"invalid_credentials"}
+
+    # Asking for the code is not a failure: five of them lock nothing.
+    row = (await db.execute(select(Admin).where(Admin.email == email))).scalar_one()
+    await db.execute(update(Admin).where(Admin.id == row.id).values(failed_login_count=0))
+    for _ in range(5):
+        r = await client.post(f"{A}/login", json={"email": email, "password": PASSWORD})
+        assert code_of(r) == "mfa_required"
+    await db.refresh(row)
+    assert row.failed_login_count == 0 and row.locked_until is None
+    ok = await client.post(
+        f"{A}/login",
+        json={"email": email, "password": PASSWORD, "code": _next_code(joined["secret"])},
+    )
+    assert ok.status_code == 200
+
+    # Wrong codes do count; once locked, even the code step is not offered.
+    for _ in range(5):
+        r = await client.post(
+            f"{A}/login", json={"email": email, "password": PASSWORD, "code": "000000"}
+        )
+        assert code_of(r) == "invalid_credentials"
+    locked = await client.post(f"{A}/login", json={"email": email, "password": PASSWORD})
+    assert locked.status_code == 401 and code_of(locked) == "invalid_credentials"
 
 
 async def test_switching_the_authenticator_off_needs_both_factors(client, db, owner):

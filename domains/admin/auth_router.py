@@ -38,6 +38,7 @@ from domains.admin.errors import (
     AdminMfaAlreadyEnabledError,
     AdminMfaNotEnabledError,
     AdminMfaNotStartedError,
+    AdminMfaRequiredError,
     InvalidAdminRefreshError,
     InvalidAdminTokenError,
 )
@@ -94,11 +95,18 @@ async def login(
     request: Request, body: AdminLogin, db: AsyncSession = Depends(get_db)
 ) -> AdminAuthResponse:
     """Password, plus the current authenticator code (or an unused backup code) when the
-    authenticator is on, in one call."""
+    authenticator is on. Sent without a code for such an admin, a right password answers
+    `401 mfa_required` so the console can ask for the code as a second step."""
     try:
         result = await auth_service.login(
             db, body.email, body.password, body.code, _client(request)
         )
+    except AdminMfaRequiredError:
+        raise AppError(
+            status.HTTP_401_UNAUTHORIZED,
+            "mfa_required",
+            "Enter the code from your authenticator app, or a backup code",
+        ) from None
     except AdminInvalidCredentialsError:
         raise _bad_credentials() from None
     return AdminAuthResponse(
