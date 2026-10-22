@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.config import (
     SUPPORTED_CURRENCIES,
+    gift_audit_days,
     gift_email_keep_days,
     gift_reminder_hours,
     order_hold_minutes,
@@ -57,6 +58,7 @@ from domains.orders.models import (
     Cart,
     CartItem,
     CartStatus,
+    GiftRecipientRecord,
     Order,
     OrderEventKind,
     OrderItem,
@@ -519,10 +521,20 @@ async def set_gift(db: AsyncSession, customer_id: UUID, cart_id: UUID, data: Gif
     return cart
 
 
-async def forget_recipient_email(db: AsyncSession, order: Order) -> None:
-    """The recipient's email is kept only until it has been used. Called once the recipient
-    has been written to, and when the order can no longer reach that point."""
+async def forget_recipient_email(db: AsyncSession, order: Order, reason: str) -> None:
+    """The recipient's email is kept on the order only until it has been used. Called once the
+    recipient has been written to, and when the order can no longer reach that point. The
+    address moves to the order's audit record (`reason` says why it left), which the daily
+    purge deletes after GIFT_AUDIT_DAYS."""
     if order.gift_recipient_email is not None:
+        db.add(
+            GiftRecipientRecord(
+                order_id=order.id,
+                recipient_email=order.gift_recipient_email,
+                reason=reason,
+                expires_at=datetime.now(UTC) + timedelta(days=gift_audit_days()),
+            )
+        )
         order.gift_recipient_email = None
         await repository.save(db, order)
 
@@ -1003,7 +1015,7 @@ async def _transition(
         raise IllegalOrderTransitionError(order.status.value, to.value)
     order.status = to
     if to in (OrderStatus.CANCELLED, OrderStatus.REFUNDED):
-        order.gift_recipient_email = None  # nothing will be sent to them now
+        await forget_recipient_email(db, order, to.value)  # nothing will be sent to them now
     await repository.save(db, order)
     await repository.record_event(db, order, OrderEventKind[to.name], actor, amount_minor=amount)
     # Explicit, not identity-map luck: response serialization needs these loaded.

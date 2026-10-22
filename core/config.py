@@ -328,6 +328,12 @@ def gift_email_keep_days() -> int:
     return _env_int("GIFT_EMAIL_KEEP_DAYS", 90, 7, 365)
 
 
+def gift_audit_days() -> int:
+    """Days a gift recipient's email address is kept in its audit record after it leaves the
+    order (used, suppressed, cancelled, refunded or expired). The daily purge deletes it then."""
+    return _env_int("GIFT_AUDIT_DAYS", 90, 1, 3650)
+
+
 def cart_abandon_days() -> int:
     """Days of no activity after which an active cart with items is marked abandoned. Its items
     are kept and the cart comes back when the customer next asks for a cart."""

@@ -61,7 +61,8 @@ class GiftMixin:
     """Gift details, on the cart while the customer edits them and copied onto the order at
     checkout. They never affect the price. The recipient's email is personal data about someone
     who is not our customer: encrypted, and cleared once it has been used or can no longer be
-    (see orders.service.forget_recipient_email)."""
+    (see orders.service.forget_recipient_email); the address then lives on, for a limited time
+    only, in its GiftRecipientRecord."""
 
     is_gift: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="false"
@@ -227,3 +228,26 @@ class OrderEvent(IdMixin, Base):
     )
 
     order: Mapped[Order] = relationship(back_populates="events")
+
+
+class GiftRecipientRecord(IdMixin, Base):
+    """Audit record of a gift recipient's email address, written once, when the address leaves
+    the order: who the recipient was and why the order let go of the address. Not used to write
+    to anyone. Kept until `expires_at` (GIFT_AUDIT_DAYS), then deleted by the daily purge."""
+
+    __tablename__ = "gift_recipient_records"
+
+    order_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("orders.id", ondelete="CASCADE"), nullable=False, unique=True
+    )
+    recipient_email: Mapped[str] = mapped_column(
+        EncryptedText("gift_recipient_record.recipient_email"), nullable=False
+    )
+    # sent, suppressed, cancelled, refunded or expired
+    reason: Mapped[str] = mapped_column(String(32), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, index=True
+    )

@@ -236,7 +236,7 @@
       "cron": "0 4 * * *",
       "secret": true,
       "worker_task": "purge_outbox",
-      "summary": "Daily clean-up of finished outbox rows, old search counts and read sync warnings."
+      "summary": "Daily clean-up of finished outbox rows, old search counts, read sync warnings and expired gift recipient audit records."
     },
     {
       "id": "prune-visits",

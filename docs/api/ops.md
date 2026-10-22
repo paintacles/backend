@@ -379,7 +379,7 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 
 ### POST /internal/sync/purge-outbox
 
-Daily clean-up of data that should not be kept: finished outbox rows, old search counts and read sync warnings.
+Daily clean-up of data that should not be kept: finished outbox rows, old search counts, read sync warnings and expired gift recipient audit records.
 
 **Access:** Scheduler call, authenticated by the `X-Task-Secret` header  
 **Rate limit:** `200/minute`
@@ -400,7 +400,8 @@ Headers:
 {
   "purged": 120,
   "search_terms_purged": 30,
-  "sync_warnings_purged": 2
+  "sync_warnings_purged": 2,
+  "gift_records_purged": 1
 }
 ```
 
@@ -411,6 +412,7 @@ The sweep report (schedule `0 4 * * *`; worker-mode equivalent `sync.purge_outbo
 | `purged` | integer | Finished outbox rows older than 14 days that were deleted. |
 | `search_terms_purged` | integer | Search term counts older than `SEARCH_LOG_RETENTION_DAYS` (default 90) that were deleted. |
 | `sync_warnings_purged` | integer | Read sync warnings older than `SYNC_WARNING_RETENTION_DAYS` (default 180) that were deleted; unread ones are never deleted. |
+| `gift_records_purged` | integer | Gift recipient audit records past their `expires_at` (`GIFT_AUDIT_DAYS`, default 90, after the address left the order) that were deleted. |
 
 **Status Codes**
 
@@ -1167,6 +1169,9 @@ Every route-specific code this domain returns, with the routes that can return i
 ### 2026-10-22 NON-BREAKING
 
 **Changed**
+- A gift recipient's address that leaves the order is kept in an encrypted audit record for
+  `GIFT_AUDIT_DAYS` (default 90). `POST /internal/sync/purge-outbox` deletes expired records and reports
+  `gift_records_purged`.
 - `POST /internal/sync/abandon-carts` also clears a cart's gift details when it marks it abandoned.
 - The `gift.remind_owner` task answers `skipped` (was `noop`) when no owner could be written to.
 
@@ -1347,11 +1352,16 @@ only the order id (the recipient's email address is never copied into an outbox 
 
 - `gift.recipient_check_in`: queued when the gift is reported delivered, to run `GIFT_RECIPIENT_DELAY_HOURS`
   (default 24) later. It reads the address from the order, sends the one `gift_check_in` email and
-  deletes the address. It waits (no-op) if the gift is not delivered, and deletes the address without
-  sending if the order was cancelled or refunded or the address is suppressed. A provider failure keeps
-  the address for the retry.
+  takes the address off the order. It waits (no-op) if the gift is not delivered, and takes the address
+  off without sending if the order was cancelled or refunded or the address is suppressed. A provider
+  failure keeps the address for the retry.
 - `gift.forget_recipient_email`: queued at payment to run `GIFT_EMAIL_KEEP_DAYS` (default 90) later; it
-  deletes an address that was never used.
+  takes off the order an address that was never used.
+
+Whenever the address leaves the order (sent, suppressed, cancelled, refunded or expired), it moves to
+an audit record, `gift_recipient_records`: one row per order, the address encrypted, the reason, and
+`expires_at` = then + `GIFT_AUDIT_DAYS` (default 90). It is never used to write to anyone, and the daily
+`sync.purge_outbox` deletes it after `expires_at`. There is no route that reads it.
 
 The owners are also emailed (`admin_gift_paid`) the moment a gift order is paid.
 
@@ -1368,8 +1378,9 @@ one sync for it. Failures dead-letter as `shipping.sync` and rate limiting ends 
 `sync.purge_outbox` is the daily clean-up of data that should not be kept. It deletes finished (`done`)
 outbox rows older than 14 days, and the anonymous per-day search term counts older than
 `SEARCH_LOG_RETENTION_DAYS` (default 90, 1 to 730), and sync warnings that were marked read more than
-`SYNC_WARNING_RETENTION_DAYS` ago (default 180, 1 to 3650; unread warnings are never deleted). Its report is
-`{"purged": n, "search_terms_purged": n, "sync_warnings_purged": n}`.
+`SYNC_WARNING_RETENTION_DAYS` ago (default 180, 1 to 3650; unread warnings are never deleted), and gift
+recipient audit records past their `expires_at` (`GIFT_AUDIT_DAYS`, default 90, 1 to 3650). Its report is
+`{"purged": n, "search_terms_purged": n, "sync_warnings_purged": n, "gift_records_purged": n}`.
 Outbox rows: They hold the rendered
 emails, some with live links (confirm email, reset password) until those expire. Failed rows and dead
 letters are left for an operator. When a customer deletes their account their finished email rows are

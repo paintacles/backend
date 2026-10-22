@@ -201,7 +201,7 @@ async def test_the_recipient_gets_one_warm_note_with_nothing_of_the_order_and_th
         assert "printify" not in low and "print on demand" not in low
         assert "unsubscribe" not in low and "% off" not in low and "shop" not in low
     assert "<b>" not in message.html and "&lt;b&gt;" in message.html, "the name is escaped"
-    assert "We have already removed your address" in message.text
+    assert "delete it within 90 days" in message.text and "delete it within 90 days" in message.html
     assert port.closed == 1
 
     row = await _row(db, order["id"])
@@ -318,3 +318,101 @@ def test_the_check_in_is_a_recipient_template_with_no_marketing():
 
     meta = TEMPLATE_META["gift_check_in"]
     assert (meta.audience, meta.category, meta.mandatory) == ("recipient", "gifts", True)
+
+
+# -- the audit record ----------------------------------------------------------------------
+
+
+async def _record(db, order_id):
+    from domains.orders.models import GiftRecipientRecord
+
+    return (
+        await db.execute(
+            select(GiftRecipientRecord).where(GiftRecipientRecord.order_id == UUID(order_id))
+        )
+    ).scalar_one_or_none()
+
+
+def _about_days_from_now(moment, days):
+    target = datetime.now(UTC) + timedelta(days=days)
+    return abs((_aware(moment) - target).total_seconds()) < 60
+
+
+async def test_a_sent_check_in_keeps_the_address_in_an_encrypted_record_for_90_days(
+    client, db, admin_headers, scripted, monkeypatch
+):
+    from sqlalchemy import text
+
+    _h, order = await _gift_order(client, db, admin_headers)
+    await _deliver(client, db, admin_headers, order)
+    _use(monkeypatch, Port())
+    assert await fulfillment_service.send_gift_check_in(db, UUID(order["id"])) == "sent"
+
+    record = await _record(db, order["id"])
+    assert record.recipient_email == "tolu@example.com" and record.reason == "sent"
+    assert _about_days_from_now(record.expires_at, 90)
+    stored = await db.scalar(
+        text("SELECT recipient_email FROM gift_recipient_records WHERE id = :id"),
+        {"id": record.id if db.get_bind().dialect.name == "postgresql" else record.id.hex},
+    )
+    assert stored and "tolu" not in stored.lower(), "encrypted at rest"
+    assert (await _row(db, order["id"])).gift_recipient_email is None
+
+
+@pytest.mark.parametrize("reason", ["suppressed", "refunded", "cancelled", "expired"])
+async def test_every_way_the_address_leaves_the_order_records_why(
+    client, db, admin_headers, scripted, monkeypatch, reason
+):
+    from domains.orders.models import OrderStatus
+
+    h, order = await _gift_order(client, db, admin_headers)
+    if reason == "suppressed":
+        await _deliver(client, db, admin_headers, order)
+        db.add(EmailSuppression(email="tolu@example.com", reason=SuppressionReason.HARD_BOUNCE))
+        await db.flush()
+        _use(monkeypatch, Port())
+        assert await fulfillment_service.send_gift_check_in(db, UUID(order["id"])) == "skipped"
+    elif reason == "refunded":
+        await _deliver(client, db, admin_headers, order)
+        (await _row(db, order["id"])).status = OrderStatus.REFUNDED
+        await db.flush()
+        _use(monkeypatch, Port())
+        assert await fulfillment_service.send_gift_check_in(db, UUID(order["id"])) == "noop"
+    elif reason == "cancelled":
+        r = await client.post(f"/api/v1/orders/{order['id']}/cancel", headers=h)
+        assert r.status_code == 200, r.text
+    else:
+        assert await fulfillment_service.forget_gift_email(db, UUID(order["id"])) == "forgotten"
+
+    record = await _record(db, order["id"])
+    assert record is not None and record.reason == reason
+    assert record.recipient_email == "tolu@example.com"
+    assert _about_days_from_now(record.expires_at, 90)
+
+
+async def test_the_daily_purge_deletes_records_past_their_ttl_only(
+    client, db, admin_headers, scripted
+):
+    from workers.tasks.sync import run_purge_outbox
+
+    _h, old = await _gift_order(client, db, admin_headers)
+    _h2, fresh = await _gift_order(client, db, admin_headers)
+    for order in (old, fresh):
+        await fulfillment_service.forget_gift_email(db, UUID(order["id"]))
+    (await _record(db, old["id"])).expires_at = datetime.now(UTC) - timedelta(minutes=1)
+    await db.flush()
+
+    report = await run_purge_outbox(db)
+    assert report["gift_records_purged"] == 1
+    db.expire_all()
+    assert await _record(db, old["id"]) is None
+    assert await _record(db, fresh["id"]) is not None
+
+
+async def test_the_audit_period_follows_gift_audit_days(
+    client, db, admin_headers, scripted, monkeypatch
+):
+    monkeypatch.setenv("GIFT_AUDIT_DAYS", "30")
+    _h, order = await _gift_order(client, db, admin_headers)
+    await fulfillment_service.forget_gift_email(db, UUID(order["id"]))
+    assert _about_days_from_now((await _record(db, order["id"])).expires_at, 30)
