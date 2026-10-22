@@ -451,3 +451,52 @@ async def test_public_images_carry_the_listed_variants_they_are_for(db, raw):
     linked = [i for alt, i in images.items() if alt not in {"shared"}]
     assert linked and all(i["variant_ids"] for i in linked)
     assert all(set(i["variant_ids"]) <= listed for i in linked)
+
+
+async def test_refresh_all_queues_one_refresh_per_linked_product_once(
+    client, admin_headers, db, raw
+):
+    from sqlalchemy import select
+
+    from domains.ops.models import TaskOutbox
+    from tests.test_storefront_schemas import product as manual_product
+
+    linked, _ = await printify_sync.import_printify_product(db, raw, None)
+    await manual_product(db, "Hand made, not from the partner")
+    await db.flush()
+    url = "/api/v1/admin/sync/printify/refresh-all"
+    why = {"reason": "backfill the pictures of each colour", "confirmed": True}
+
+    first = await client.post(url, json=why, headers=admin_headers)
+    again = await client.post(url, json=why, headers=admin_headers)
+
+    assert first.status_code == 200, first.text[:300]
+    assert first.json() == {"queued": 1, "already_queued": 0, "not_linked": 1}
+    assert again.json() == {"queued": 0, "already_queued": 1, "not_linked": 1}
+    rows = (
+        (
+            await db.execute(
+                select(TaskOutbox).where(TaskOutbox.task_name == "sync.printify_refresh")
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert [r.payload for r in rows] == [{"product_id": str(linked.id)}]
+
+
+async def test_refresh_all_needs_the_second_intent(client, admin_headers):
+    r = await client.post(
+        "/api/v1/admin/sync/printify/refresh-all",
+        json={"reason": "backfill the pictures of each colour", "confirmed": False},
+        headers=admin_headers,
+    )
+    assert r.status_code == 422 and r.json()["error"]["code"] == "unconfirmed"
+
+
+async def test_refresh_all_is_for_admins_only(client):
+    r = await client.post(
+        "/api/v1/admin/sync/printify/refresh-all",
+        json={"reason": "backfill the pictures of each colour", "confirmed": True},
+    )
+    assert r.status_code in (401, 403)

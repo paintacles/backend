@@ -385,6 +385,7 @@ def test_every_mutating_admin_sync_and_rate_route_takes_the_acting_admin():
 
     audited = {
         "/admin/sync/printify/import",
+        "/admin/sync/printify/refresh-all",
         "/admin/sync/printify/products/{product_id}/refresh",
         "/admin/sync/printify/products/{product_id}/availability",
         "/admin/currency-rates/{currency}",
