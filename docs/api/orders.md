@@ -2455,6 +2455,16 @@ Every route-specific code this domain returns, with the routes that can return i
 
 ## Changelog
 
+### 2026-10-22 (abandoned carts drop the gift) NON-BREAKING
+
+**Changed**
+- A cart the abandoned-cart sweep marks `abandoned` loses its gift details (message, recipient name
+  and email), not only the recipient's email. When it comes back it has `gift.is_gift` false.
+
+**Frontend Migration**
+- None required. A customer who still wants the order as a gift sets it up again with
+  `PUT /carts/{cart_id}/gift`.
+
 ### 2026-10-21 (gift orders wait for the owner) NON-BREAKING
 
 - A paid gift order keeps its refund hold but is not sent to print automatically; the customer can
@@ -2660,8 +2670,10 @@ every line that differs now:
 #### Abandoned carts
 
 An active cart with items that nobody has touched for `CART_ABANDON_DAYS` (default 30) is marked
-`abandoned` by a daily sweep. Nothing is deleted. The next `POST /carts` returns that cart,
-active again, with its items. A converted cart is never touched. (Operators: ops.md.)
+`abandoned` by a daily sweep. Its items are kept; its gift details (message, recipient name and
+email) are dropped. The next `POST /carts` returns that cart, active again, with its items and
+`gift.is_gift` false: a customer who still wants it as a gift sets the gift up again with
+`PUT /carts/{cart_id}/gift`. A converted cart is never touched. (Operators: ops.md.)
 
 #### Cart reminder email
 
@@ -2702,7 +2714,8 @@ What the UI should do:
 - Only the order's own customer and staff can read it.
 - The recipient's email is optional and is personal data about someone who is not our customer.
   The cart returns it to its owner as typed. An order returns it masked (`t***@example.com`), also
-  to staff. It is dropped from the cart at checkout or when the cart is abandoned, kept encrypted on the order only until the
+  to staff. It is dropped from the cart at checkout, and when the cart is abandoned (with the rest of
+  the gift details), kept encrypted on the order only until the
   recipient has been written to, and dropped at once if the order is cancelled or refunded.
 - The gift is never sent to the print provider; the owner enters the message by hand.
 

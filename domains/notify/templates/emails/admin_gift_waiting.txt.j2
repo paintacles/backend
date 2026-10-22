@@ -1,5 +1,5 @@
 {% set subject = "Gift order " ~ order_number ~ " is waiting for you" %}
-{% set preheader = "Paid " ~ hours ~ " hours ago and not yet sent to print." %}
+{% set preheader = "Waiting " ~ hours ~ " hours since its refund hold ended, not yet sent to print." %}
 Hi {{ name }},
 
 Gift order {{ order_number }} has been waiting for you for {{ hours }} hours since its refund hold ended.

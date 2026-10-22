@@ -62,7 +62,11 @@ async def get_latest_abandoned_cart(db: AsyncSession, customer_id: UUID) -> Cart
 
 async def mark_carts_abandoned(db: AsyncSession, idle_before: datetime) -> int:
     """Active carts with items, untouched since `idle_before`, become abandoned. `updated_at`
-    is held as it was: it says when the customer last touched the cart, not when we swept."""
+    is held as it was: it says when the customer last touched the cart, not when we swept.
+
+    The gift is dropped as a whole. The recipient's email is not kept for a cart nobody is
+    coming back to, and a gift without it would check out with no check-in email and nothing
+    telling the customer why; a cart that comes back is plainly not a gift, to set up again."""
     result = await db.execute(
         update(Cart)
         .where(
@@ -73,7 +77,10 @@ async def mark_carts_abandoned(db: AsyncSession, idle_before: datetime) -> int:
         .values(
             status=CartStatus.ABANDONED,
             updated_at=Cart.updated_at,
-            gift_recipient_email=None,  # not kept for a cart nobody is coming back to
+            is_gift=False,
+            gift_message=None,
+            gift_recipient_name=None,
+            gift_recipient_email=None,
         )
         .execution_options(synchronize_session=False)
     )

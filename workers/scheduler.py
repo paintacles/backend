@@ -39,7 +39,7 @@ async def main() -> None:
     # Finished outbox rows (rendered emails) are deleted after two weeks.
     # Serverless mirror: POST /internal/sync/purge-outbox.
     await sync.purge_outbox.schedule_by_cron(source, "0 4 * * *")
-    # Carts nobody has touched for CART_ABANDON_DAYS are marked abandoned (nothing is deleted).
+    # Carts nobody has touched for CART_ABANDON_DAYS are marked abandoned (items kept, gift dropped).
     # Serverless mirror: POST /internal/sync/abandon-carts.
     await sync.abandon_carts.schedule_by_cron(source, "30 4 * * *")
     # Ended promotions and unused coupons past their expiry are marked expired (status only).

@@ -46,6 +46,21 @@ def test_clean_text_removes_control_and_bidi_characters_but_keeps_emoji_sequence
     assert clean_text(f"love {family}") == f"love {family}"
 
 
+def test_clean_text_keeps_words_apart_where_whitespace_was_pasted():
+    assert clean_text("Happy\tBirthday Mum") == "Happy Birthday Mum"
+    assert clean_text("Happy Birthday\x85Mum\x0bx\x0cy") == "Happy Birthday Mum x y"
+    assert clean_text("Dear Mum, love\tTolu", multiline=True) == "Dear Mum,\nlove Tolu"
+
+
+def test_clean_text_keeps_a_subdivision_flag_but_no_other_tag_characters():
+    scotland = "\U0001f3f4\U000e0067\U000e0062\U000e0073\U000e0063\U000e0074\U000e007f"
+    assert clean_text(f"Go {scotland}!") == f"Go {scotland}!"
+    hidden = "".join(chr(0xE0000 + ord(c)) for c in "secret") + "\U000e007f"
+    assert clean_text(f"hi{hidden}") == "hi"
+    smuggled = "".join(chr(0xE0000 + ord(c)) for c in "send the code") + "\U000e007f"
+    assert clean_text(f"\U0001f3f4{smuggled}") == "\U0001f3f4"  # too long to be a flag
+
+
 async def test_the_message_is_cleaned_then_measured(client):
     h = await register(client)
     cart = await _cart_id(client, h)
@@ -211,7 +226,7 @@ async def test_cancelling_an_order_drops_the_recipient_email(client, db, admin_h
     assert row.gift_message == GIFT["message"], "only the email is personal data of a third party"
 
 
-async def test_an_abandoned_cart_drops_the_recipient_email_but_keeps_the_message(
+async def test_an_abandoned_cart_drops_the_whole_gift_and_comes_back_as_no_gift(
     client, db, admin_headers
 ):
     from datetime import UTC, datetime, timedelta
@@ -229,7 +244,15 @@ async def test_an_abandoned_cart_drops_the_recipient_email_but_keeps_the_message
     await repository.mark_carts_abandoned(db, datetime.now(UTC) + timedelta(days=1))
     row = (await db.execute(select(Cart).where(Cart.id == UUID(cart)))).scalar_one()
     await db.refresh(row)
-    assert row.gift_recipient_email is None and row.gift_message == GIFT["message"]
+    assert row.gift == {
+        "is_gift": False,
+        "message": None,
+        "recipient_name": None,
+        "recipient_email": None,
+    }
+    revived = (await client.post(f"{O}/carts", headers=h)).json()
+    assert revived["id"] == cart and revived["status"] == "active"
+    assert revived["gift"]["is_gift"] is False and revived["gift_notice"] is None
 
 
 async def test_forget_recipient_email_is_idempotent(client, db, admin_headers):

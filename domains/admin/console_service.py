@@ -29,6 +29,7 @@ from domains.billing.models import Invoice
 from domains.customers import account_service
 from domains.customers import repository as customers_repo
 from domains.customers.models import Customer
+from domains.fulfillment import service as fulfillment_service
 from domains.fulfillment.models import Fulfillment
 from domains.notify import service as notify_service
 from domains.ops.models import DeadLetter, OutboxStatus, TaskOutbox
@@ -179,20 +180,7 @@ async def get_order(db: AsyncSession, admin: Admin, order_id: UUID) -> AdminOrde
         customer_email=customer.email if customer else "",
         shipping_address=address,
         gift=OrderGift(**order.gift),
-        awaiting_owner=(
-            order.is_gift
-            and order.status == OrderStatus.PAID
-            and shipment is None
-            and (
-                order.fulfillment_release_at is None
-                or (
-                    order.fulfillment_release_at
-                    if order.fulfillment_release_at.tzinfo
-                    else order.fulfillment_release_at.replace(tzinfo=UTC)
-                )
-                <= datetime.now(UTC)
-            )
-        ),
+        awaiting_owner=fulfillment_service.awaiting_owner(order, routed=shipment is not None),
         price_breakdown=order.price_breakdown,
         items=[
             AdminOrderItem(

@@ -222,6 +222,32 @@ async def test_it_waits_while_the_gift_is_not_delivered_and_keeps_the_address(
     assert (await _row(db, order["id"])).gift_recipient_email == "tolu@example.com"
 
 
+async def test_the_order_is_not_locked_while_the_email_provider_is_called(
+    client, db, admin_headers, scripted, monkeypatch
+):
+    _h, order = await _gift_order(client, db, admin_headers)
+    await _deliver(client, db, admin_headers, order)
+    calls: list[str] = []
+    real_load = fulfillment_service._load_order
+
+    async def spy_load(session, order_id, *, lock=False):
+        calls.append("lock" if lock else "read")
+        return await real_load(session, order_id, lock=lock)
+
+    class SpyPort(Port):
+        async def send_email(self, message) -> str:
+            calls.append("send")
+            return await super().send_email(message)
+
+    monkeypatch.setattr(fulfillment_service, "_load_order", spy_load)
+    _use(monkeypatch, SpyPort())
+    assert await fulfillment_service.send_gift_check_in(db, UUID(order["id"])) == "sent"
+    assert calls == ["read", "send", "lock"]
+    row = await _row(db, order["id"])
+    await db.refresh(row)
+    assert row.gift_recipient_email is None
+
+
 async def test_a_failed_send_keeps_the_address_for_the_retry(
     client, db, admin_headers, scripted, monkeypatch
 ):

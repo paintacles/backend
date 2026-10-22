@@ -109,6 +109,21 @@ def _aware(moment: datetime) -> datetime:
     return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
 
 
+def hold_ends_at(order: Order) -> datetime | None:
+    """When the order's production hold (a gift's refund hold) ends, timezone-aware; None when
+    it has none."""
+    return _aware(order.fulfillment_release_at) if order.fulfillment_release_at else None
+
+
+def awaiting_owner(order: Order, *, routed: bool, now: datetime | None = None) -> bool:
+    """A gift order the owner has to send to print by hand now: paid, not sent yet, and past
+    its refund hold. The review queue and the admin order detail both ask here, so they agree."""
+    if not order.is_gift or order.status != OrderStatus.PAID or routed:
+        return False
+    ends = hold_ends_at(order)
+    return ends is None or ends <= (now or datetime.now(UTC))
+
+
 async def route(
     db: AsyncSession,
     order_id: UUID,
@@ -367,8 +382,9 @@ async def release_order(db: AsyncSession, order_id: UUID, now: datetime | None =
 async def remind_owner_of_gift(
     db: AsyncSession, order_id: UUID, now: datetime | None = None
 ) -> str:
-    """Email the owners that a gift order is still waiting for them. Returns `sent`, or `noop`
-    when there is nothing to remind about (cancelled, refunded, already sent to print)."""
+    """Email the owners that a gift order is still waiting for them. Returns `sent`, `noop`
+    when there is nothing to remind about (cancelled, refunded, already sent to print), or
+    `skipped` when no owner could be written to (every address suppressed)."""
     from workers import dispatch
 
     now = now or datetime.now(UTC)
@@ -386,7 +402,7 @@ async def remind_owner_of_gift(
         order_number=order.order_number,
         hours=hours,
     )
-    return "sent" if queued else "noop"
+    return "sent" if queued else "skipped"
 
 
 async def _schedule_gift_check_in(db: AsyncSession, order_id: UUID) -> None:
@@ -406,18 +422,23 @@ async def _schedule_gift_check_in(db: AsyncSession, order_id: UUID) -> None:
 
 async def send_gift_check_in(db: AsyncSession, order_id: UUID) -> str:
     """Send the recipient their one "have you received your gift?" email, then drop their
-    address. Returns `sent`, or `noop` when there is nobody to write to (no address, the order
-    was cancelled or refunded, the gift is not delivered, the address is suppressed)."""
+    address. Returns `sent`, `skipped` when the address is suppressed (it is dropped), or
+    `noop` when there is nobody to write to (no address, the order was cancelled or refunded,
+    the gift is not delivered).
+
+    The order is read without its row lock and locked only to drop the address after the
+    send, so cancel, refunds and the release never wait on the email provider. The send is
+    once per order (its dedupe key), so a run racing this one cannot write twice."""
     from domains.notify import service as notify_service
     from domains.notify.rendering import render
     from shared.notify import notifier_from_env
 
-    order = await _load_order(db, order_id, lock=True)
+    order = await _load_order(db, order_id)
     address = order.gift_recipient_email
     if not order.is_gift or not address:
         return "noop"
     if order.status in (OrderStatus.CANCELLED, OrderStatus.REFUNDED):
-        await orders_service.forget_recipient_email(db, order)
+        await _forget_gift_email_locked(db, order_id)
         return "noop"
     shipment = await repository.get_for_order(db, order_id)
     if shipment is None or shipment.status != FulfillmentStatus.DELIVERED:
@@ -426,7 +447,7 @@ async def send_gift_check_in(db: AsyncSession, order_id: UUID) -> str:
         db, template="gift_check_in", to_email=address, customer_id=None
     )
     if skip is not None:
-        await orders_service.forget_recipient_email(db, order)
+        await _forget_gift_email_locked(db, order_id)
         return "skipped"
     name = order.gift_recipient_name or ""
     subject, html, text = render("gift_check_in", {"name": name})
@@ -444,17 +465,23 @@ async def send_gift_check_in(db: AsyncSession, order_id: UUID) -> str:
         )
     finally:
         await port.aclose()
-    await orders_service.forget_recipient_email(db, order)
+    await _forget_gift_email_locked(db, order_id)
     return "sent"
+
+
+async def _forget_gift_email_locked(db: AsyncSession, order_id: UUID) -> bool:
+    """Drop the recipient's address under the order's row lock. False when it was already
+    gone."""
+    order = await _load_order(db, order_id, lock=True)
+    if not order.gift_recipient_email:
+        return False
+    await orders_service.forget_recipient_email(db, order)
+    return True
 
 
 async def forget_gift_email(db: AsyncSession, order_id: UUID) -> str:
     """The expiry: drop the recipient's address if it was never used."""
-    order = await _load_order(db, order_id, lock=True)
-    if not order.gift_recipient_email:
-        return "noop"
-    await orders_service.forget_recipient_email(db, order)
-    return "forgotten"
+    return "forgotten" if await _forget_gift_email_locked(db, order_id) else "noop"
 
 
 async def release_due(

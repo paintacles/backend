@@ -130,3 +130,32 @@ async def test_the_counts_cost_one_query_however_many_collections_there_are(
         event.remove(sync_engine, "before_cursor_execute", record)
     assert r.status_code == 200 and len(r.json()["items"]) == 10
     assert len(statements) == 1
+
+
+async def test_only_the_page_is_counted_and_emptiness_is_one_existence_query(
+    client, admin_headers, db
+):
+    product = await _product_api(client, admin_headers, tags=["summer"])
+    for _ in range(6):
+        coll = await _collection(client, admin_headers, SUMMER)
+        await _add(client, admin_headers, coll["id"], product["id"])
+
+    sums: list[str] = []
+    exists: list[str] = []
+    sync_engine = getattr(db.get_bind(), "sync_engine", db.get_bind())
+
+    def record(conn, cursor, statement, *a):
+        upper = statement.upper()
+        if "SUM(CASE" in upper:
+            sums.append(upper)
+        elif upper.lstrip().startswith("SELECT EXISTS"):
+            exists.append(upper)
+
+    event.listen(sync_engine, "before_cursor_execute", record)
+    try:
+        r = await client.get(f"{P}/collections?page_size=2")
+    finally:
+        event.remove(sync_engine, "before_cursor_execute", record)
+    assert r.status_code == 200 and r.json()["total"] == 6 and len(r.json()["items"]) == 2
+    assert len(sums) == 1 and sums[0].count("SUM(CASE") == 2  # the page's two, not all six
+    assert len(exists) == 1

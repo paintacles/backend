@@ -17,6 +17,7 @@ from domains.fulfillment.errors import (
     AlreadyRoutedError,
     CancelNotAllowedError,
     FulfillmentNotFoundError,
+    GiftHoldActiveError,
     GiftNeedsOwnerError,
     HoldActiveError,
     HoldNotElapsedError,
@@ -56,6 +57,13 @@ async def route_order(
         raise AppError(
             status.HTTP_409_CONFLICT,
             "hold_active",
+            str(exc),
+            meta={"release_at": exc.release_at.isoformat()},
+        ) from exc
+    except GiftHoldActiveError as exc:
+        raise AppError(
+            status.HTTP_409_CONFLICT,
+            "gift_hold_active",
             str(exc),
             meta={"release_at": exc.release_at.isoformat()},
         ) from exc

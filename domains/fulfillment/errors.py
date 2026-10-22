@@ -89,11 +89,11 @@ class HoldActiveError(Exception):
         self.release_at = release_at
 
 
-class GiftHoldActiveError(HoldActiveError):
+class GiftHoldActiveError(Exception):
     """An admin tried to release a gift order inside its refund hold. Unlike other orders it
     cannot be released early: the owner handles it only once the customer can no longer cancel
-    during the hold."""
+    during the hold. Not a HoldActiveError: its code must not offer confirm_early_release."""
 
     def __init__(self, release_at: object) -> None:
-        Exception.__init__(self, f"gift order is in its refund hold until {release_at}")
+        super().__init__(f"gift order is in its refund hold until {release_at}")
         self.release_at = release_at
