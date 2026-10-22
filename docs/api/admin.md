@@ -1470,7 +1470,7 @@ Body: `application/json`
 |---|---|---|
 | `product_id` | string | Local product id. |
 | `slug` | string | Local product handle. |
-| `report` | object | Change counts, e.g. `variants_imported`, `variants_updated`, `variants_added`, `variants_retired`, `images_reconciled`, `artwork_fetched`, `artwork_failed`, `warnings`, `unchanged`, `below_cost`. |
+| `report` | object | Change counts, e.g. `variants_imported`, `variants_updated`, `variants_added`, `variants_retired`, `images_reconciled`, `artwork_fetched`, `artwork_failed`, `print_files_wired`, `warnings`, `unchanged`, `below_cost`. |
 
 **Status Codes**
 
@@ -1502,9 +1502,9 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 
 **Notes**
 
-Import once, then refresh on schedule or on event. Validation happens before anything is written, so a rejected sync leaves the catalog exactly as it was. Enabled variants must have a positive price and a unique, non-empty SKU. Retail `price_minor` never follows the provider unless `sync.manage_price` is set; the provider price is always recorded as `provider_price_minor`, and drift shows up as `price_drift` review items. `print_files` and the local listed flag, title and status are never touched. A product the provider reports as deleted has every variant retired and its stock zeroed; if the provider restores it, the next refresh re-enables them. Import and refresh also fetch the design (print) files into our storage: `artwork_fetched` is the number stored and `artwork_failed` lists placements whose download failed (they stay flagged and are retried on the next refresh; the sync itself still succeeds). A placement an admin uploaded is never replaced. Every report also carries `warnings`, what the sync did that an admin should know about (`highlight_removed`: a product on the store highlights could no longer be bought, so it was taken off them), also saved to the sync-warnings log.
+Import once, then refresh on schedule or on event. Validation happens before anything is written, so a rejected sync leaves the catalog exactly as it was. Enabled variants must have a positive price and a unique, non-empty SKU. Retail `price_minor` never follows the provider unless `sync.manage_price` is set; the provider price is always recorded as `provider_price_minor`, and drift shows up as `price_drift` review items. A mapping print files already set stays untouched, and `listed`, title and status are never touched. A product the provider reports as deleted has every variant retired and its stock zeroed; if the provider restores it, the next refresh re-enables them. Import and refresh also fetch the design (print) files into our storage: `artwork_fetched` is the number stored and `artwork_failed` lists placements whose download failed (they stay flagged and are retried on the next refresh; the sync itself still succeeds). A placement an admin uploaded is never replaced. Stored artwork is then put onto the provider mappings: a mapping whose print files are still empty gets one file per position it prints on, from the product's current artwork, and `print_files_wired` counts those mappings (a position whose file has not been stored — for example a text-only layer — leaves the whole mapping unwired; the sellability gate refuses such a product until the file arrives). A mapping an admin already filled is never replaced. Every report also carries `warnings`, what the sync did that an admin should know about (`highlight_removed`: a product on the store highlights could no longer be bought, so it was taken off them), also saved to the sync-warnings log.
 
-The report holds `variants_imported`, `skipped_disabled`, `images_imported` and `images_mirrored`, `artwork_fetched` and `artwork_failed`.
+The report holds `variants_imported`, `skipped_disabled`, `images_imported` and `images_mirrored`, `artwork_fetched` and `artwork_failed`, and `print_files_wired`.
 
 ### POST /sync/printify/products/{product_id}/refresh
 
@@ -1563,7 +1563,7 @@ Body: `application/json`
 |---|---|---|
 | `product_id` | string | Local product id. |
 | `slug` | string | Local product handle. |
-| `report` | object | Change counts, e.g. `variants_imported`, `variants_updated`, `variants_added`, `variants_retired`, `images_reconciled`, `artwork_fetched`, `artwork_failed`, `warnings`, `unchanged`, `below_cost`. |
+| `report` | object | Change counts, e.g. `variants_imported`, `variants_updated`, `variants_added`, `variants_retired`, `images_reconciled`, `artwork_fetched`, `artwork_failed`, `print_files_wired`, `warnings`, `unchanged`, `below_cost`. |
 
 **Status Codes**
 
@@ -1596,7 +1596,7 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 
 **Notes**
 
-The report holds `variants_updated`, `variants_added`, `variants_retired`, `images_reconciled`, `artwork_fetched` and `artwork_failed`.
+The report holds `variants_updated`, `variants_added`, `variants_retired`, `images_reconciled`, `artwork_fetched` and `artwork_failed`, and `print_files_wired`.
 
 ### POST /sync/printify/products/{product_id}/availability
 
@@ -1653,7 +1653,7 @@ Body: `application/json`
 |---|---|---|
 | `product_id` | string | Local product id. |
 | `slug` | string | Local product handle. |
-| `report` | object | Change counts, e.g. `variants_imported`, `variants_updated`, `variants_added`, `variants_retired`, `images_reconciled`, `artwork_fetched`, `artwork_failed`, `warnings`, `unchanged`, `below_cost`. |
+| `report` | object | Change counts, e.g. `variants_imported`, `variants_updated`, `variants_added`, `variants_retired`, `images_reconciled`, `artwork_fetched`, `artwork_failed`, `print_files_wired`, `warnings`, `unchanged`, `below_cost`. |
 
 **Status Codes**
 

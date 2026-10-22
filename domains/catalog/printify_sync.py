@@ -24,6 +24,7 @@ import re
 from datetime import UTC, datetime
 from uuid import UUID
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domains.catalog import image_service, rules
@@ -92,8 +93,12 @@ def print_positions_by_variant(raw: dict) -> dict[str, list[str]]:
     """variant id -> the print positions (front, back, ...) the product prints on.
 
     Printify groups variants per print area; a variant's positions are the
-    placeholder positions of the first group that lists it. Order is preserved
-    because an order maps its files onto these positions in sequence.
+    placeholder positions of the first group that lists it. Only positions that
+    actually carry a printable file count: a placeholder without an image is an
+    unused surface, and one whose layers are text only cannot be ordered at all
+    (order print areas take image URLs, and text has no file). Orders map their
+    files onto the positions in sequence, so a position whose file cannot be
+    sent would pair the next file with the wrong surface. Order is preserved.
     """
     out: dict[str, list[str]] = {}
     for area in raw.get("print_areas", []) or []:
@@ -102,7 +107,13 @@ def print_positions_by_variant(raw: dict) -> dict[str, list[str]]:
         positions: list[str] = []
         for placeholder in area.get("placeholders", []) or []:
             pos = placeholder.get("position") if isinstance(placeholder, dict) else None
-            if isinstance(pos, str) and pos and pos not in positions:
+            if not (isinstance(pos, str) and pos and pos not in positions):
+                continue
+            has_file = any(
+                isinstance(img, dict) and img.get("id") and str(img.get("src", "")).strip()
+                for img in placeholder.get("images") or []
+            )
+            if has_file:
                 positions.append(pos)
         for vid in area.get("variant_ids", []) or []:
             out.setdefault(str(vid), positions)
@@ -632,6 +643,7 @@ async def import_printify_product(
     if fetch_artwork:
         report.update(await sync_artwork(db, product, norm))
         await db.refresh(product, attribute_names=["artwork_revisions"])
+    report["print_files_wired"] = await wire_print_files(db, product)
     return product, report
 
 
@@ -669,6 +681,60 @@ async def _ensure_maps(db: AsyncSession, product: Product, norm: dict) -> int:
             await fulfillment_repo.set_refs(db, existing, refs)
     await _queue_shipping_sync(db, norm)
     return created
+
+
+async def wire_print_files(db: AsyncSession, product: Product) -> int:
+    """Fill the print files a product's printify maps still miss, from stored artwork.
+
+    Maps are created with no files (`_ensure_maps`), and nothing else ever wrote
+    them, so a freshly mirrored product could never pass the sellability gate
+    ("no provider mapping with print files") until an operator set them by hand.
+    For each still-empty map, the product's current file at each of the map's
+    print positions becomes the map's file list, in positions order — order
+    lines zip files onto positions in sequence. A position whose design has not
+    been fetched (or that carries only text layers, which hold no file) leaves
+    the whole map unwired: the readiness gate then refuses with its truthful
+    reason, and a later refresh wires it once the file arrives.
+
+    Never overwrites: an operator-written mapping is not the sync's to change.
+    """
+    from domains.catalog import artwork_service
+    from domains.fulfillment import repository as fulfillment_repo
+    from shared.storage import r2
+    from shared.storage.errors import StorageUnavailableError
+
+    # Variant ids come from a query, not the relationship: the caller may have
+    # refreshed the product, which expires relationships and a lazy load here
+    # would run outside greenlet context.
+    result = await db.execute(select(Variant.id).where(Variant.product_id == product.id))
+    maps = await fulfillment_repo.list_maps(db, list(result.scalars()))
+    wired = 0
+    for map_row in maps:
+        if map_row.provider != "printify" or (map_row.print_files or {}).get("urls"):
+            continue
+        positions = (map_row.provider_refs or {}).get("print_positions") or []
+        if not positions:
+            continue
+        urls: list[str] = []
+        for position in positions:
+            asset = await artwork_service.latest_for_placement(
+                db, product.id, _placement_name(position)
+            )
+            if asset is None:
+                urls = []  # cannot order a surface whose file we do not hold
+                break
+            try:
+                urls.append(r2.public_url(asset.storage_key))
+            except StorageUnavailableError:
+                urls = []  # storage unpublished: leave the gate to speak for it
+                break
+        if not urls:
+            continue
+        map_row.print_files = {"urls": urls}
+        wired += 1
+    if wired:
+        await db.flush()
+    return wired
 
 
 async def _queue_shipping_sync(db: AsyncSession, norm: dict) -> None:
@@ -734,6 +800,7 @@ async def apply_content_sync(
             "images_reconciled": 0,
             "below_cost": below_cost,
             "warnings": [],
+            "print_files_wired": await wire_print_files(db, product),
         }
     manage_price = bool(prev_sync.get("manage_price", False))
     by_pid = _variant_by_provider_id(product)
@@ -855,6 +922,7 @@ async def apply_content_sync(
     if fetch_artwork and not provider_deleted:
         report.update(await sync_artwork(db, product, norm))
         await db.refresh(product, attribute_names=["artwork_revisions"])
+    report["print_files_wired"] = await wire_print_files(db, product)
     from domains.catalog import highlight_service
 
     # A sync can retire every variant (or the provider can delete the product): a highlighted
