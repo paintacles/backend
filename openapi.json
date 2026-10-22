@@ -16680,6 +16680,11 @@
             "type": "integer",
             "title": "Exclusion Count"
           },
+          "product_count": {
+            "type": "integer",
+            "title": "Product Count",
+            "default": 0
+          },
           "banner": {
             "anyOf": [
               {

@@ -35,7 +35,7 @@ async def test_title_and_slug_can_change_and_the_uid_stays(client, admin_headers
     assert r.json()["uid"] == coll["uid"]  # the uid never changes
     assert r.json()["handle"] == f"new-name-{coll['uid']}"
     for handle in (r.json()["handle"], coll["handle"]):  # the link shared before still works
-        got = await client.get(f"{P}/collections/handle/{handle}")
+        got = await client.get(f"{P}/collections/handle/{handle}", headers=admin_headers)
         assert got.status_code == 200 and got.json()["id"] == coll["id"]
         assert got.json()["handle"] == f"new-name-{coll['uid']}"  # the canonical form
     gone = await client.get(f"{P}/collections/handle/old-name")
@@ -240,7 +240,8 @@ async def test_unpinning_returns_a_hybrid_to_smart(client, admin_headers):
     await client.delete(
         f"{P}/collections/{coll['id']}/products/{extra['id']}", headers=admin_headers
     )
-    assert (await client.get(f"{P}/collections/{coll['id']}")).json()["kind"] == "smart"
+    got = await client.get(f"{P}/collections/{coll['id']}", headers=admin_headers)
+    assert got.json()["kind"] == "smart"
     assert await _ids(client, coll["id"]) == []
 
 
