@@ -2176,7 +2176,10 @@ Query parameters:
       "width": 1200,
       "height": 1600,
       "renditions": [],
-      "thumbhash": null
+      "thumbhash": null,
+      "variant_ids": [
+        "550e8400-e29b-41d4-a716-446655440000"
+      ]
     }
   ]
 }
@@ -2201,7 +2204,8 @@ The customer-safe view of an active product: no provider ids, cost or sync inter
 | `available` | boolean | True when at least one variant can be bought now. |
 | `price_from_minor` | integer \| null | Lowest price among available variants; null when none is available. |
 | `variants` | array of object | Listed variants, ordered by `position`: `{id, sku, title, price_minor, compare_at_minor, options, position, available, unavailable_reason}`. `price_minor` is null when the currency has no fresh rate. |
-| `images` | array of object | Images ordered by `position`: `{url, alt, position, width, height, renditions, thumbhash}`. |
+| `images` | array of object | Images ordered by `position`: `{url, alt, position, width, height, renditions, thumbhash, variant_ids}`. Every picture the product has is listed, with no cap. |
+| `images[].variant_ids` | array of UUID string | The listed variants the picture is for. A colour's picture lists every size of that colour. Empty means the picture is shared: show it for every variant. To show one colour's gallery, keep the images whose `variant_ids` is empty or contains the selected variant's `id`. A picture made only for variants that are no longer listed is left out. |
 
 **Status Codes**
 
@@ -5246,6 +5250,17 @@ Every route-specific code this domain returns, with the routes that can return i
 | `storage_unavailable` | 503 | Object storage could not be reached. Nothing was saved; retry shortly. | `POST /media/upload-grant`; `POST /media/upload-grant/{grant_id}/finalize`; `POST /products/{product_id}/artwork` |
 
 ## Changelog
+
+### 2026-10-22 (images per variant) NON-BREAKING
+
+**Added**
+- `variant_ids` (array of UUID string) on every image in the storefront view (`PublicImage`). It lists the listed variants the picture is for; empty means the picture is shared. Existing products carry empty lists, so every picture is shared, until their next catalog refresh.
+
+**Changed**
+- A product no longer keeps at most 30 pictures from the supplier: every picture is imported on the next refresh.
+
+**Frontend Migration**
+- Regenerate the client. To show only the selected colour's pictures, keep the images whose `variant_ids` is empty or includes the selected variant's `id`, and return to the first picture when the list changes.
 
 ### 2026-10-21 (image previews) NON-BREAKING
 

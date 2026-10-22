@@ -178,6 +178,9 @@ class ProductImage(IdMixin, Base):
     variant_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("variants.id", ondelete="SET NULL"), nullable=True
     )
+    # The supplier's variant ids this mockup applies to. One mockup serves every size of a
+    # colour, which a single `variant_id` cannot say; empty means the image is shared.
+    provider_variant_ids: Mapped[list] = mapped_column(JSONB, nullable=False, server_default="[]")
     url: Mapped[str] = mapped_column(Text, nullable=False)
     alt: Mapped[str | None] = mapped_column(String(255), nullable=True)
     position: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
