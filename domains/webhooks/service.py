@@ -156,9 +156,13 @@ async def ingest_flutterwave(db: AsyncSession, body: dict) -> tuple[bool, str]:
     else:
         note = f"ignored event type {etype[:60]}"
     applied = payment is not None
-    await repository.record(
-        db, "flutterwave", event_id, applied=applied, note=None if applied else note, raw=body
-    )
+    if (
+        await repository.record(
+            db, "flutterwave", event_id, applied=applied, note=None if applied else note, raw=body
+        )
+        is None
+    ):
+        return False, "duplicate acknowledged"  # a redelivery recorded it first
     return applied, note
 
 
@@ -192,9 +196,13 @@ async def ingest_brevo(db: AsyncSession, body: dict) -> tuple[bool, str]:
     # Not the "reason" text: a bounce reason often quotes the recipient's address.
     kept = {"event": event.strip().lower()[:32], "message_id": ref}
     applied = outcome != "ignored"
-    await repository.record(
-        db, "brevo", event_id, applied=applied, note=None if applied else outcome, raw=kept
-    )
+    if (
+        await repository.record(
+            db, "brevo", event_id, applied=applied, note=None if applied else outcome, raw=kept
+        )
+        is None
+    ):
+        return False, "duplicate acknowledged"  # a redelivery recorded it first
     return applied, outcome
 
 
@@ -230,12 +238,24 @@ async def ingest(db: AsyncSession, provider: str, body: dict, actor: str) -> tup
         except ProviderNotFound, ProviderError, httpx2.HTTPError:
             confirmed_id = None
     if event.provider_order_id is not None and confirmed_id is None:
-        await repository.record(
-            db, provider, event.event_id, applied=False, note="unconfirmed quarantined", raw=body
-        )
+        if (
+            await repository.record(
+                db,
+                provider,
+                event.event_id,
+                applied=False,
+                note="unconfirmed quarantined",
+                raw=body,
+            )
+            is None
+        ):
+            return False, "duplicate acknowledged"
         return False, "unconfirmed quarantined"
 
-    await repository.record(db, provider, event.event_id, applied=True, raw=body)
+    if await repository.record(db, provider, event.event_id, applied=True, raw=body) is None:
+        # Another delivery of this event got here first (it was still in flight when the
+        # duplicate check ran); it does the work, this one only acknowledges.
+        return False, "duplicate acknowledged"
     await _dispatch(db, provider, event, actor)
     return True, "applied"
 
@@ -284,19 +304,14 @@ async def _dispatch_product_event(
 ) -> None:
     """Printify product events.
 
-    `product:publish:started` closes the channel handshake: for an API-linked shop
-    Printify locks the listing until the channel mirrors it and reports the outcome.
-    A product we do not have is imported on the spot (the mirror step); a known
-    product is brought current (content refresh — unchanged content hash
-    short-circuits) and activated through the storefront's own sellability gates;
-    anything un-mirrorable or not sellable is refused with a reason
-    (`publishing_failed.json`), so the publish fails openly in Printify's dashboard
-    instead of hanging and silently reverting.
+    `product:publish:started` queues the channel handshake (`queue_publish_handshake`)
+    and the webhook answers at once: for an API-linked shop Printify locks the listing
+    until the channel mirrors it and reports the outcome, and mirroring a new product
+    can take longer than Printify waits for a webhook answer before redelivering.
 
     `product:publish:succeeded` enqueues a content refresh (cheap when unchanged —
     hash short-circuits); every other topic is record-only (ingest already stored
-    the event row). Confirm-call errors propagate: the event row rolls back with
-    the transaction, so Printify's redelivery starts clean.
+    the event row).
     """
     _ = actor
     if provider != "printify":
@@ -304,7 +319,7 @@ async def _dispatch_product_event(
     raw = event.raw if isinstance(event.raw, dict) else {}
     pid = raw.get("_printify_product_id")
     if event.event_type == "product:publish:started":
-        await _close_publish_handshake(db, pid)
+        await queue_publish_handshake(db, pid)
         return
     if event.event_type == "product:publish:succeeded" and pid:
         from domains.catalog import printify_sync
@@ -321,26 +336,53 @@ async def _dispatch_product_event(
         )
 
 
-async def _close_publish_handshake(db: AsyncSession, pid: object) -> None:
+PUBLISH_TASK = "sync.printify_publish"
+
+
+async def queue_publish_handshake(db: AsyncSession, pid: object) -> None:
+    """Queue the publish handshake for the task runner (`/internal/tasks/pull`, or the
+    worker relay). The webhook must answer fast: an 83-second import of a new product
+    ran past Printify's wait, and the redelivery that followed collided with it. One
+    queued row per product however many deliveries arrive; Printify keeps the listing
+    locked until the task reports the outcome, usually within a minute."""
+    from domains.ops import service as ops_service
+
+    if not pid:
+        await ops_service.record_warning(
+            db,
+            kind="publish_handshake",
+            source="printify webhook",
+            message="product:publish:started without a product id: nothing to confirm",
+        )
+        return
+    await ops_service.enqueue_once(
+        db,
+        PUBLISH_TASK,
+        {"printify_product_id": str(pid)},
+        dedupe_key=f"printify-publish:{pid}",
+    )
+
+
+async def close_publish_handshake(db: AsyncSession, pid: object) -> None:
     """Run the publish handshake so that no local failure leaves the listing locked.
 
-    Printify retries a webhook that answers 4xx/5xx three times and then blocks it for an
-    hour, and the product stays locked until the channel reports an outcome. So an error
-    of ours must not escape as a 500. Provider and network failures still propagate (the
-    row rolls back and the redelivery starts clean; nothing was decided). Anything else is
-    a bug or a bad local state: it is logged with its traceback, its partial writes are
-    rolled back to the savepoint, and the publish is refused to Printify with a reason so
-    the lock clears and an admin sees a warning.
+    Runs in the background task queued by `queue_publish_handshake`. The product stays
+    locked in Printify until the channel reports an outcome, so an error of ours must
+    still answer it. Provider and network failures propagate (nothing was decided; the
+    task tries again later). Anything else is a bug or a bad local state: it is logged
+    with its traceback, its partial writes are rolled back to the savepoint, and the
+    publish is refused to Printify with a reason so the lock clears and an admin sees a
+    warning.
     """
     from domains.fulfillment.adapters import registry
     from domains.ops import service as ops_service
 
-    adapter = registry.get("printify")  # unconfigured → RuntimeError → router 503 → redelivery
+    adapter = registry.get("printify")  # unconfigured → RuntimeError → the task dead-letters
     try:
         async with db.begin_nested():
             await _run_publish_handshake(db, pid)
     except ProviderError, httpx2.HTTPError:
-        raise  # nothing was decided: Printify's redelivery retries
+        raise  # nothing was decided: the task tries again later
     except Exception as exc:  # the lock must clear whatever broke
         log.exception("publish handshake failed for printify product %s", pid)
         reason = f"channel error: {type(exc).__name__}"
