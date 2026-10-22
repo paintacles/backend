@@ -3710,6 +3710,7 @@ Body: `application/json`
   },
   "member_count": 0,
   "exclusion_count": 0,
+  "product_count": 0,
   "banner": null,
   "card": null,
   "created_at": "2026-10-20T12:00:00Z",
@@ -3729,6 +3730,7 @@ Body: `application/json`
 | `rule` | object \| null | The rule for smart and hybrid collections; null for manual ones. |
 | `member_count` | integer | Pinned members only; rule matches are not counted. |
 | `exclusion_count` | integer | Products the rule is told never to show. |
+| `product_count` | integer | Products the collection really shows: pinned members plus rule matches, less exclusions. For the public, only active products count; admins count every status. |
 | `banner` | object \| null | The wide picture, or null when there is nothing to show. |
 | `banner.slot` | enum string | `banner` or `card`. |
 | `banner.url` | string | The original image. |
@@ -3778,7 +3780,7 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 
 ### GET /collections
 
-Lists collections with their pictures and member counts.
+Lists collections with their pictures and product counts. The public sees only collections that show at least one active product, so `total` and `pages` count what the public can see; an admin token lists every collection, empty ones included.
 
 **Access:** Public (no token)  
 **Rate limit:** `200/minute`
@@ -3823,6 +3825,7 @@ This route returns a page of results. Send `page` (1-indexed) and `page_size` (d
       },
       "member_count": 0,
       "exclusion_count": 0,
+      "product_count": 0,
       "banner": null,
       "card": null,
       "created_at": "2026-10-20T12:00:00Z",
@@ -3849,6 +3852,7 @@ This route returns a page of results. Send `page` (1-indexed) and `page_size` (d
 | `items[].rule` | object \| null | The rule for smart and hybrid collections; null for manual ones. |
 | `items[].member_count` | integer | Pinned members only; rule matches are not counted. |
 | `items[].exclusion_count` | integer | Products the rule is told never to show. |
+| `items[].product_count` | integer | Products the collection really shows: pinned members plus rule matches, less exclusions. For the public, only active products count (so it is at least 1 on every public item); admins count every status. |
 | `items[].banner` | object \| null | The wide picture, or null when there is nothing to show. |
 | `items[].banner.slot` | enum string | `banner` or `card`. |
 | `items[].banner.url` | string | The original image. |
@@ -3895,7 +3899,7 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 
 ### GET /collections/handle/{handle}
 
-Returns a collection by its public handle.
+Returns a collection by its public handle. A collection with no active product is `404 collection_not_found` to the public; an admin token reads it anyway.
 
 **Access:** Public (no token)  
 **Rate limit:** `200/minute`
@@ -3939,6 +3943,7 @@ Query parameters:
   },
   "member_count": 0,
   "exclusion_count": 0,
+  "product_count": 0,
   "banner": null,
   "card": null,
   "created_at": "2026-10-20T12:00:00Z",
@@ -3958,6 +3963,7 @@ Query parameters:
 | `rule` | object \| null | The rule for smart and hybrid collections; null for manual ones. |
 | `member_count` | integer | Pinned members only; rule matches are not counted. |
 | `exclusion_count` | integer | Products the rule is told never to show. |
+| `product_count` | integer | Products the collection really shows: pinned members plus rule matches, less exclusions. For the public, only active products count; admins count every status. |
 | `banner` | object \| null | The wide picture, or null when there is nothing to show. |
 | `banner.slot` | enum string | `banner` or `card`. |
 | `banner.url` | string | The original image. |
@@ -4008,7 +4014,7 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 
 ### GET /collections/{collection_id}
 
-Returns a collection by id.
+Returns a collection by id. A collection with no active product is `404 collection_not_found` to the public; an admin token reads it anyway.
 
 **Access:** Public (no token)  
 **Rate limit:** `200/minute`
@@ -4046,6 +4052,7 @@ Path parameters:
   },
   "member_count": 0,
   "exclusion_count": 0,
+  "product_count": 0,
   "banner": null,
   "card": null,
   "created_at": "2026-10-20T12:00:00Z",
@@ -4065,6 +4072,7 @@ Path parameters:
 | `rule` | object \| null | The rule for smart and hybrid collections; null for manual ones. |
 | `member_count` | integer | Pinned members only; rule matches are not counted. |
 | `exclusion_count` | integer | Products the rule is told never to show. |
+| `product_count` | integer | Products the collection really shows: pinned members plus rule matches, less exclusions. For the public, only active products count; admins count every status. |
 | `banner` | object \| null | The wide picture, or null when there is nothing to show. |
 | `banner.slot` | enum string | `banner` or `card`. |
 | `banner.url` | string | The original image. |
@@ -4714,6 +4722,7 @@ Body: `application/json`
   },
   "member_count": 0,
   "exclusion_count": 0,
+  "product_count": 0,
   "banner": null,
   "card": null,
   "created_at": "2026-10-20T12:00:00Z",
@@ -4733,6 +4742,7 @@ Body: `application/json`
 | `rule` | object \| null | The rule for smart and hybrid collections; null for manual ones. |
 | `member_count` | integer | Pinned members only; rule matches are not counted. |
 | `exclusion_count` | integer | Products the rule is told never to show. |
+| `product_count` | integer | Products the collection really shows: pinned members plus rule matches, less exclusions. For the public, only active products count; admins count every status. |
 | `banner` | object \| null | The wide picture, or null when there is nothing to show. |
 | `banner.slot` | enum string | `banner` or `card`. |
 | `banner.url` | string | The original image. |
@@ -4886,6 +4896,7 @@ Body: `application/json`
   },
   "member_count": 0,
   "exclusion_count": 0,
+  "product_count": 0,
   "banner": null,
   "card": null,
   "created_at": "2026-10-20T12:00:00Z",
@@ -4905,6 +4916,7 @@ Body: `application/json`
 | `rule` | object \| null | The rule for smart and hybrid collections; null for manual ones. |
 | `member_count` | integer | Pinned members only; rule matches are not counted. |
 | `exclusion_count` | integer | Products the rule is told never to show. |
+| `product_count` | integer | Products the collection really shows: pinned members plus rule matches, less exclusions. For the public, only active products count; admins count every status. |
 | `banner` | object \| null | The wide picture, or null when there is nothing to show. |
 | `banner.slot` | enum string | `banner` or `card`. |
 | `banner.url` | string | The original image. |
@@ -5246,6 +5258,17 @@ Every route-specific code this domain returns, with the routes that can return i
 | `storage_unavailable` | 503 | Object storage could not be reached. Nothing was saved; retry shortly. | `POST /media/upload-grant`; `POST /media/upload-grant/{grant_id}/finalize`; `POST /products/{product_id}/artwork` |
 
 ## Changelog
+
+### 2026-10-22 (empty collections) NON-BREAKING
+
+**Added**
+- `product_count` on every collection response: the products the collection really shows, rule matches included.
+
+**Changed**
+- `GET /collections` leaves out collections with no active product for the public; `GET /collections/{collection_id}` and `GET /collections/handle/{handle}` answer `404 collection_not_found` for them. Admin tokens still see every collection.
+
+**Frontend Migration**
+- Do not build links to collections from your own lists; use `GET /collections`. A saved link to a collection that has emptied now reads as not found, so handle that 404. Use `product_count` for "N products" labels instead of `member_count`.
 
 ### 2026-10-21 (image previews) NON-BREAKING
 
@@ -5591,6 +5614,14 @@ exclusions; exclusions never change `kind`.
 only. Pinning a product on a rule-driven collection makes it a hybrid; unpinning the last
 one makes it smart again. Unpinning a product the rule still matches does not hide it: exclude
 it to do that.
+
+**Empty collections are hidden from customers.** The public list leaves out a collection that
+shows no active product, and its detail and by-handle reads answer `404 collection_not_found`
+(the same as an unknown one). A rule-driven collection counts its rule matches, so a smart
+collection with matches is visible even though `member_count` is 0. `product_count` is the real
+number of products shown (active only for the public, every status for an admin). It is a
+point-in-time count: a collection can appear or disappear as products are published or archived.
+`GET /collections/{collection_id}/products` is unchanged: it answers `200` with an empty page.
 
 Product reads follow the same visibility as everywhere else: the public sees only active
 products in the storefront view, admins see every product in full, and the `total` never
