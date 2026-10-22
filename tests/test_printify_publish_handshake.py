@@ -382,3 +382,40 @@ async def test_succeeded_enqueues_the_refresh_outbox_row(client, db, serve):
     )
     assert len(rows) == 1
     assert rows[0].status == OutboxStatus.PENDING
+
+
+# --- an unexpected local error must not leave the listing locked -----------------
+
+
+async def test_started_unexpected_error_refuses_the_publish_and_rolls_back(
+    client, db, raw, serve, monkeypatch
+):
+    handshake = serve(raw)
+
+    async def _boom(db, *args, **kwargs):
+        # A write lands before the failure: the savepoint must take it back.
+        db.add(Product(slug="half-imported", uid="halfimp1", title="Half", metafields={}))
+        await db.flush()
+        raise KeyError("blueprint_id")
+
+    monkeypatch.setattr("domains.admin.service.printify_import", _boom)
+    r = await _post(client, started_event(pid=raw["id"]))
+    assert r.status_code == 202  # a 5xx would be retried, then block the webhook for an hour
+    assert handshake.succeeded == []
+    assert handshake.failed == [(raw["id"], "channel error: KeyError")]
+    assert await _handshake_warnings(db) == 1
+    assert (await db.execute(select(func.count()).select_from(Product))).scalar_one() == 0
+
+
+async def test_started_provider_failure_still_asks_for_a_retry(client, db, raw, serve, monkeypatch):
+    from shared.providers import ProviderError
+
+    handshake = serve(raw)
+
+    async def _down(db, *args, **kwargs):
+        raise ProviderError("503: printify is down")
+
+    monkeypatch.setattr("domains.admin.service.printify_import", _down)
+    with pytest.raises(ProviderError):
+        await _post(client, started_event(pid=raw["id"]))
+    assert handshake.succeeded == [] and handshake.failed == []  # nothing was decided
