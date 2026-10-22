@@ -122,7 +122,9 @@ async def test_the_owner_cannot_release_a_gift_inside_the_refund_hold_even_with_
     url = f"{F}/orders/{order['id']}/route"
     for suffix in ("", "?confirm_early_release=true"):
         r = await client.post(url + suffix, headers=admin_headers)
-        assert r.status_code == 409 and r.json()["error"]["code"] == "hold_active", suffix
+        error = r.json()["error"]
+        assert r.status_code == 409 and error["code"] == "gift_hold_active", suffix
+        assert error["meta"]["release_at"], suffix
     assert (await db.scalar(select(func.count()).select_from(Fulfillment))) == 0
 
 
@@ -239,6 +241,7 @@ async def test_a_waiting_gift_reminds_every_active_owner_and_never_names_the_cus
     assert order["order_number"] in sample["subject"]
     blob = (sample["html"] + sample["text"]).lower()
     assert "7 hours" in blob and "happy birthday" not in blob and "tolu" not in blob
+    assert "hours ago" not in blob  # counted from the end of the hold, not from payment
 
     # asking again queues the same messages under the same keys, which the sender collapses
     await fulfillment_service.remind_owner_of_gift(db, UUID(order["id"]))
@@ -289,3 +292,22 @@ async def test_the_confirmation_tells_a_gift_sender_the_truth(client, db, admin_
     assert "on hold for 60 minutes" in text and "you can cancel it from your account" in text
     assert "goes to print and can no longer be cancelled" not in text
     assert "print on demand" not in text.lower() and "printify" not in text.lower()
+
+
+async def test_a_reminder_nobody_can_receive_is_skipped_not_sent(
+    client, db, admin_headers, scripted, caplog
+):
+    from domains.admin.models import ACTIVE, Admin
+    from domains.notify.models import EmailSuppression, SuppressionReason
+
+    h = await register(client)
+    order = await _paid_gift(client, db, h, admin_headers)
+    await _past_hold(db, order["id"], minutes=7 * 60)
+    for admin in (await db.execute(select(Admin).where(Admin.status == ACTIVE))).scalars():
+        db.add(EmailSuppression(email=admin.email, reason=SuppressionReason.HARD_BOUNCE))
+    await db.flush()
+
+    with caplog.at_level("WARNING"):
+        assert await fulfillment_service.remind_owner_of_gift(db, UUID(order["id"])) == "skipped"
+    assert await _reminders(db, order["id"]) == []
+    assert "notify.staff_alert_lost kind=gift_waiting" in caplog.text

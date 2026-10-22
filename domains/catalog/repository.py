@@ -183,6 +183,23 @@ async def product_counts(
     return {cid: int(row[i]) for i, cid in enumerate(ids)}
 
 
+async def nonempty_collections(
+    db: AsyncSession, memberships: dict[UUID, ColumnElement[bool]], status: ProductStatus
+) -> set[UUID]:
+    """Which collections show at least one product in `status`, in one query: one EXISTS per
+    collection, each stopping at its first match, so the cost does not grow with every
+    product the way a full count does."""
+    if not memberships:
+        return set()
+    ids = list(memberships)
+    columns = [
+        select(Product.id).where(Product.status == status, memberships[cid]).exists().label(f"c{i}")
+        for i, cid in enumerate(ids)
+    ]
+    row = (await db.execute(select(*columns))).one()
+    return {cid for i, cid in enumerate(ids) if row[i]}
+
+
 async def list_collections(
     db: AsyncSession, limit: int, offset: int
 ) -> tuple[list[Collection], int]:

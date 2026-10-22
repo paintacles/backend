@@ -609,7 +609,7 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 
 ### POST /internal/sync/abandon-carts
 
-Marks active carts that nobody has touched for `CART_ABANDON_DAYS` as abandoned; nothing is deleted.
+Marks active carts that nobody has touched for `CART_ABANDON_DAYS` as abandoned. Their items are kept; their gift details are dropped.
 
 **Access:** Scheduler call, authenticated by the `X-Task-Secret` header  
 **Rate limit:** `200/minute`
@@ -1164,6 +1164,15 @@ Every route-specific code this domain returns, with the routes that can return i
 
 ## Changelog
 
+### 2026-10-22 NON-BREAKING
+
+**Changed**
+- `POST /internal/sync/abandon-carts` also clears a cart's gift details when it marks it abandoned.
+- The `gift.remind_owner` task answers `skipped` (was `noop`) when no owner could be written to.
+
+**Frontend Migration**
+- None required.
+
 ### 2026-10-20 NON-BREAKING
 
 **Changed**
@@ -1230,8 +1239,9 @@ month 26 months back, one day at a time. Report: `{swept}` (tallies deleted); sa
 
 `POST /internal/sync/abandon-carts` (worker mode: `sync.abandon_carts`, cron `30 4 * * *`; both run
 `workers.tasks.sync.run_abandon_carts`) marks active carts with items that were last touched more
-than `CART_ABANDON_DAYS` (default 30, 1 to 365) ago as `abandoned`. Report: `{abandoned}`. Nothing
-is deleted and `updated_at` keeps the customer's last touch. The customer's next `POST /orders/carts`
+than `CART_ABANDON_DAYS` (default 30, 1 to 365) ago as `abandoned`. Report: `{abandoned}`. The items
+are kept, the gift details (message, recipient name and email) are cleared, and `updated_at`
+keeps the customer's last touch. The customer's next `POST /orders/carts`
 reactivates the latest abandoned cart with its items.
 
 ### Expired promotions
@@ -1327,8 +1337,10 @@ customer's refund window) but no `fulfillment.release_order` row, and the releas
 `release_order` answers `gift`. Instead a `gift.remind_owner` outbox row is scheduled for
 `fulfillment_release_at` plus `GIFT_REMINDER_HOURS` (default 6); when it runs and the order is still
 paid and unsent, every active owner gets the `admin_gift_waiting` email (it carries the order number
-and the wait, never the message or the customer). It rides the same `/internal/tasks/pull`, so there
-is no separate schedule. A failed run is a dead letter `gift.remind_owner`.
+and the wait, never the message or the customer). The run answers `sent`, `noop` (nothing to remind
+about) or `skipped` when no owner could be written to (every address suppressed); a skipped alert is
+logged as `notify.staff_alert_lost`. It rides the same `/internal/tasks/pull`, so there is no separate
+schedule. A failed run is a dead letter `gift.remind_owner`.
 
 Two more per-gift tasks, both on the same `/internal/tasks/pull` with no schedule of their own, carry
 only the order id (the recipient's email address is never copied into an outbox row):

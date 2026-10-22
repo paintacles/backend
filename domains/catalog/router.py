@@ -881,7 +881,7 @@ async def list_collection_products(
     in full, everyone else only active products in the storefront view."""
     is_admin = await _optional_admin(request, db) is not None
     try:
-        collection = await service.get_collection(db, collection_id)
+        collection = await service.require_collection(db, collection_id)
     except CollectionNotFoundError as exc:
         raise _error(status.HTTP_404_NOT_FOUND, "collection_not_found", str(exc)) from exc
     items, total = await service.collection_products(

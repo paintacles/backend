@@ -379,8 +379,10 @@ async def enqueue_staff_alert(
 ) -> int:
     """Tell the owners about work waiting for them (`kind` is the template without its
     `admin_` prefix). Goes to every active owner, or to every active admin when no owner is
-    active, so an alert is never lost to an empty list. Returns how many were queued. The
-    message never carries customer text: it points at the admin console."""
+    active, so an alert is never lost to an empty list. Returns how many were queued: an
+    address the send gate stops (suppressed after a bounce, say) is not counted, and an alert
+    nobody could be sent is logged as lost. The message never carries customer text: it points
+    at the admin console."""
     from sqlalchemy import select
 
     from domains.admin.models import ACTIVE, OWNER, Admin
@@ -403,7 +405,7 @@ async def enqueue_staff_alert(
     )
     queued = 0
     for admin in recipients:
-        await enqueue_admin_email(
+        queued += await enqueue_admin_email(
             db,
             kind=kind,
             dedupe=f"{dedupe}:{admin.id}",
@@ -411,7 +413,8 @@ async def enqueue_staff_alert(
             to_name=admin.name,
             **context,
         )
-        queued += 1
+    if recipients and not queued:
+        log.warning("notify.staff_alert_lost kind=%s recipients=%d", kind, len(recipients))
     return queued
 
 
@@ -423,10 +426,10 @@ async def enqueue_admin_email(
     to_email: str,
     to_name: str,
     **context: object,
-) -> None:
+) -> bool:
     """Admin console emails (invitation, authenticator re-enrolment, password recovery). `kind`
-    is the template without its `admin_` prefix."""
-    await _send(
+    is the template without its `admin_` prefix. True when it was queued (see `_send`)."""
+    return await _send(
         db,
         f"admin:{dedupe}",
         f"admin_{kind}",

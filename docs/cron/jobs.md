@@ -73,7 +73,7 @@ only a clock: it knows when each route is due and calls it. All the real work ha
 
 | Job id | Group | Schedule (UTC) | Importance | If it stops |
 |---|---|---|---|---|
-| `tasks-pull` | Core | every minute | **Critical** | No queued email is sent; paid orders are not released to print on time. |
+| `tasks-pull` | Core | every minute | **Critical** | No queued email is sent; paid orders are not released to print on time; owners are not reminded of waiting gifts; gift recipients' addresses are kept past their deletion date. |
 | `health` | Health | every 5 min | Monitoring | Nothing breaks; you lose the "is the API up" signal. |
 | `ready` | Health | every 5 min | Monitoring | Nothing breaks; you lose the "can it reach its database" signal. |
 | `release-held-orders` | Orders and fulfilment | every 15 min | **Critical** (backstop) | A lost release task leaves a paid order unprinted. |
@@ -86,7 +86,7 @@ only a clock: it knows when each route is due and calls it. All the real work ha
 | `promotion-rewards` | Customer messages | at :03, :18, :33, :48 | Medium | Promotion emails, loyalty coupons and lapsed order holds are delayed. |
 | `cart-reminders` | Customer messages | at :10 and :40 | Low | Customers stop getting the one cart reminder. |
 | `notify-health` | Customer messages | hourly, at :05 | Medium | Failing email goes unnoticed. |
-| `abandon-carts` | Customer messages | daily 04:30 | Low | Carts are not marked abandoned. |
+| `abandon-carts` | Customer messages | daily 04:30 | Low | Carts are not marked abandoned, and the gift recipient addresses on them are kept. |
 | `review-requests` | Customer messages | daily 09:30 | Low | Review request emails are not sent. |
 | `review-aggregates` | Customer messages | daily 04:15 | Low | A wrong rating counter is not repaired. |
 | `wishlist-digest` | Customer messages | Saturdays, :20 past each hour 10 to 15 | Low | The weekly back-in-stock email is skipped. |
@@ -107,6 +107,15 @@ For every job: the request is `POST /internal/sync/<id>` unless stated, with `X-
 - **Request:** `POST /internal/tasks/pull`. Every minute.
 - **What it does:** takes up to 10 due rows from the outbox and runs them right there: sends queued
   emails, releases paid orders whose hold has ended, kicks off syncs. Rows that are not yet due wait.
+  It also runs the per-gift tasks, which have no schedule of their own:
+  - `gift.remind_owner`: emails the owners about a gift order still waiting for them a few hours
+    after its refund hold ended (outcome `sent`, `noop`, or `skipped` when no owner address could
+    be written to).
+  - `gift.recipient_check_in`: sends a gift's recipient their one email a day after delivery, then
+    deletes their address.
+  - `gift.forget_recipient_email`: deletes a recipient's address that was never used, once its keep
+    period ends. This is a privacy deletion: if `tasks-pull` stops, addresses are kept past the date
+    we promised to delete them.
 - **Why every minute:** the production hold ends at an exact minute and customers expect emails
   quickly. Calling it less often makes holds end late.
 - **Response:** `{"executed": 3, "failed": 0}`. `executed` is how many tasks ran; `failed` how many
@@ -134,12 +143,15 @@ For every job: the request is `POST /internal/sync/<id>` unless stated, with `X-
   of the hold, and `tasks-pull` runs it. **This sweep is the backstop** that releases any order whose
   hold has passed in case that row was lost. Both use the same per-order function, so running both
   never double-sends.
+- **Gift orders are skipped.** A paid gift order is never sent automatically: the owner types its
+  message into the supplier's dashboard and sends it by hand. A paid gift order still unsent after
+  its hold is expected, not a fault of this sweep; `tasks-pull` reminds the owner about it.
 - **Response:** `{"examined": N, "released": n, "left_for_admin": n, ...}`: one count per outcome.
 - **What it will not do on its own:** an order with an open refund request or payment review, or one
   that no provider can stock, is left for an admin. A failure where nothing was sent retries with
   backoff. A failure where the outcome is unknown (a timeout after the request left) is never
   retried, because a retry could create a second print order; an admin decides.
-- **Worrying:** a steadily rising `left_for_admin`, or orders still held long after their hold.
+- **Worrying:** a steadily rising `left_for_admin`, or non-gift orders still held long after their hold.
 
 #### `reconcile-fulfillments`: catch up on fulfilment status
 - **What it does:** asks the print supplier about fulfilments that are not finished and advances our
@@ -202,8 +214,10 @@ them.
 - **Response:** `{"cart_reminders": n}`.
 
 #### `abandon-carts`
-- **What it does:** marks carts untouched for `CART_ABANDON_DAYS` (30) as abandoned. Nothing is
-  deleted; the cart returns to active when the customer next opens one.
+- **What it does:** marks carts untouched for `CART_ABANDON_DAYS` (30) as abandoned. The items are
+  kept and the cart returns to active when the customer next opens one; its gift details (message,
+  recipient name and email) are cleared, so no recipient's address is kept for a cart nobody comes
+  back to.
 - **Response:** `{"abandoned": n}`.
 
 #### `review-requests`
