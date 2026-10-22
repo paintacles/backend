@@ -2835,6 +2835,7 @@ release, payment reviews) is omitted from the customer view. The allowlist fails
 | Cancelled | Cancellation notice; for a paid order, that the full payment is being refunded automatically |
 | Shipped | Carrier, tracking number and a tracking link |
 | Delivered | Delivery notice |
+| A gift is delivered | The sender gets the normal delivery notice. The recipient, if the sender gave an email, gets one note about 24 hours later asking if the gift arrived (notify.md); nothing else is ever sent to them |
 | A cart left alone for 48 hours | One reminder, promotional opt-in only (see "Cart reminder email") |
 
 Nothing is emailed when an order is merely created at checkout.

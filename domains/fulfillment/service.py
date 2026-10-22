@@ -15,6 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from core.config import gift_recipient_delay_hours
 from core.crypto import decrypt_field
 from core.logging import get_logger
 from domains.fulfillment import repository
@@ -388,6 +389,74 @@ async def remind_owner_of_gift(
     return "sent" if queued else "noop"
 
 
+async def _schedule_gift_check_in(db: AsyncSession, order_id: UUID) -> None:
+    """The one email to a gift's recipient is queued when the gift is delivered, for a little
+    later. Only the order id travels: the address is read, used and dropped at send time."""
+    order = await _load_order(db, order_id)
+    if not order.is_gift or not order.gift_recipient_email:
+        return
+    await ops_service.enqueue_once(
+        db,
+        "gift.recipient_check_in",
+        {"order_id": str(order_id)},
+        dedupe_key=f"order:{order_id}:gift-check-in",
+        run_at=datetime.now(UTC) + timedelta(hours=gift_recipient_delay_hours()),
+    )
+
+
+async def send_gift_check_in(db: AsyncSession, order_id: UUID) -> str:
+    """Send the recipient their one "have you received your gift?" email, then drop their
+    address. Returns `sent`, or `noop` when there is nobody to write to (no address, the order
+    was cancelled or refunded, the gift is not delivered, the address is suppressed)."""
+    from domains.notify import service as notify_service
+    from domains.notify.rendering import render
+    from shared.notify import notifier_from_env
+
+    order = await _load_order(db, order_id, lock=True)
+    address = order.gift_recipient_email
+    if not order.is_gift or not address:
+        return "noop"
+    if order.status in (OrderStatus.CANCELLED, OrderStatus.REFUNDED):
+        await orders_service.forget_recipient_email(db, order)
+        return "noop"
+    shipment = await repository.get_for_order(db, order_id)
+    if shipment is None or shipment.status != FulfillmentStatus.DELIVERED:
+        return "noop"  # not delivered (yet): the address is kept until it is, or expires
+    skip = await notify_service.skip_reason(
+        db, template="gift_check_in", to_email=address, customer_id=None
+    )
+    if skip is not None:
+        await orders_service.forget_recipient_email(db, order)
+        return "skipped"
+    name = order.gift_recipient_name or ""
+    subject, html, text = render("gift_check_in", {"name": name})
+    port = notifier_from_env()
+    try:
+        await notify_service.send_email(
+            db,
+            port,
+            dedupe_key=f"order:{order_id}:gift-check-in",
+            to_email=address,
+            to_name=name,
+            subject=subject,
+            html=html,
+            text=text,
+        )
+    finally:
+        await port.aclose()
+    await orders_service.forget_recipient_email(db, order)
+    return "sent"
+
+
+async def forget_gift_email(db: AsyncSession, order_id: UUID) -> str:
+    """The expiry: drop the recipient's address if it was never used."""
+    order = await _load_order(db, order_id, lock=True)
+    if not order.gift_recipient_email:
+        return "noop"
+    await orders_service.forget_recipient_email(db, order)
+    return "forgotten"
+
+
 async def release_due(
     db: AsyncSession, limit: int = RELEASE_BATCH, now: datetime | None = None
 ) -> dict:
@@ -487,6 +556,7 @@ async def apply_update(
         await orders_service.record_adjustment(db, fulfillment.order_id, actor, {"delivered": True})
         await _email_customer(db, fulfillment, "delivered")
         await _open_review_window(db, fulfillment.order_id)
+        await _schedule_gift_check_in(db, fulfillment.order_id)
     elif target == FulfillmentStatus.CANCELLED:
         await orders_service.record_adjustment(
             db, fulfillment.order_id, actor, {"fulfillment_cancelled_by_provider": True}
