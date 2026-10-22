@@ -1,0 +1,9 @@
+{% extends "layouts/message.html.j2" %}
+{% import "macros/ui.html.j2" as ui with context %}
+{% set eyebrow = "Admin console" %}
+{% set heading = "A gift order is waiting" %}
+{% block body %}
+{% call ui.paragraph() %}Hi {{ name }},{% endcall %}
+{% call ui.paragraph() %}Gift order {{ order_number }} has been waiting for you for {{ hours }} hours since its refund hold ended.{% endcall %}
+{% call ui.paragraph() %}Open it in the admin console, type its gift message into Printify, then send the order to print. If the customer cancels first, they are refunded automatically and there is nothing to do.{% endcall %}
+{% endblock %}

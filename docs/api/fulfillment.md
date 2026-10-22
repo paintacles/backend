@@ -468,5 +468,12 @@ before that time answers `409 hold_active` with `meta.release_at`; send
 `?confirm_early_release=true` to release it anyway, which is recorded on the order as
 `hold_bypassed_by`. An order whose automatic release was handed to a person has no release time and is routed by hand.
 
+**Gift orders** (`is_gift`) keep the same hold, which is the customer's refund window, but are never
+released automatically: after the hold they wait for the owner, who types the gift message into
+Printify and then calls this route. Inside the hold a gift order cannot be released early at all:
+`409 hold_active` even with `confirm_early_release=true`. An automatic actor is refused with
+`409 gift_needs_owner`. The owner sending it is recorded on the order as `gift_sent_by`. The
+customer can still cancel for an automatic full refund until the order is routed.
+
 `Fulfillment.raw.shipping` keeps what we quoted for shipping next to what Printify actually
 charged; when Printify charged more, an operator alert `shipping.underquoted` is raised.

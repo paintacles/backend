@@ -102,7 +102,11 @@ async def enqueue(
 
 
 async def enqueue_once(
-    db: AsyncSession, task_name: str, payload: dict, dedupe_key: str
+    db: AsyncSession,
+    task_name: str,
+    payload: dict,
+    dedupe_key: str,
+    run_at: datetime | None = None,
 ) -> TaskOutbox | None:
     """Enqueue unless an unfinished row with this dedupe key already exists (the outbox has
     no unique constraint, so repeated triggers would otherwise queue duplicates)."""
@@ -117,7 +121,7 @@ async def enqueue_once(
     )
     if pending is not None:
         return None
-    return await enqueue(db, task_name, payload, dedupe_key=dedupe_key)
+    return await enqueue(db, task_name, payload, dedupe_key=dedupe_key, run_at=run_at)
 
 
 async def claim_due(db: AsyncSession, worker_id: str, limit: int = 10) -> list[TaskOutbox]:

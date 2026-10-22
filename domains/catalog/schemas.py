@@ -593,6 +593,9 @@ class CollectionResponse(BaseModel):
     rule: dict | None
     member_count: int  # pinned members only; rule matches are not counted
     exclusion_count: int  # products the rule is told never to show
+    # Products the collection really shows: pinned members plus rule matches, less exclusions.
+    # For the public only active products count; staff see every status.
+    product_count: int = 0
     banner: CollectionImageResponse | None = None  # None only when there is nothing to show
     card: CollectionImageResponse | None = None
     created_at: datetime

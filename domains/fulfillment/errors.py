@@ -73,9 +73,27 @@ class HoldNotElapsedError(Exception):
         self.release_at = release_at
 
 
+class GiftNeedsOwnerError(Exception):
+    """An automatic actor tried to route a gift order: the owner adds its message by hand."""
+
+    def __init__(self, order_id: object) -> None:
+        super().__init__(f"gift order {order_id} is sent to print by the owner, not automatically")
+        self.order_id = order_id
+
+
 class HoldActiveError(Exception):
     """An admin tried to route a held order without confirming the early release."""
 
     def __init__(self, release_at: object) -> None:
         super().__init__(f"order is held until {release_at}; confirm_early_release releases it now")
+        self.release_at = release_at
+
+
+class GiftHoldActiveError(HoldActiveError):
+    """An admin tried to release a gift order inside its refund hold. Unlike other orders it
+    cannot be released early: the owner handles it only once the customer can no longer cancel
+    during the hold."""
+
+    def __init__(self, release_at: object) -> None:
+        Exception.__init__(self, f"gift order is in its refund hold until {release_at}")
         self.release_at = release_at
