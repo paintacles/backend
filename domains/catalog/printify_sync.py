@@ -34,7 +34,6 @@ from domains.catalog.models import Product, ProductImage, Variant
 from shared.fx import FxRate
 
 METAFIELDS_VERSION = 1
-MAX_SYNC_IMAGES = 30
 POD_AVAILABLE_QTY = 999
 
 _SIZE_GUIDE_TABLE_RE = re.compile(
@@ -240,6 +239,9 @@ def _hashable_norm(norm: dict) -> dict:
         "size_guide": norm["size_guide"],
         "variants": norm["variants"],
         "images": norm["images"],
+        # Bumped when image rows gained the variants they apply to: it makes the next refresh
+        # of every product rewrite its images once, which is how existing products backfill.
+        "image_links": 1,
         "visible": norm["visible"],
         "is_deleted": norm["is_deleted"],
         "is_locked": norm["is_locked"],
@@ -292,7 +294,7 @@ def _pick_sync_images(images: list[dict]) -> list[dict]:
         pos = {"front": 0, "back": 1}.get(img["position"], 2)
         return (0 if img["is_default"] else 1, pos)
 
-    return sorted(images, key=rank)[:MAX_SYNC_IMAGES]
+    return sorted(images, key=rank)
 
 
 def _metafields(norm: dict, previous: dict | None, now: str) -> dict:
@@ -350,6 +352,40 @@ def _below_cost_count(product: Product) -> int:
 def _variant_options(variant: Variant) -> dict:
     opts = (variant.attributes or {}).get("options", {})
     return opts if isinstance(opts, dict) else {}
+
+
+def _public_images(product: Product, listed: list[Variant]) -> list[dict]:
+    """The storefront's pictures, each with the listed variants it is for.
+
+    A picture the supplier made for variants that are all unlisted is left out: with no
+    variant left it would read as shared and show on every colour. A picture the supplier
+    never tied to a variant (an owner upload) is shared and keeps an empty list."""
+    by_provider = {
+        str((v.attributes or {}).get("provider_variant_id")): v.id
+        for v in listed
+        if (v.attributes or {}).get("provider_variant_id")
+    }
+    listed_ids = {v.id for v in listed}
+    out = []
+    for i in product.images:
+        ids = [by_provider[p] for p in map(str, i.provider_variant_ids or []) if p in by_provider]
+        if i.variant_id in listed_ids and i.variant_id not in ids:
+            ids.append(i.variant_id)
+        if not ids and (i.provider_variant_ids or i.variant_id):
+            continue
+        out.append(
+            {
+                "url": i.url,
+                "alt": i.alt,
+                "position": i.position,
+                "width": i.width_px,
+                "height": i.height_px,
+                "renditions": list(i.renditions or []),
+                "thumbhash": i.thumbhash,
+                "variant_ids": [str(v) for v in ids],
+            }
+        )
+    return out
 
 
 def present_public(product: Product, rate: FxRate | None = None, currency: str = "USD") -> dict:
@@ -417,18 +453,7 @@ def present_public(product: Product, rate: FxRate | None = None, currency: str =
             (v["price_minor"] for v in variants if v["available"]), default=None
         ),
         "variants": sorted(variants, key=lambda v: v["position"]),
-        "images": [
-            {
-                "url": i.url,
-                "alt": i.alt,
-                "position": i.position,
-                "width": i.width_px,
-                "height": i.height_px,
-                "renditions": list(i.renditions or []),
-                "thumbhash": i.thumbhash,
-            }
-            for i in product.images
-        ],
+        "images": _public_images(product, listed),
     }
 
 
@@ -613,7 +638,13 @@ async def import_printify_product(
             except Exception:  # noqa: BLE001 — mirror is best-effort; source URL stays
                 url = img["src"]
         db.add(
-            ProductImage(product_id=product.id, url=url, alt=img["mockup_id"], position=position)
+            ProductImage(
+                product_id=product.id,
+                url=url,
+                alt=img["mockup_id"],
+                position=position,
+                provider_variant_ids=[str(i) for i in img["variant_ids"]],
+            )
         )
     await image_service.kick(db)
     meta = dict(product.metafields or {}) if isinstance(product.metafields, dict) else {}
@@ -975,6 +1006,7 @@ async def _reconcile_images(
     touched = 0
     for position, img in enumerate(picked):
         row = by_mock.get(img["mockup_id"])
+        linked = [str(i) for i in img["variant_ids"]]
         if row is None:
             url = img["src"]
             if mirror_images:
@@ -985,7 +1017,11 @@ async def _reconcile_images(
                     url = img["src"]
             db.add(
                 ProductImage(
-                    product_id=product.id, url=url, alt=img["mockup_id"], position=position
+                    product_id=product.id,
+                    url=url,
+                    alt=img["mockup_id"],
+                    position=position,
+                    provider_variant_ids=linked,
                 )
             )
             touched += 1
@@ -1002,6 +1038,9 @@ async def _reconcile_images(
                 touched += 1
         if row.position != position:
             row.position = position
+            touched += 1
+        if list(row.provider_variant_ids or []) != linked:
+            row.provider_variant_ids = linked
             touched += 1
     for row in managed:
         if (row.alt or "") not in set(wanted):
