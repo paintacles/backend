@@ -335,7 +335,7 @@ async def test_importing_a_printify_product_queues_the_resize(db):
         .scalars()
         .all()
     )
-    assert len(pending) == min(30, len(raw["images"]))
+    assert len(pending) == len(raw["images"])
 
 
 async def test_the_storefront_view_carries_renditions_too(db):

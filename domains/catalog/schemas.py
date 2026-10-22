@@ -349,6 +349,9 @@ class PublicImage(BaseModel):
     height: int | None
     renditions: list[RenditionResponse] = Field(default_factory=list)
     thumbhash: str | None = None
+    # Variants this picture is for (a colour's mockup lists every size). Empty means it is
+    # shared and belongs on every variant.
+    variant_ids: list[UUID] = Field(default_factory=list)
 
 
 class PublicProductResponse(BaseModel):

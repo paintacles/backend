@@ -56,7 +56,7 @@ async def test_import_then_refresh_unchanged(db, raw):
     product, report = await printify_sync.import_printify_product(db, raw, None)
     assert report["variants_imported"] == 100  # only is_enabled
     assert report["skipped_disabled"] == len(raw["variants"]) - 100
-    assert len(product.images) == min(30, len(raw["images"]))
+    assert len(product.images) == len(raw["images"])
     assert product.metafields["version"] == 1
     assert product.metafields["provider"]["blueprint_id"] == 706
     assert "size-guide" not in (product.description or "")
@@ -390,3 +390,64 @@ async def test_refresh_drops_a_mockup_the_provider_removed(db, raw):
         printify_sync.normalize_product(changed, None)["images"]
     )
     assert {i.alt for i in reloaded.images} == {img["mockup_id"] for img in wanted}
+
+
+async def test_every_mockup_is_imported_with_the_variants_it_is_for(db, raw):
+    """No image cap: a product with many colours keeps every colour's pictures, and each row
+    remembers the supplier variants it applies to."""
+    product, _ = await printify_sync.import_printify_product(db, raw, None)
+
+    assert len(product.images) == len(raw["images"])
+    by_mockup = {str(i["mockup_id"]): [str(v) for v in i["variant_ids"]] for i in raw["images"]}
+    for image in product.images:
+        assert image.provider_variant_ids == by_mockup[image.alt]
+
+
+async def test_refresh_backfills_the_variants_of_images_synced_before_they_were_stored(db, raw):
+    """Products imported before images stored their variants carry empty lists. The next
+    refresh must rewrite them rather than call the product unchanged."""
+    from domains.catalog import service as catalog_service
+
+    product, _ = await printify_sync.import_printify_product(db, raw, None)
+    expected = {i.alt: list(i.provider_variant_ids) for i in product.images}
+    for image in product.images:
+        image.provider_variant_ids = []
+    meta = dict(product.metafields)
+    meta["sync"] = {**meta["sync"], "last_content_hash": "from-before-image-links"}
+    product.metafields = meta
+    await db.flush()
+
+    fresh = await catalog_service.get_by_id(db, product.id, for_update=True)
+    report = await printify_sync.apply_content_sync(db, fresh, raw, None)
+
+    assert report["unchanged"] is False
+    assert {i.alt: list(i.provider_variant_ids) for i in fresh.images} == expected
+    again = await printify_sync.apply_content_sync(db, fresh, raw, None)
+    assert again["unchanged"] is True
+
+
+async def test_public_images_carry_the_listed_variants_they_are_for(db, raw):
+    """A colour's mockup lists that colour's variants; a picture with no supplier link is
+    shared (empty); one made only for unlisted variants is left out."""
+    from domains.catalog.models import ProductImage
+
+    product, _ = await printify_sync.import_printify_product(db, raw, None)
+    listed = {str(v.id) for v in product.variants if v.attributes.get("listed", True)}
+    shared = ProductImage(product_id=product.id, url="https://cdn.example/s.jpg", alt="shared")
+    orphan = ProductImage(
+        product_id=product.id,
+        url="https://cdn.example/o.jpg",
+        alt="orphan",
+        provider_variant_ids=["999999999"],
+    )
+    db.add_all([shared, orphan])
+    await db.flush()
+    await db.refresh(product, attribute_names=["images", "variants"])
+
+    images = {i["alt"]: i for i in printify_sync.present_public(product)["images"]}
+
+    assert images["shared"]["variant_ids"] == []
+    assert "orphan" not in images
+    linked = [i for alt, i in images.items() if alt not in {"shared"}]
+    assert linked and all(i["variant_ids"] for i in linked)
+    assert all(set(i["variant_ids"]) <= listed for i in linked)
