@@ -18,6 +18,8 @@ _TASKS = {
     "sync.printify_shipping": "sync.printify_shipping",
     "fulfillment.release_order": "fulfillment.release_order",
     "gift.remind_owner": "gift.remind_owner",
+    "gift.recipient_check_in": "gift.recipient_check_in",
+    "gift.forget_recipient_email": "gift.forget_recipient_email",
     "catalog.image_renditions": "catalog.image_renditions",
 }
 

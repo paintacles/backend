@@ -831,8 +831,10 @@ async def list_collections(
     params: PaginationParams = Depends(pagination),
     db: AsyncSession = Depends(get_db),
 ) -> PaginatedResponse[CollectionResponse]:
-    _ = request
-    items, total = await service.list_collections(db, params.page, params.page_size)
+    is_admin = await _optional_admin(request, db) is not None
+    items, total = await service.list_collections(
+        db, params.page, params.page_size, public=not is_admin
+    )
     return PaginatedResponse.build(items, total, params)
 
 
@@ -844,9 +846,9 @@ async def get_collection_by_handle(
     db: AsyncSession = Depends(get_db),
     fx: _Fx = Depends(storefront_currency),
 ) -> CollectionResponse:
-    _ = request
+    is_admin = await _optional_admin(request, db) is not None
     try:
-        return await service.get_collection_by_handle(db, handle)
+        return await service.get_collection_by_handle(db, handle, public=not is_admin)
     except CollectionNotFoundError as exc:
         raise await _unresolved(db, fx, "collection_not_found", handle) from exc
 
@@ -856,9 +858,9 @@ async def get_collection_by_handle(
 async def get_collection(
     request: Request, collection_id: UUID, db: AsyncSession = Depends(get_db)
 ) -> CollectionResponse:
-    _ = request
+    is_admin = await _optional_admin(request, db) is not None
     try:
-        return await service.get_collection(db, collection_id)
+        return await service.get_collection(db, collection_id, public=not is_admin)
     except CollectionNotFoundError as exc:
         raise _error(status.HTTP_404_NOT_FOUND, "collection_not_found", str(exc)) from exc
 

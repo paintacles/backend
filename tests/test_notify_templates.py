@@ -15,6 +15,7 @@ from domains.notify.registry import (
     MARKETING,
     ORDER_MONEY,
     ORDER_UPDATES,
+    RECIPIENT,
     STAFF,
     TEMPLATE_META,
     TEMPLATES,
@@ -26,8 +27,8 @@ from domains.notify.samples import SAMPLE_CONTEXTS
 # -- the registry ---------------------------------------------------------------------------------
 
 
-def test_there_are_thirty_five_templates_and_each_is_described():
-    assert len(TEMPLATES) == 35
+def test_there_are_thirty_seven_templates_and_each_is_described():
+    assert len(TEMPLATES) == 37
     assert set(TEMPLATES) == set(TEMPLATE_META) == set(SAMPLE_CONTEXTS)
 
 
@@ -73,7 +74,7 @@ def test_who_receives_what_follows_the_template_name():
                 True,
             )
         else:
-            assert meta.audience == CUSTOMER
+            assert meta.audience == (RECIPIENT if name == "gift_check_in" else CUSTOMER)
 
 
 def test_money_emails_are_mandatory():
@@ -141,6 +142,8 @@ SUBJECTS = {
     "admin_new_signin": "New sign-in to the admin console",
     "admin_backup_code_used": "A backup code was used to sign in",
     "admin_gift_waiting": "Gift order PT-10042 is waiting for you",
+    "admin_gift_paid": "New gift order PT-10042",
+    "gift_check_in": "Have you received your gift?",
 }
 
 
