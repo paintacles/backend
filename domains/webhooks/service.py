@@ -279,27 +279,119 @@ async def _dispatch(
 async def _dispatch_product_event(
     db: AsyncSession, provider: str, event: ProviderWebhookEvent, actor: str
 ) -> None:
-    """Printify product events: `publish:succeeded` enqueues a content
-    refresh (cheap when unchanged — hash short-circuits); other topics
-    record-only (ingest already stored the event row)."""
-    from domains.catalog import printify_sync
-    from domains.ops import service as ops_service
+    """Printify product events.
 
+    `product:publish:started` closes the channel handshake: for an API-linked shop
+    Printify holds the product unpublished until the channel reports the outcome.
+    A known product is activated here (through the storefront's own sellability
+    gates) and confirmed with its listing reference; anything unknown or not
+    sellable is refused with a reason (`publishing_failed.json`), so the publish
+    shows the truth in Printify's dashboard instead of hanging and silently
+    reverting to unpublished.
+
+    `product:publish:succeeded` enqueues a content refresh (cheap when unchanged —
+    hash short-circuits); every other topic is record-only (ingest already stored
+    the event row). Confirm-call errors propagate: the event row rolls back with
+    the transaction, so Printify's redelivery starts clean.
+    """
     _ = actor
-    if provider != "printify" or event.event_type != "product:publish:succeeded":
-        return
+    if provider != "printify":
+        return  # today only Printify sends product topics
     raw = event.raw if isinstance(event.raw, dict) else {}
     pid = raw.get("_printify_product_id")
-    if not pid:
+    if event.event_type == "product:publish:started":
+        await _close_publish_handshake(db, pid)
         return
+    if event.event_type == "product:publish:succeeded" and pid:
+        from domains.catalog import printify_sync
+        from domains.ops import service as ops_service
+
+        product = await printify_sync.find_local_product(db, str(pid))
+        if product is None:
+            return  # not imported — nothing to refresh
+        await ops_service.enqueue(
+            db,
+            "sync.printify_refresh",
+            {"product_id": str(product.id)},
+            dedupe_key=f"printify-refresh:{pid}",
+        )
+
+
+async def _close_publish_handshake(db: AsyncSession, pid: object) -> None:
+    """Report a publish request's outcome to Printify.
+
+    Managed-marketplace channels answer the handshake themselves; as Printify's own
+    integration channel (the API shop), Printify waits on us. The activation goes
+    through the catalog's own transition (sellability gates included) so publishing
+    can never list a product whose customers' orders we could not fulfil.
+    """
+    from domains.catalog import printify_sync
+    from domains.catalog.errors import IllegalStatusTransitionError, ProductNotSellableError
+    from domains.catalog.models import ProductStatus
+    from domains.fulfillment.adapters import registry
+    from domains.ops import service as ops_service
+
+    if not pid:
+        await ops_service.record_warning(
+            db,
+            kind="publish_handshake",
+            source="printify webhook",
+            message="product:publish:started without a product id: nothing to confirm",
+        )
+        return
+    adapter = registry.get("printify")  # unconfigured → RuntimeError → router 503 → redelivery
     product = await printify_sync.find_local_product(db, str(pid))
     if product is None:
-        return  # not imported — nothing to refresh
-    await ops_service.enqueue(
-        db,
-        "sync.printify_refresh",
-        {"product_id": str(product.id)},
-        dedupe_key=f"printify-refresh:{pid}",
+        await adapter.confirm_publish_failed(
+            printify_product_id=str(pid), reason="not imported yet"
+        )
+        await ops_service.record_warning(
+            db,
+            kind="publish_handshake",
+            source="printify webhook",
+            message="publish refused as failed (not imported yet): import the product first",
+            details={"printify_product_id": str(pid)},
+        )
+        return
+    details = {"printify_product_id": str(pid)}
+    if product.status != ProductStatus.ACTIVE:
+        from domains.catalog import service as catalog_service
+
+        try:
+            await catalog_service.transition(db, product.id, ProductStatus.ACTIVE)
+        except ProductNotSellableError as exc:
+            await adapter.confirm_publish_failed(
+                printify_product_id=str(pid),
+                reason="not sellable: " + "; ".join(exc.reasons),
+            )
+            await ops_service.record_warning(
+                db,
+                kind="publish_handshake",
+                source="printify webhook",
+                message="publish refused as failed: the product is not sellable locally",
+                product_id=product.id,
+                product_title=product.title,
+                details={**details, "reasons": exc.reasons},
+            )
+            return
+        except IllegalStatusTransitionError:
+            await adapter.confirm_publish_failed(
+                printify_product_id=str(pid),
+                reason="archived locally: republishing needs a local reactivation first",
+            )
+            await ops_service.record_warning(
+                db,
+                kind="publish_handshake",
+                source="printify webhook",
+                message="publish refused as failed: the local product is archived",
+                product_id=product.id,
+                product_title=product.title,
+                details=details,
+            )
+            return
+    await adapter.confirm_publish_succeeded(
+        printify_product_id=str(pid),
+        external={"id": str(product.id), "handle": str(product.uid)},
     )
 
 

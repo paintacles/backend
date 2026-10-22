@@ -373,6 +373,31 @@ class PrintifyAdapter:
         data = response.json()
         return data if isinstance(data, dict) else {}
 
+    # --- Publish handshake (the channel must report the listing outcome) ---
+
+    async def confirm_publish_succeeded(self, *, printify_product_id: str, external: dict) -> None:
+        """Close a publish request for the channel: our storefront lists the product,
+        referenced by `external`. For an API-linked shop Printify holds the product
+        unpublished until this (or `publishing_failed.json`) arrives."""
+        response = await call(
+            self._client,
+            "POST",
+            f"/shops/{self._shop_id}/products/{printify_product_id}/publishing_succeeded.json",
+            json={"external": external},
+        )
+        _ = response.json()
+
+    async def confirm_publish_failed(self, *, printify_product_id: str, reason: str) -> None:
+        """Close a publish request as refused, with a why. Printify then marks the
+        attempt failed in the dashboard instead of leaving it pending forever."""
+        response = await call(
+            self._client,
+            "POST",
+            f"/shops/{self._shop_id}/products/{printify_product_id}/publishing_failed.json",
+            json={"reason": reason},
+        )
+        _ = response.json()
+
     def map_status(self, status_raw: str, has_tracking: bool) -> str | None:
         """Pure table lookup. Tracking-floor logic lives in the service."""
         _ = has_tracking
