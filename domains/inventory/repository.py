@@ -26,34 +26,53 @@ async def save(db: AsyncSession, *instances: object) -> None:
         await db.refresh(instance)
 
 
+# Big enough for any product's variants, small enough for SQLite's bound-parameter limit.
+_UPSERT_CHUNK = 500
+
+
 async def upsert_levels(
     db: AsyncSession, location: Location, snapshot: list[tuple[str, int]]
 ) -> int:
-    """Insert-or-update one snapshot. Sorted input → deterministic write order."""
-    touched = 0
-    for sku, quantity in sorted(snapshot):
-        item = (
-            await db.execute(select(InventoryItem).where(InventoryItem.sku == sku))
-        ).scalar_one_or_none()
-        if item is None:
-            item = InventoryItem(sku=sku)
-            db.add(item)
+    """Insert-or-update one snapshot. Sorted input → deterministic write order.
+
+    Set-based per chunk (one read of the items, one of their levels, one flush) rather than
+    several statements per SKU: a product's variants arrive together, and on a remote database
+    each round trip costs far more than the rows it carries."""
+    ordered = sorted(snapshot)
+    for start in range(0, len(ordered), _UPSERT_CHUNK):
+        # A SKU listed twice keeps its last quantity, as the one-at-a-time loop did.
+        wanted = dict(ordered[start : start + _UPSERT_CHUNK])
+        items = {
+            item.sku: item
+            for item in (
+                await db.execute(select(InventoryItem).where(InventoryItem.sku.in_(wanted)))
+            ).scalars()
+        }
+        created = [InventoryItem(sku=sku) for sku in wanted if sku not in items]
+        if created:
+            db.add_all(created)
             await db.flush()
-        level = (
-            await db.execute(
-                select(InventoryLevel).where(
-                    InventoryLevel.item_id == item.id,
-                    InventoryLevel.location_id == location.id,
+            items.update({item.sku: item for item in created})
+        levels = {
+            level.item_id: level
+            for level in (
+                await db.execute(
+                    select(InventoryLevel).where(
+                        InventoryLevel.location_id == location.id,
+                        InventoryLevel.item_id.in_([items[sku].id for sku in wanted]),
+                    )
                 )
-            )
-        ).scalar_one_or_none()
-        if level is None:
-            db.add(InventoryLevel(item_id=item.id, location_id=location.id, quantity=quantity))
-        else:
-            level.quantity = quantity
-        touched += 1
+            ).scalars()
+        }
+        for sku, quantity in wanted.items():
+            item = items[sku]
+            level = levels.get(item.id)
+            if level is None:
+                db.add(InventoryLevel(item_id=item.id, location_id=location.id, quantity=quantity))
+            else:
+                level.quantity = quantity
     await db.flush()
-    return touched
+    return len(ordered)
 
 
 async def availability(db: AsyncSession, sku: str) -> tuple[int, dict[str, int]]:

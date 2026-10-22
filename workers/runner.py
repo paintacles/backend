@@ -12,6 +12,7 @@ from workers.tasks.notify import run_send_email
 from workers.tasks.sync import (
     run_image_renditions,
     run_printify_availability_sweep,
+    run_printify_publish,
     run_printify_shipping_sync,
     run_reconcile_fulfillments,
     run_release_order,
@@ -22,6 +23,7 @@ _LOCAL = {
     "sync.reconcile_fulfillments",
     "sync.printify_availability",
     "sync.printify_refresh",
+    "sync.printify_publish",
     "sync.printify_shipping",
     "fulfillment.release_order",
     "catalog.image_renditions",
@@ -67,6 +69,8 @@ async def run_pulled(db: AsyncSession, worker_id: str, limit: int = 10) -> dict:
                 await run_release_order(**row.payload)
             elif row.task_name == "catalog.image_renditions":
                 await run_image_renditions(db)
+            elif row.task_name == "sync.printify_publish":
+                await run_printify_publish(db, **row.payload)
             else:
                 await _run_printify_refresh(db, row.payload)
             await ops_service.complete(db, row.id, ok=True)
