@@ -3205,7 +3205,7 @@
           "admin-auth"
         ],
         "summary": "Login",
-        "description": "Password plus the current authenticator code (or an unused backup code), in one call.",
+        "description": "Password, plus the current authenticator code (or an unused backup code) when the\nauthenticator is on, in one call.",
         "operationId": "login_api_v1_admin_auth_login_post",
         "requestBody": {
           "content": {
@@ -3352,7 +3352,7 @@
           "admin-auth"
         ],
         "summary": "Accept Invite",
-        "description": "Spend an invitation: choose a name and password. The response carries the authenticator\nsecret (shown once); sign in with the first code to finish.",
+        "description": "Spend an invitation: choose a name and password, then sign in with them. The\nauthenticator is optional, switched on later from the profile.",
         "operationId": "accept_invite_api_v1_admin_auth_accept_invite_post",
         "requestBody": {
           "content": {
@@ -3370,49 +3370,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Enrolment"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/admin/auth/mfa-setup": {
-      "post": {
-        "tags": [
-          "admin-auth"
-        ],
-        "summary": "Mfa Setup",
-        "description": "After an owner reset the authenticator: the emailed link plus the password give a new\nsecret (shown once).",
-        "operationId": "mfa_setup_api_v1_admin_auth_mfa_setup_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/MfaSetup"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Enrolment"
+                  "$ref": "#/components/schemas/AdminProfile"
                 }
               }
             }
@@ -3567,6 +3525,140 @@
                 }
               }
             }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/admin/auth/mfa/enrol": {
+      "post": {
+        "tags": [
+          "admin-auth"
+        ],
+        "summary": "Begin Mfa",
+        "description": "Start switching the authenticator on. The secret is shown once and is not asked for at\nsign-in until `/mfa/confirm` proves a code from it.",
+        "operationId": "begin_mfa_api_v1_admin_auth_mfa_enrol_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MfaBegin"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Enrolment"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/admin/auth/mfa/confirm": {
+      "post": {
+        "tags": [
+          "admin-auth"
+        ],
+        "summary": "Confirm Mfa",
+        "description": "Prove a code from the new authenticator: it is on from now, and sign-in asks for a code.\nReturns the backup codes (shown once).",
+        "operationId": "confirm_mfa_api_v1_admin_auth_mfa_confirm_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MfaConfirm"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupCodes"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/admin/auth/mfa/disable": {
+      "post": {
+        "tags": [
+          "admin-auth"
+        ],
+        "summary": "Disable Mfa",
+        "description": "Switch the authenticator off (password plus a code or backup code). Backup codes are\ndeleted and your other sessions end; this one stays.",
+        "operationId": "disable_mfa_api_v1_admin_auth_mfa_disable_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MfaDisable"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
           },
           "422": {
             "description": "Validation Error",
@@ -13217,17 +13309,10 @@
           "admin": {
             "$ref": "#/components/schemas/AdminProfile"
           },
-          "backup_codes": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Backup Codes",
-            "description": "Single-use recovery codes, present only on the sign-in that activates the account. Shown once: store them somewhere safe."
-          },
           "backup_codes_remaining": {
             "type": "integer",
             "title": "Backup Codes Remaining",
+            "description": "Unused backup codes left (always 0 while the authenticator is off)",
             "default": 0
           }
         },
@@ -13547,18 +13632,24 @@
             "title": "Password"
           },
           "code": {
-            "type": "string",
-            "maxLength": 16,
-            "minLength": 6,
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 16,
+                "minLength": 6
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Code",
-            "description": "Authenticator code, or one of your single-use backup codes"
+            "description": "Only for an admin with the authenticator on: the current authenticator code, or one of their single-use backup codes"
           }
         },
         "type": "object",
         "required": [
           "email",
-          "password",
-          "code"
+          "password"
         ],
         "title": "AdminLogin"
       },
@@ -14099,6 +14190,11 @@
             "type": "string",
             "title": "Status"
           },
+          "mfa_enabled": {
+            "type": "boolean",
+            "title": "Mfa Enabled",
+            "description": "The authenticator is on: sign-in asks for a code as well as the password"
+          },
           "last_login_at": {
             "anyOf": [
               {
@@ -14124,6 +14220,7 @@
           "name",
           "role",
           "status",
+          "mfa_enabled",
           "last_login_at",
           "created_at"
         ],
@@ -17553,7 +17650,7 @@
           "otpauth_uri"
         ],
         "title": "Enrolment",
-        "description": "Add `totp_secret` (or scan `otpauth_uri` as a QR code) in an authenticator app, then sign\nin with the current code: the first valid code switches the account on. Shown once."
+        "description": "Add `totp_secret` (or scan `otpauth_uri` as a QR code) in an authenticator app, then\nconfirm with the current code: the authenticator is on only from that moment. Shown once."
       },
       "FacetCount": {
         "properties": {
@@ -18755,14 +18852,8 @@
         ],
         "title": "MergeResult"
       },
-      "MfaSetup": {
+      "MfaBegin": {
         "properties": {
-          "token": {
-            "type": "string",
-            "maxLength": 200,
-            "minLength": 20,
-            "title": "Token"
-          },
           "password": {
             "type": "string",
             "maxLength": 128,
@@ -18772,10 +18863,48 @@
         },
         "type": "object",
         "required": [
-          "token",
           "password"
         ],
-        "title": "MfaSetup"
+        "title": "MfaBegin"
+      },
+      "MfaConfirm": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "maxLength": 7,
+            "minLength": 6,
+            "title": "Code",
+            "description": "Current code from the new authenticator"
+          }
+        },
+        "type": "object",
+        "required": [
+          "code"
+        ],
+        "title": "MfaConfirm"
+      },
+      "MfaDisable": {
+        "properties": {
+          "password": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Password"
+          },
+          "code": {
+            "type": "string",
+            "maxLength": 16,
+            "minLength": 6,
+            "title": "Code",
+            "description": "Current authenticator code, or one of your single-use backup codes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "password",
+          "code"
+        ],
+        "title": "MfaDisable"
       },
       "ModerateRequest": {
         "properties": {

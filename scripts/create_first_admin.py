@@ -6,17 +6,17 @@ here, by someone with access to the database. Everyone after that is invited fro
 Usage (DATABASE_URL, SECRET_KEY and PII_ENCRYPTION_KEYS must be set, as for the app):
 
     .venv/bin/python scripts/create_first_admin.py
-        in a terminal, asks for the email, name and password (14+ characters), then prints the
-        authenticator secret ONCE. --email and --name skip their questions.
-        Add it to an authenticator app, then sign in with email + password + the 6-digit code.
+        in a terminal, asks for the email, name and password (14+ characters) and creates the
+        owner. --email and --name skip their questions. Sign in with email + password; the
+        authenticator is optional and switched on from your profile in the console.
         Set ADMIN_BOOTSTRAP_PASSWORD to skip the prompt (provisioning), and unset it afterwards.
 
     .venv/bin/python scripts/create_first_admin.py --email you@example.com --name "Your Name"
-        the same without the email and name questions; still asks for the password,
-        then prints the authenticator secret ONCE.
+        the same without the email and name questions; still asks for the password.
 
     .venv/bin/python scripts/create_first_admin.py --reset-mfa you@example.com
-        a new authenticator secret for an admin who lost theirs (signs them out)
+        switches off the authenticator of an admin who lost theirs (signs them out); they sign
+        in with their password and can set it up again from their profile
 
     .venv/bin/python scripts/create_first_admin.py --unlock you@example.com
         clears a lockout after too many wrong passwords
@@ -36,18 +36,16 @@ from core.db import async_session_factory
 from domains.admin import bootstrap
 
 
-def _show(enrolment) -> None:
+def _show_created(admin) -> None:
     print()
-    print(f"Admin:            {enrolment.email}")
-    print(f"Authenticator key: {enrolment.totp_secret}")
-    print(f"otpauth URI:       {enrolment.otpauth_uri}")
-    print()
-    print(
-        "Add the key (or scan the URI as a QR code) in an authenticator app now: it is not shown again."
-    )
-    print(
-        "Then sign in with email + password + the current 6-digit code; the first code activates the account."
-    )
+    print(f"Owner created: {admin.email}")
+    print("Sign in to the console with your email and password.")
+    print("The authenticator is optional: switch it on from your profile once you are in.")
+
+
+def _show_reset(admin) -> None:
+    print(f"Authenticator switched off for {admin.email}; their sessions have ended.")
+    print("They sign in with their password and can set it up again from their profile.")
 
 
 def _password() -> str:
@@ -77,12 +75,12 @@ async def run(args: argparse.Namespace) -> None:
     name = _ask("Name", args.name) if creating else ""
     async with async_session_factory() as db:
         if args.reset_mfa:
-            _show(await bootstrap.reset_mfa(db, args.reset_mfa))
+            _show_reset(await bootstrap.reset_mfa(db, args.reset_mfa))
         elif args.unlock:
             await bootstrap.unlock(db, args.unlock)
             print(f"Unlocked {args.unlock}.")
         else:
-            _show(await bootstrap.create_first_owner(db, email, name, _password()))
+            _show_created(await bootstrap.create_first_owner(db, email, name, _password()))
         await db.commit()
 
 

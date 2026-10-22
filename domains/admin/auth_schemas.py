@@ -19,11 +19,12 @@ def _lower(value: str) -> str:
 class AdminLogin(BaseModel):
     email: str = Field(..., min_length=3, max_length=320, pattern=EMAIL_PATTERN)
     password: str = Field(..., min_length=1, max_length=128)
-    code: str = Field(
-        ...,
+    code: str | None = Field(
+        None,
         min_length=6,
         max_length=16,
-        description="Authenticator code, or one of your single-use backup codes",
+        description="Only for an admin with the authenticator on: the current authenticator "
+        "code, or one of their single-use backup codes",
     )
 
     model_config = ConfigDict(str_strip_whitespace=True)
@@ -37,6 +38,9 @@ class AdminProfile(BaseModel):
     name: str
     role: str
     status: str
+    mfa_enabled: bool = Field(
+        description="The authenticator is on: sign-in asks for a code as well as the password"
+    )
     last_login_at: datetime | None
     created_at: datetime
 
@@ -54,12 +58,9 @@ class AdminTokens(BaseModel):
 
 class AdminAuthResponse(AdminTokens):
     admin: AdminProfile
-    backup_codes: list[str] = Field(
-        default_factory=list,
-        description="Single-use recovery codes, present only on the sign-in that activates the "
-        "account. Shown once: store them somewhere safe.",
+    backup_codes_remaining: int = Field(
+        0, description="Unused backup codes left (always 0 while the authenticator is off)"
     )
-    backup_codes_remaining: int = 0
 
 
 class BackupCodesRequest(BaseModel):
@@ -95,17 +96,32 @@ class AcceptInvite(BaseModel):
 
 
 class Enrolment(BaseModel):
-    """Add `totp_secret` (or scan `otpauth_uri` as a QR code) in an authenticator app, then sign
-    in with the current code: the first valid code switches the account on. Shown once."""
+    """Add `totp_secret` (or scan `otpauth_uri` as a QR code) in an authenticator app, then
+    confirm with the current code: the authenticator is on only from that moment. Shown once."""
 
     email: str
     totp_secret: str
     otpauth_uri: str
 
 
-class MfaSetup(BaseModel):
-    token: str = Field(..., min_length=20, max_length=200)
+class MfaBegin(BaseModel):
     password: str = Field(..., min_length=1, max_length=128)
+
+
+class MfaConfirm(BaseModel):
+    code: str = Field(
+        ..., min_length=6, max_length=7, description="Current code from the new authenticator"
+    )
+
+
+class MfaDisable(BaseModel):
+    password: str = Field(..., min_length=1, max_length=128)
+    code: str = Field(
+        ...,
+        min_length=6,
+        max_length=16,
+        description="Current authenticator code, or one of your single-use backup codes",
+    )
 
 
 class ForgotPassword(BaseModel):
