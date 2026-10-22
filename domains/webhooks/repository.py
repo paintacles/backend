@@ -4,6 +4,7 @@ import hashlib
 import json
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domains.webhooks.models import ProcessedEvent, ProviderClaim
@@ -49,11 +50,22 @@ async def record(
     applied: bool,
     note: str | None = None,
     raw: dict | None = None,
-) -> ProcessedEvent:
+) -> ProcessedEvent | None:
+    """Record one delivery, or None when another delivery of the same event already did.
+
+    The `get_event` check cannot see a delivery still in flight: a provider that gives up
+    waiting redelivers while the first request works, the second insert waits on the unique
+    index and then finds it taken. That is a duplicate to acknowledge, not a 500: providers
+    retry a 5xx, and Printify blocks the webhook after three. The savepoint keeps the rest
+    of the caller's transaction intact."""
     event = ProcessedEvent(
         provider=provider, event_id=event_id, applied=applied, note=note, raw=bounded_raw(raw)
     )
-    await save(db, event)
+    try:
+        async with db.begin_nested():
+            await save(db, event)
+    except IntegrityError:
+        return None
     return event
 
 

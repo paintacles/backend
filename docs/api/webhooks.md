@@ -207,22 +207,30 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 
 **Notes**
 
-Product events (`product:publish:*`) carry no order. `started` closes Printify's
-publish handshake (per Printify's channel contract, publishing locks the listing
-until the channel reports the outcome): the endpoint mirrors the product into the
-storefront — a product not present yet is imported on the spot (content +
-availability + artwork in one pass) — then activates it locally (through the
-catalog's own sellability gates) and confirms the publish to Printify with the
-storefront listing reference (`{id, handle}`). A product that cannot be mirrored
+Product events (`product:publish:*`) carry no order. `started` queues Printify's
+publish handshake and answers `202` at once (per Printify's channel contract,
+publishing locks the listing until the channel reports the outcome, and mirroring a
+new product can take longer than Printify waits for a webhook answer). One
+`sync.printify_publish` outbox row is queued per product, however many deliveries
+arrive; the task runner (`/internal/tasks/pull` every minute, or the worker relay)
+mirrors the product into the storefront — a product not present yet is imported
+(content + availability + artwork in one pass) — then activates it locally (through
+the catalog's own sellability gates) and confirms the publish to Printify with the
+storefront listing reference (`{id, handle}`), usually within a minute or two. A product that cannot be mirrored
 (import rejected, e.g. a bad or colliding payload) or is not sellable, or archived
 locally, is refused to Printify with `publishing_failed.json` and a reason, and a
 `publish_handshake` sync warning is raised for admin action. An unexpected error of
 ours during the handshake is treated the same way (logged with its traceback, partial
 writes rolled back, `publishing_failed.json` with `channel error: <ExceptionType>`, a
-warning) and still answers `202`: Printify retries a `4xx`/`5xx` three times and then
-blocks the webhook for an hour, with the product locked meanwhile. Only a Printify or
-network failure answers non-2xx, so the redelivery can retry. `succeeded` queues a
-refresh of the linked product, other product topics are only recorded.
+warning). A Printify or network failure in the task decides nothing: the task is
+queued again after 1, 2, 4 and 8 minutes (or Printify's `Retry-After`) and
+dead-letters after the fifth attempt. `succeeded` queues a refresh of the linked
+product, other product topics are only recorded.
+
+A redelivery that arrives while the first delivery of the same event is still being
+processed answers `202` with `"note": "duplicate acknowledged"`, like any other
+duplicate (it used to collide with the first on the event's unique key and answer
+`500`; Printify blocks a webhook after three failed deliveries).
 
 ### POST /brevo/{token}
 
@@ -678,8 +686,10 @@ evidence refs for the provider ticket.
 
 Printify product events (`product:publish:*`) carry no order. `started` closes
 Printify's publish handshake the way the channel contract requires: publish locks
-the listing until this channel reports the outcome. Unknown product → mirrored
-(imported on the spot, content + availability + artwork), then activated through
+the listing until this channel reports the outcome. The webhook answers `202` at
+once and queues one `sync.printify_publish` outbox row per product (dedupe key
+`printify-publish:<printify product id>`); the task runner does the rest. Unknown
+product → mirrored (imported, content + availability + artwork), then activated through
 the storefront's sellability gates and confirmed with `publishing_succeeded.json`
 storefront `{id, handle}`. Known product → content-refreshed first (unchanged
 content hash short-circuits; the refresh also repairs store-side state an older
@@ -689,9 +699,10 @@ then activated the same way. Not mirrorable (import rejected) / not refreshable
 `publishing_failed.json` with a reason, plus a `publish_handshake` sync warning
 so an admin sees the refusal. An unexpected error of ours (a bug, a bad local state)
 is refused the same way with reason `channel error: <ExceptionType>`, after its
-partial writes are rolled back, and the webhook still answers `202`; Printify blocks a
-webhook that fails three retries for an hour. Printify/network failures are the only
-non-2xx answers (nothing was decided, so the redelivery retries).
+partial writes are rolled back. A Printify/network failure decides nothing: the task
+re-queues itself with backoff (1, 2, 4, 8 minutes, or Printify's `Retry-After`) and
+dead-letters after five attempts. A redelivery that loses the race to record the
+event answers `202 duplicate acknowledged`, never `500`.
 `succeeded` enqueues a `sync.printify_refresh` outbox row for the linked local product
 (executed by the route pull / worker relay; no-op when the hash matches). All other
 product topics record-only.
