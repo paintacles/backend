@@ -181,9 +181,9 @@ async def test_collection_reports_whether_it_is_smart(client, admin_headers):
     assert manual["smart"] is False and manual["rule"] is None and manual["kind"] == "manual"
     assert smart["smart"] is True and smart["rule"]["conditions"][0]["field"] == "tag"
     assert smart["kind"] == "smart" and smart["member_count"] == 0
-    got = await client.get(f"{P}/collections/{smart['id']}")
+    got = await client.get(f"{P}/collections/{smart['id']}", headers=admin_headers)
     assert got.status_code == 200 and got.json()["smart"] is True
-    by_slug = await client.get(f"{P}/collections/handle/{manual['handle']}")
+    by_slug = await client.get(f"{P}/collections/handle/{manual['handle']}", headers=admin_headers)
     assert by_slug.status_code == 200 and by_slug.json()["id"] == manual["id"]
 
 
