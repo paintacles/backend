@@ -3205,7 +3205,7 @@
           "admin-auth"
         ],
         "summary": "Login",
-        "description": "Password, plus the current authenticator code (or an unused backup code) when the\nauthenticator is on, in one call.",
+        "description": "Password, plus the current authenticator code (or an unused backup code) when the\nauthenticator is on. Sent without a code for such an admin, a right password answers\n`401 mfa_required` so the console can ask for the code as a second step.",
         "operationId": "login_api_v1_admin_auth_login_post",
         "requestBody": {
           "content": {

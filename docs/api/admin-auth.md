@@ -99,7 +99,7 @@ Body: `application/json`
 | Code | When |
 |---|---|
 | `200` | Success |
-| `401` | Unknown email, wrong password, wrong authenticator code, a disabled account and a locked one all answer the same way, on purpose |
+| `401` | Unknown email, wrong password, wrong authenticator code, a disabled account and a locked one all answer the same way, on purpose (`invalid_credentials`); or the password was right and the authenticator is on but no code was sent (`mfa_required`) |
 | `403` | The request came from an address outside the admin network allowlist |
 | `422` | Request validation failed (`validation_error`) |
 | `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
@@ -112,13 +112,14 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 | Code | HTTP | `field` | `meta` | When |
 |---|---|---|---|---|
 | `invalid_credentials` | 401 | null | - | Unknown email, wrong password, wrong authenticator code, a disabled account and a locked one all answer the same way, on purpose. |
+| `mfa_required` | 401 | null | - | The password was right and the authenticator is on, but no `code` was sent. Ask for the code (or a backup code) and send the same email and password with it. Not counted as a failed attempt. |
 | `network_not_allowed` | 403 | null | - | The request came from an address outside the admin network allowlist. |
 | `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
 | `rate_limited` | 429 | null | `limit` | Too many requests |
 
 **Notes**
 
-Send `code` only when the admin's authenticator is on (`mfa_enabled`): the 6-digit authenticator code, or one of the backup codes (`xxxxx-xxxxx`, case and dashes optional). Missing or wrong, it answers `401 invalid_credentials`. A code works once. With the authenticator off the password alone signs in. Five wrong answers (password or code) inside 15 minutes lock the account for 15 minutes; an owner (or the first-admin script) can unlock it, and a password reset clears it. A sign-in from a device and network not seen before emails "new sign-in" (the very first sign-in does not). Access tokens last 15 minutes and a session 12 idle hours: handle `401 token_expired` by refreshing and `401 session_ended` by sending the admin to the login page.
+Sign-in is two steps for an admin with the authenticator on (`mfa_enabled`): send email and password; a right password answers `401 mfa_required`; then send email, password and `code`: the 6-digit authenticator code, or one of the backup codes (`xxxxx-xxxxx`, case and dashes optional). A wrong code answers `401 invalid_credentials`. `mfa_required` only ever follows a right password on an unlocked account, so it reveals nothing to someone who does not know the password. A code works once. With the authenticator off the password alone signs in, and a code sent anyway is ignored. Five wrong answers (password or code) inside 15 minutes lock the account for 15 minutes; an owner (or the first-admin script) can unlock it, and a password reset clears it. A sign-in from a device and network not seen before emails "new sign-in" (the very first sign-in does not). Access tokens last 15 minutes and a session 12 idle hours: handle `401 token_expired` by refreshing and `401 session_ended` by sending the admin to the login page.
 
 ### POST /auth/refresh
 
@@ -1619,6 +1620,7 @@ Every route-specific code this domain returns, with the routes that can return i
 | `invalid_or_expired_token` | 400 | The emailed link is invalid, already used or expired. | `POST /auth/accept-invite`; `POST /auth/password/reset` |
 | `invalid_credentials` | 401 | Unknown email, wrong password, wrong authenticator code, a disabled account and a locked one all answer the same way, on purpose. | `POST /auth/backup-codes`; `POST /auth/login`; `POST /auth/mfa/confirm`; `POST /auth/mfa/disable`; `POST /auth/mfa/enrol`; `POST /auth/password` |
 | `invalid_refresh_token` | 401 | The refresh token is unknown, already used, expired or revoked. Send the admin to the login page. | `POST /auth/refresh` |
+| `mfa_required` | 401 | The password was right and the authenticator is on, but no code was sent: ask for it. | `POST /auth/login` |
 | `network_not_allowed` | 403 | The request came from an address outside the admin network allowlist. | `POST /auth/login` |
 | `owner_required` | 403 | Only an admin with the owner role may do this. | `POST /team/invites` |
 | `invite_not_found` | 404 | No such pending invitation. | `POST /team/invites/{invite_id}/revoke` |
@@ -1636,7 +1638,7 @@ Every route-specific code this domain returns, with the routes that can return i
 
 **Changed**
 - The authenticator is optional. A new account signs in with email and password; the admin switches the authenticator on from their profile (`POST /auth/mfa/enrol`, then `POST /auth/mfa/confirm`) and off again (`POST /auth/mfa/disable`). Only a confirmed authenticator is asked for at sign-in.
-- `POST /auth/login`: `code` is optional and only read when the authenticator is on. The response no longer has `backup_codes`; they come from `POST /auth/mfa/confirm`.
+- `POST /auth/login`: `code` is optional and only read when the authenticator is on. For such an admin a right password without a code answers `401 mfa_required` (a second step, not a failed attempt). The response no longer has `backup_codes`; they come from `POST /auth/mfa/confirm`.
 - `POST /auth/accept-invite` returns the new admin's profile (`201`), not an authenticator secret.
 - Every admin profile gains `mfa_enabled`. The `pending_mfa` status is gone: accounts are `active` or `disabled`.
 - `POST /team/admins/{admin_id}/reset-mfa` switches the admin's authenticator off (they sign in with their password) instead of emailing a re-enrolment link.
@@ -1647,7 +1649,7 @@ Every route-specific code this domain returns, with the routes that can return i
 
 **Frontend Migration**
 - Profile: show `mfa_enabled`; offer "turn on" (password, then QR code from `otpauth_uri` plus `totp_secret` as text, then a code, then show the backup codes once) and "turn off" (password plus a code or backup code).
-- Login: show the code field as optional ("Authenticator or backup code, if you turned it on"). Sending it when the authenticator is off is harmless, and a missing code for an admin with it on answers the same `401 invalid_credentials` as a wrong password, on purpose, so the page cannot tell which accounts have it on.
+- Login: ask for email and password only. On `401 mfa_required`, ask for the authenticator or backup code (a dialog) and send email, password and `code` again. A wrong code is `401 invalid_credentials`.
 - Accept-invite: after `201`, go to the login page; there is no secret to show.
 - Delete the `/mfa-setup` page.
 
@@ -1687,10 +1689,12 @@ administrative action is attributed to a person and recorded in an append-only a
 ### Sign-in
 
 The authenticator is **optional**. With it off, the password alone signs in. With it on (`mfa_enabled`),
-`code` is the 6-digit code from the authenticator app, or one of your **backup codes**
+sign-in is two steps: a right password answers `401 mfa_required`, and the same request again with `code`
+signs in. `code` is the 6-digit code from the authenticator app, or one of your **backup codes**
 (`xxxxx-xxxxx`, case and dashes optional). A code works **once** (the app shows a new one
 every 30 seconds). Unknown email, wrong password, wrong code, a disabled account and a locked one all
-answer `401 invalid_credentials`. Five wrong answers (password or code) inside 15 minutes lock the
+answer `401 invalid_credentials`; `mfa_required` only follows a right password on an unlocked account
+and does not count as a failed attempt. Five wrong answers (password or code) inside 15 minutes lock the
 account for 15 minutes; an owner (or the script, below) can unlock it, and a password reset clears it.
 
 Access tokens last 15 minutes, a session 12 idle hours; handle `401 token_expired` by refreshing and
