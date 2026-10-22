@@ -236,7 +236,22 @@ async def test_publish_succeeded_enqueues_refresh(db, monkeypatch, raw):
     from domains.webhooks import service as webhooks_service
 
     product, _ = await printify_sync.import_printify_product(db, raw, None)
-    monkeypatch.setattr(registry, "get", lambda name: PrintifyAdapter("dummy", "1"))
+    recorded: list[tuple[str, str]] = []
+
+    class _HandshakeAdapter:
+        """Real webhook parsing (the reader uses no client state); confirmations
+        recorded instead of sent."""
+
+        def parse_webhook(self, body: dict):
+            return PrintifyAdapter.__new__(PrintifyAdapter).parse_webhook(body)
+
+        async def confirm_publish_succeeded(self, *, printify_product_id, external):
+            pass
+
+        async def confirm_publish_failed(self, *, printify_product_id, reason):
+            recorded.append((printify_product_id, reason))
+
+    monkeypatch.setattr(registry, "get", lambda name: _HandshakeAdapter())
 
     applied, note = await webhooks_service.ingest(
         db, "printify", _publish_body("product:publish:succeeded"), actor="test"
@@ -251,12 +266,18 @@ async def test_publish_succeeded_enqueues_refresh(db, monkeypatch, raw):
         db, "printify", _publish_body("product:publish:started"), actor="test"
     )
     assert applied is True
+    # started now closes the handshake instead of hanging: the imported-but-unmapped
+    # product fails the storefront's readiness gate, so the publish is refused
+    assert len(recorded) == 1
+    pid, reason = recorded[0]
+    assert pid == raw["id"]
+    assert reason.startswith("not sellable: ")
     n = await db.scalar(
         select(func.count())
         .select_from(TaskOutbox)
         .where(TaskOutbox.task_name == "sync.printify_refresh")
     )
-    assert n == 1  # started records only, enqueues nothing
+    assert n == 1  # started closes the handshake, enqueues nothing
 
 
 async def test_runner_executes_queued_refresh(db, monkeypatch, raw):

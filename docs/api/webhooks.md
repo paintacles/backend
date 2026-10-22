@@ -207,7 +207,14 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 
 **Notes**
 
-Product events (`product:publish:*`) carry no order: `succeeded` queues a refresh of the linked product, other product topics are only recorded.
+Product events (`product:publish:*`) carry no order. `started` closes Printify's
+publish handshake: the endpoint activates the linked product locally (through the
+catalog's own sellability gates) and confirms the publish to Printify with the
+storefront listing reference (`{id, handle}`); a product that is not imported (or
+not sellable, or archived locally) is refused to Printify with
+`publishing_failed.json` and a reason, and a `publish_handshake` sync warning is
+raised for admin action. `succeeded` queues a refresh of the linked product,
+other product topics are only recorded.
 
 ### POST /brevo/{token}
 
@@ -661,10 +668,14 @@ use the parsed event, not the stored copy). A request body over 256 KiB is refus
 Claims (`defect`/`lost`) open automatically on matching refunds and carry
 evidence refs for the provider ticket.
 
-Printify product events (`product:publish:*`) carry no order: `succeeded`
-enqueues a `sync.printify_refresh` outbox row for the linked local product
-(executed by the route pull / worker relay; no-op when the hash matches),
-all other product topics record-only.
+Printify product events (`product:publish:*`) carry no order. `started` closes
+Printify's publish handshake on the channel's behalf (Imported+sellable: the product
+is activated locally and `publishing_succeeded.json` is posted with the storefront
+`{id, handle}`; not imported / not sellable / archived: `publishing_failed.json`
+with a reason, plus a `publish_handshake` sync warning so an admin sees the refusal).
+`succeeded` enqueues a `sync.printify_refresh` outbox row for the linked local product
+(executed by the route pull / worker relay; no-op when the hash matches). All other
+product topics record-only.
 
 ### Flutterwave (payments)
 
