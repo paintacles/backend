@@ -272,9 +272,25 @@ async def test_publish_succeeded_enqueues_refresh(db, monkeypatch, raw):
         db, "printify", _publish_body("product:publish:started"), actor="test"
     )
     assert applied is True
-    # started now closes the handshake instead of hanging: the product is found, the
-    # content refresh wires nothing (no artwork was ever stored — maps stay empty),
-    # and the readiness gate refuses, so the publish is reported as failed
+    # started answers at once and queues the handshake; nothing is reported yet
+    assert recorded == []
+    queued = (
+        (
+            await db.execute(
+                select(TaskOutbox).where(TaskOutbox.task_name == "sync.printify_publish")
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert [row.payload for row in queued] == [{"printify_product_id": raw["id"]}]
+
+    # The task closes it: the product is found, the content refresh wires nothing (no
+    # artwork was ever stored, so the maps stay empty) and the readiness gate refuses,
+    # so the publish is reported as failed instead of hanging.
+    from workers.tasks.sync import run_printify_publish
+
+    await run_printify_publish(db, **queued[0].payload)
     assert len(recorded) == 1
     pid, reason = recorded[0]
     assert pid == raw["id"]
@@ -284,7 +300,7 @@ async def test_publish_succeeded_enqueues_refresh(db, monkeypatch, raw):
         .select_from(TaskOutbox)
         .where(TaskOutbox.task_name == "sync.printify_refresh")
     )
-    assert n == 1  # started closes the handshake, enqueues nothing
+    assert n == 1  # the handshake itself queues no refresh
 
 
 async def test_runner_executes_queued_refresh(db, monkeypatch, raw):
