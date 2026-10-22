@@ -2455,6 +2455,11 @@ Every route-specific code this domain returns, with the routes that can return i
 
 ## Changelog
 
+### 2026-10-21 (gift orders wait for the owner) NON-BREAKING
+
+- A paid gift order keeps its refund hold but is not sent to print automatically; the customer can
+  cancel for a full refund until it is. See "After checkout: the production hold".
+
 ### 2026-10-21 (gifts) NON-BREAKING
 
 **Added**
@@ -2776,6 +2781,15 @@ What the frontend should show after payment succeeds:
 
 `fulfillment_release_at` is `null` while unpaid (and if an admin must release it by hand).
 
+**Gift orders** (`gift.is_gift`) differ after the hold. The hold is the same and is still the
+automatic-refund window, but the order does not then go to print by itself: we add the gift
+message to it by hand first, which can take some time. So for a gift order:
+
+- Keep the **Cancel order** button until `status` is `routed`, not until `fulfillment_release_at`.
+  Cancelling a gift order that has not been sent yet still refunds in full automatically.
+- After `fulfillment_release_at`, say "We are preparing your gift" instead of "going to print".
+- The confirmation email says the same (see Emails).
+
 #### Cancel
 
 `POST /{id}/cancel` works on an unpaid order and, until the order goes to print, on a paid one:
@@ -2816,11 +2830,12 @@ release, payment reviews) is omitted from the customer view. The allowlist fails
 
 | When | Email |
 |---|---|
-| Payment confirmed | "Payment received": total, the hold and its end time, how to cancel |
+| Payment confirmed | "Payment received": total, the hold and its end time, how to cancel. For a gift order it also says the message is added by hand, and that cancelling stays possible until the order is on its way |
 | Receipt issued | Receipt (payments.md / billing.md) |
 | Cancelled | Cancellation notice; for a paid order, that the full payment is being refunded automatically |
 | Shipped | Carrier, tracking number and a tracking link |
 | Delivered | Delivery notice |
+| A gift is delivered | The sender gets the normal delivery notice. The recipient, if the sender gave an email, gets one note about 24 hours later asking if the gift arrived (notify.md); nothing else is ever sent to them |
 | A cart left alone for 48 hours | One reminder, promotional opt-in only (see "Cart reminder email") |
 
 Nothing is emailed when an order is merely created at checkout.

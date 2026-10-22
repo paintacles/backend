@@ -310,6 +310,24 @@ def order_hold_minutes() -> int:
     return _env_int("ORDER_HOLD_MINUTES", 60, 0, 1440)
 
 
+def gift_reminder_hours() -> int:
+    """Hours a gift order may wait for the owner, after its refund hold, before the owner is
+    reminded."""
+    return _env_int("GIFT_REMINDER_HOURS", 6, 1, 168)
+
+
+def gift_recipient_delay_hours() -> int:
+    """Hours after a gift is delivered before its recipient gets the one "have you received
+    it?" email."""
+    return _env_int("GIFT_RECIPIENT_DELAY_HOURS", 24, 0, 168)
+
+
+def gift_email_keep_days() -> int:
+    """Days after payment at which a gift recipient's email address is dropped if it was never
+    used (the gift was never delivered, or the email never went out)."""
+    return _env_int("GIFT_EMAIL_KEEP_DAYS", 90, 7, 365)
+
+
 def cart_abandon_days() -> int:
     """Days of no activity after which an active cart with items is marked abandoned. Its items
     are kept and the cart comes back when the customer next asks for a cart."""

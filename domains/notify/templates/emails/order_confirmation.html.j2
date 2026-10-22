@@ -4,6 +4,6 @@
 {% set heading = "Payment received" %}
 {% block body %}
 {% call ui.paragraph() %}Thanks {{ name }}, we received your payment of {{ total }} for order {{ order_number }}.{% endcall %}
-{% call ui.paragraph() %}{% if hold_minutes|int > 0 %}Your order is on hold for {{ hold_minutes }} minutes, until {{ release_at }}. Until then you can cancel it from your account and we will refund you in full automatically. After that it goes to print and can no longer be cancelled.{% else %}Your order is going to print now.{% endif %}{% endcall %}
+{% call ui.paragraph() %}{% if is_gift %}Because it is a gift, we add your gift message to the order by hand before it goes to print.{% if hold_minutes|int > 0 %} Your order is on hold for {{ hold_minutes }} minutes, until {{ release_at }}, and after that it waits for us to do that.{% endif %} Until we do, you can cancel it from your account and we will refund you in full automatically. Once it is on its way it can no longer be cancelled.{% elif hold_minutes|int > 0 %}Your order is on hold for {{ hold_minutes }} minutes, until {{ release_at }}. Until then you can cancel it from your account and we will refund you in full automatically. After that it goes to print and can no longer be cancelled.{% else %}Your order is going to print now.{% endif %}{% endcall %}
 {% call ui.paragraph() %}We will email you again when it ships, with tracking.{% endcall %}
 {% endblock %}

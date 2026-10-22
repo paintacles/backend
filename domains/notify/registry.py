@@ -19,9 +19,14 @@ ADMIN = "admin"
 MARKETING = "marketing"
 REVIEWS = "reviews"
 WISHLIST_ALERTS = "wishlist_alerts"
+# The note to a gift's recipient: not a customer choice, so it is not in CATEGORY_DEFAULTS.
+GIFTS = "gifts"
 
 CUSTOMER = "customer"
 STAFF = "staff"
+# Someone a customer gave us the address of. They have no account and no preferences, so the one
+# message they get is mandatory and has no way out because nothing follows it.
+RECIPIENT = "recipient"
 
 
 class TemplateMeta(NamedTuple):
@@ -38,7 +43,10 @@ _PROMO = {"description": "", "link": "", "unsubscribe_url": "", "starts_on": ""}
 
 TEMPLATE_META: dict[str, TemplateMeta] = {
     "order_confirmation": TemplateMeta(
-        CUSTOMER, ORDER_MONEY, True, {**_NAME, "hold_minutes": 0, "release_at": ""}
+        CUSTOMER,
+        ORDER_MONEY,
+        True,
+        {**_NAME, "hold_minutes": 0, "release_at": "", "is_gift": False},
     ),
     "order_shipped": TemplateMeta(
         CUSTOMER,
@@ -100,6 +108,10 @@ TEMPLATE_META: dict[str, TemplateMeta] = {
     "admin_password_changed": TemplateMeta(STAFF, ADMIN, True, _NAME),
     "admin_new_signin": TemplateMeta(STAFF, ADMIN, True, _NAME),
     "admin_backup_code_used": TemplateMeta(STAFF, ADMIN, True, _NAME),
+    # Work waiting for the owner. Sent to every active owner, never to a customer.
+    "gift_check_in": TemplateMeta(RECIPIENT, GIFTS, True, _NAME),
+    "admin_gift_paid": TemplateMeta(STAFF, ADMIN, True, {**_NAME, "release_at": ""}),
+    "admin_gift_waiting": TemplateMeta(STAFF, ADMIN, True, {**_NAME, "link": ""}),
 }
 TEMPLATES = tuple(TEMPLATE_META)
 

@@ -1322,6 +1322,27 @@ schedules nothing). The release itself:
   because a retry could create a second Printify order: the order is left for an admin
   (dead letter `fulfillment.auto_release_ambiguous`, review-queue item).
 
+**Gift orders are the exception.** A paid gift order gets the same `fulfillment_release_at` (the
+customer's refund window) but no `fulfillment.release_order` row, and the release sweep skips it:
+`release_order` answers `gift`. Instead a `gift.remind_owner` outbox row is scheduled for
+`fulfillment_release_at` plus `GIFT_REMINDER_HOURS` (default 6); when it runs and the order is still
+paid and unsent, every active owner gets the `admin_gift_waiting` email (it carries the order number
+and the wait, never the message or the customer). It rides the same `/internal/tasks/pull`, so there
+is no separate schedule. A failed run is a dead letter `gift.remind_owner`.
+
+Two more per-gift tasks, both on the same `/internal/tasks/pull` with no schedule of their own, carry
+only the order id (the recipient's email address is never copied into an outbox row):
+
+- `gift.recipient_check_in`: queued when the gift is reported delivered, to run `GIFT_RECIPIENT_DELAY_HOURS`
+  (default 24) later. It reads the address from the order, sends the one `gift_check_in` email and
+  deletes the address. It waits (no-op) if the gift is not delivered, and deletes the address without
+  sending if the order was cancelled or refunded or the address is suppressed. A provider failure keeps
+  the address for the retry.
+- `gift.forget_recipient_email`: queued at payment to run `GIFT_EMAIL_KEEP_DAYS` (default 90) later; it
+  deletes an address that was never used.
+
+The owners are also emailed (`admin_gift_paid`) the moment a gift order is paid.
+
 ### Printify shipping rates
 
 `sync.printify_shipping` refreshes Printify's published shipping rates for the products we sell,

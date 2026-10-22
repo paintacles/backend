@@ -179,6 +179,20 @@ async def get_order(db: AsyncSession, admin: Admin, order_id: UUID) -> AdminOrde
         customer_email=customer.email if customer else "",
         shipping_address=address,
         gift=OrderGift(**order.gift),
+        awaiting_owner=(
+            order.is_gift
+            and order.status == OrderStatus.PAID
+            and shipment is None
+            and (
+                order.fulfillment_release_at is None
+                or (
+                    order.fulfillment_release_at
+                    if order.fulfillment_release_at.tzinfo
+                    else order.fulfillment_release_at.replace(tzinfo=UTC)
+                )
+                <= datetime.now(UTC)
+            )
+        ),
         price_breakdown=order.price_breakdown,
         items=[
             AdminOrderItem(
