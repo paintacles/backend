@@ -5451,6 +5451,53 @@
         }
       }
     },
+    "/api/v1/admin/sync/printify/refresh-all": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Printify Refresh All",
+        "description": "Queue a content refresh for every Printify product; the task runner does the work.",
+        "operationId": "printify_refresh_all_api_v1_admin_sync_printify_refresh_all_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReasonedRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefreshAllReport"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/admin/sync/printify/products/{product_id}/availability": {
       "post": {
         "tags": [
@@ -23282,6 +23329,29 @@
           "items"
         ],
         "title": "RecommendationsResponse"
+      },
+      "RefreshAllReport": {
+        "properties": {
+          "queued": {
+            "type": "integer",
+            "title": "Queued"
+          },
+          "already_queued": {
+            "type": "integer",
+            "title": "Already Queued"
+          },
+          "not_linked": {
+            "type": "integer",
+            "title": "Not Linked"
+          }
+        },
+        "type": "object",
+        "required": [
+          "queued",
+          "already_queued",
+          "not_linked"
+        ],
+        "title": "RefreshAllReport"
       },
       "RefreshResult": {
         "properties": {
