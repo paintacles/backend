@@ -1569,10 +1569,12 @@ history).
 There is no signup and no invitation without an existing admin, so whoever holds the database runs:
 
 ```
-.venv/bin/python scripts/create_first_admin.py --email you@example.com --name "Your Name"
+.venv/bin/python scripts/create_first_admin.py
 ```
 
-It asks for a password (14+ characters; or set `ADMIN_BOOTSTRAP_PASSWORD` for provisioning and unset it
-afterwards) and prints the authenticator secret **once**. It refuses to run when any admin exists. Recovery
+In a terminal it asks for the email, the name and a password (14+ characters; or set
+`ADMIN_BOOTSTRAP_PASSWORD` for provisioning and unset it afterwards), then prints the authenticator secret
+**once**. `--email` and `--name` answer their questions up front; without a terminal and without both flags it
+exits with an error instead of waiting for input. It refuses to run when any admin exists. Recovery
 for the same person: `--reset-mfa EMAIL` prints a new secret (signs them out), `--unlock EMAIL` lifts a
 lockout. Everyone else is invited from the console.
