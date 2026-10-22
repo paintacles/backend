@@ -676,9 +676,13 @@ Printify's publish handshake the way the channel contract requires: publish lock
 the listing until this channel reports the outcome. Unknown product → mirrored
 (imported on the spot, content + availability + artwork), then activated through
 the storefront's sellability gates and confirmed with `publishing_succeeded.json`
-storefront `{id, handle}`. Not mirrorable (import rejected) / not sellable /
-archived locally → `publishing_failed.json` with a reason, plus a
-`publish_handshake` sync warning so an admin sees the refusal).
+storefront `{id, handle}`. Known product → content-refreshed first (unchanged
+content hash short-circuits; the refresh also repairs store-side state an older
+import left behind, notably provider maps whose print files were never wired),
+then activated the same way. Not mirrorable (import rejected) / not refreshable
+(refresh rejected) / not sellable / archived locally →
+`publishing_failed.json` with a reason, plus a `publish_handshake` sync warning
+so an admin sees the refusal.
 `succeeded` enqueues a `sync.printify_refresh` outbox row for the linked local product
 (executed by the route pull / worker relay; no-op when the hash matches). All other
 product topics record-only.

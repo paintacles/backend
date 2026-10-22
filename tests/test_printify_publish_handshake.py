@@ -85,6 +85,20 @@ class _StubAdapter:
 
 
 @pytest.fixture
+def no_refresh(monkeypatch):
+    """Found-product tests that are not about the refresh step: the content refresh
+    is neutralised and hands back the product as it stands."""
+
+    async def _pass_through(db, product_id, reason, confirmed, actor, **kwargs):
+        _ = reason, confirmed, actor, kwargs
+        product = await repository.get_product(db, product_id)
+        _ = product.variants
+        return product, {"unchanged": True, "print_files_wired": 0}
+
+    monkeypatch.setattr("domains.admin.service.printify_refresh", _pass_through)
+
+
+@pytest.fixture
 def serve(monkeypatch):
     """Registry serves the stub; returns the recording handshake."""
     recorded = _Handshake()
@@ -200,7 +214,7 @@ async def test_started_reports_an_unimportable_product(client, db, raw, serve):
 # --- started: imported but not sellable ------------------------------------------
 
 
-async def test_started_refuses_when_not_sellable(client, db, serve):
+async def test_started_refuses_when_not_sellable(client, db, serve, no_refresh):
     handshake = serve()
     _admin, headers = await add_admin(db)
     key = uuid.uuid4().hex[:10]
@@ -229,7 +243,7 @@ async def test_started_refuses_when_not_sellable(client, db, serve):
 # --- started: known and sellable activates and confirms --------------------------
 
 
-async def test_started_activates_and_confirms_succeeded(client, db, serve):
+async def test_started_activates_and_confirms_succeeded(client, db, serve, no_refresh):
     handshake = serve()
     _admin, headers = await add_admin(db)
     local_id = await _make_draft(db, client, headers)
@@ -243,10 +257,93 @@ async def test_started_activates_and_confirms_succeeded(client, db, serve):
     assert handshake.failed == []
 
 
+# --- started: a pre-wiring import is repaired before activation -------------------
+
+
+async def test_started_rewires_empty_print_files_then_activates(
+    client, db, raw, monkeypatch, serve
+):
+    """A product imported before the print-file wiring existed (its artwork is stored
+    but every provider map is empty) publishes now: the handshake's refresh wires the
+    files from the stored artwork and the sellability gate passes."""
+    handshake = serve(raw)
+    _admin, headers = await add_admin(db)
+
+    # The artwork step needs sources over the network; simulate its success by
+    # storing asset rows (storage keys only), the shape a real fetch produces.
+    async def store_artwork(db, product, norm):
+        from datetime import UTC, datetime
+
+        from domains.catalog.models import ArtworkAsset
+
+        for art in norm["artwork"]:
+            db.add(
+                ArtworkAsset(
+                    owner_type="product",
+                    owner_id=product.id,
+                    placement=art["placement"],
+                    source="printify",
+                    storage_key=f"art/{product.uid}/{art['placement']}.png",
+                    sha256="a" * 64,
+                    byte_size=10,
+                    content_type=art["type"],
+                    meta={"printify_image_id": art["printify_image_id"]},
+                    created_at=datetime.now(UTC).replace(tzinfo=None),
+                )
+            )
+        await db.flush()
+        return {"artwork_fetched": len(norm["artwork"]), "artwork_failed": []}
+
+    from domains.catalog import printify_sync
+
+    monkeypatch.setattr(printify_sync, "sync_artwork", store_artwork)
+    monkeypatch.setattr("shared.storage.r2.public_url", lambda key: f"https://files.test/{key}")
+
+    # Import through the admin route (linked product, maps, artwork), then strip the
+    # map files back to the state a pre-wiring import left behind.
+    r = await client.post(
+        "/api/v1/admin/sync/printify/import",
+        json={
+            "printify_product_id": raw["id"],
+            "reason": "publish handshake test",
+            "confirmed": True,
+        },
+        headers=headers,
+    )
+    assert r.status_code == 200, r.text[:200]
+    assert r.json()["report"]["print_files_wired"] > 0  # import wiring works too
+    from domains.fulfillment.models import ProviderVariantMap
+
+    maps = (await db.execute(select(ProviderVariantMap))).scalars().all()
+    assert maps and all((m.print_files or {}).get("urls") for m in maps)
+    for m in maps:
+        m.print_files = {"urls": []}
+    await db.flush()
+
+    r = await _post(client, started_event(pid=raw["id"]))
+    assert r.status_code == 202
+    product = (await db.execute(select(Product))).scalars().one()
+    assert product.status == ProductStatus.ACTIVE  # the gate passed once files were wired
+    assert handshake.succeeded == [(raw["id"], {"id": str(product.id), "handle": product.uid})]
+    assert handshake.failed == []
+    assert await _handshake_warnings(db) == 0
+    maps = (await db.execute(select(ProviderVariantMap))).scalars().all()
+    assert all(
+        (m.print_files or {}).get("urls")
+        == [
+            f"https://files.test/art/{product.uid}/{placement}.png"
+            for placement in ("back", "front")  # the fixture's designed positions
+        ]
+        for m in maps
+    )
+
+
 # --- started: already active (idempotent) ----------------------------------------
 
 
-async def test_started_for_an_active_product_confirms_succeeded_unchanged(client, db, serve):
+async def test_started_for_an_active_product_confirms_succeeded_unchanged(
+    client, db, serve, no_refresh
+):
     from domains.catalog.models import ProductStatus
 
     handshake = serve()

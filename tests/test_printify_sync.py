@@ -240,10 +240,16 @@ async def test_publish_succeeded_enqueues_refresh(db, monkeypatch, raw):
 
     class _HandshakeAdapter:
         """Real webhook parsing (the reader uses no client state); confirmations
-        recorded instead of sent."""
+        recorded instead of sent. Serves the product payload the refresh reads."""
 
         def parse_webhook(self, body: dict):
             return PrintifyAdapter.__new__(PrintifyAdapter).parse_webhook(body)
+
+        async def get_shop_product(self, *, printify_product_id: str) -> dict:
+            return raw
+
+        async def get_size_guide(self, *, blueprint_id: int) -> dict | None:
+            return None
 
         async def confirm_publish_succeeded(self, *, printify_product_id, external):
             pass
@@ -266,8 +272,9 @@ async def test_publish_succeeded_enqueues_refresh(db, monkeypatch, raw):
         db, "printify", _publish_body("product:publish:started"), actor="test"
     )
     assert applied is True
-    # started now closes the handshake instead of hanging: the imported-but-unmapped
-    # product fails the storefront's readiness gate, so the publish is refused
+    # started now closes the handshake instead of hanging: the product is found, the
+    # content refresh wires nothing (no artwork was ever stored — maps stay empty),
+    # and the readiness gate refuses, so the publish is reported as failed
     assert len(recorded) == 1
     pid, reason = recorded[0]
     assert pid == raw["id"]
