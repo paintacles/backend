@@ -26,15 +26,20 @@ def redact(text: str) -> str:
 
 class JsonFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
-        return json.dumps(
-            {
-                "ts": datetime.now(UTC).isoformat(),
-                "level": record.levelname,
-                "logger": record.name,
-                "request_id": request_id_ctx.get(),
-                "msg": redact(record.getMessage()),
-            }
-        )
+        entry = {
+            "ts": datetime.now(UTC).isoformat(),
+            "level": record.levelname,
+            "logger": record.name,
+            "request_id": request_id_ctx.get(),
+            "msg": redact(record.getMessage()),
+        }
+        # Without this an unhandled error logs as a bare "Exception in ASGI application" and the
+        # production logs cannot say what failed. The text carries no frame locals; the database
+        # engine hides bound parameters (core/db.py), so a failed query does not echo its values.
+        if record.exc_info and record.exc_info[0] is not None:
+            entry["exc_type"] = record.exc_info[0].__name__
+            entry["exc"] = redact(self.formatException(record.exc_info))
+        return json.dumps(entry)
 
 
 def configure(level: str = "INFO") -> None:
