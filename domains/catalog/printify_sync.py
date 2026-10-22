@@ -1005,7 +1005,9 @@ async def _reconcile_images(
             touched += 1
     for row in managed:
         if (row.alt or "") not in set(wanted):
-            await db.delete(row)
+            # Through the collection (delete-orphan), not db.delete(): a deleted row left in
+            # `product.images` makes the product's next save cascade onto it and fail.
+            product.images.remove(row)
             touched += 1
     if touched:
         await db.flush()
