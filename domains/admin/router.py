@@ -34,6 +34,7 @@ from domains.admin.schemas import (
     OverrideTotalRequest,
     PrintifyImportRequest,
     ReasonedRequest,
+    RefreshAllReport,
     ReviewQueueResponse,
     SyncReport,
     SyncRequest,
@@ -242,6 +243,26 @@ async def printify_refresh(
         mirror_images=body.mirror_images,
     )
     return _sync_report(product.id, product.slug, report)
+
+
+@router.post("/sync/printify/refresh-all", response_model=RefreshAllReport)
+@limit("default")
+async def printify_refresh_all(
+    request: Request,
+    body: ReasonedRequest,
+    admin: Admin = Depends(current_admin),
+    db: AsyncSession = Depends(get_db),
+) -> RefreshAllReport:
+    """Queue a content refresh for every Printify product; the task runner does the work."""
+    _ = request
+    try:
+        counts = await service.printify_refresh_all(
+            db, body.reason, body.confirmed, actor=f"admin:{admin.id}"
+        )
+    except UnconfirmedError as exc:
+        raise AppError(status.HTTP_422_UNPROCESSABLE_CONTENT, "unconfirmed", str(exc)) from exc
+    await audit.record(db, admin, "printify_refresh_all_queued", reason=body.reason, **counts)
+    return RefreshAllReport(**counts)
 
 
 @router.post("/sync/printify/products/{product_id}/availability", response_model=SyncReport)

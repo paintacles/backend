@@ -1598,6 +1598,74 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 
 The report holds `variants_updated`, `variants_added`, `variants_retired`, `images_reconciled`, `artwork_fetched` and `artwork_failed`, and `print_files_wired`.
 
+### POST /sync/printify/refresh-all
+
+Queue a content refresh for every product linked to Printify. The refreshes run in the background, one task per product, so the call answers at once. Use it after a release that changes what the sync stores, so existing products pick it up. Watch the results in the sync warnings and the dead letters.
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Body: `application/json`
+
+| Field | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `reason` | string | Yes | Min length 10; Max length 1000 | Why the refresh is being run. Audited. |
+| `confirmed` | boolean | Yes | - | Explicit second intent; must be true |
+
+**Example**
+
+```json
+{
+  "reason": "Backfill the pictures of each colour",
+  "confirmed": true
+}
+```
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "queued": 42,
+  "already_queued": 1,
+  "not_linked": 3
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `queued` | integer | Products that now have a refresh waiting for the task runner. |
+| `already_queued` | integer | Products that already had a refresh waiting; not queued twice. |
+| `not_linked` | integer | Products with no Printify link; nothing to refresh. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `422` | `confirmed` was not `true`, or the `reason` is too short |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `unconfirmed` | 422 | null | - | `confirmed` was not `true`, or the `reason` is too short. Unsafe actions need an explicit second intent. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+**Notes**
+
+A refresh that finds nothing changed writes nothing, so running this twice is cheap. A product whose refresh fails does not stop the others; its failure is recorded for an operator.
+
 ### POST /sync/printify/products/{product_id}/availability
 
 Availability sync: flags + inventory levels only, no content writes.
@@ -2359,6 +2427,14 @@ Every route-specific code this domain returns, with the routes that can return i
 | `provider_unconfigured` | 503 | The provider's secret or credentials are not configured on the server (fail closed), so the event is refused. The provider will retry. | `POST /sync/printify/import`; `POST /sync/printify/products/{product_id}/availability`; `POST /sync/printify/products/{product_id}/refresh` |
 
 ## Changelog
+
+### 2026-10-22 (refresh every product) NON-BREAKING
+
+**Added**
+- `POST /sync/printify/refresh-all`: queues a content refresh for every Printify product and returns `{queued, already_queued, not_linked}`.
+
+**Frontend Migration**
+- Regenerate the client. Offer the call as one button on the catalog sync page, behind the usual reason dialog.
 
 ### 2026-10-20 NON-BREAKING
 
