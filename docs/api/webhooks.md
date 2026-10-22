@@ -208,13 +208,16 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 **Notes**
 
 Product events (`product:publish:*`) carry no order. `started` closes Printify's
-publish handshake: the endpoint activates the linked product locally (through the
+publish handshake (per Printify's channel contract, publishing locks the listing
+until the channel reports the outcome): the endpoint mirrors the product into the
+storefront — a product not present yet is imported on the spot (content +
+availability + artwork in one pass) — then activates it locally (through the
 catalog's own sellability gates) and confirms the publish to Printify with the
-storefront listing reference (`{id, handle}`); a product that is not imported (or
-not sellable, or archived locally) is refused to Printify with
-`publishing_failed.json` and a reason, and a `publish_handshake` sync warning is
-raised for admin action. `succeeded` queues a refresh of the linked product,
-other product topics are only recorded.
+storefront listing reference (`{id, handle}`). A product that cannot be mirrored
+(import rejected, e.g. a bad or colliding payload) or is not sellable, or archived
+locally, is refused to Printify with `publishing_failed.json` and a reason, and a
+`publish_handshake` sync warning is raised for admin action. `succeeded` queues a
+refresh of the linked product, other product topics are only recorded.
 
 ### POST /brevo/{token}
 
@@ -669,10 +672,13 @@ Claims (`defect`/`lost`) open automatically on matching refunds and carry
 evidence refs for the provider ticket.
 
 Printify product events (`product:publish:*`) carry no order. `started` closes
-Printify's publish handshake on the channel's behalf (Imported+sellable: the product
-is activated locally and `publishing_succeeded.json` is posted with the storefront
-`{id, handle}`; not imported / not sellable / archived: `publishing_failed.json`
-with a reason, plus a `publish_handshake` sync warning so an admin sees the refusal).
+Printify's publish handshake the way the channel contract requires: publish locks
+the listing until this channel reports the outcome. Unknown product → mirrored
+(imported on the spot, content + availability + artwork), then activated through
+the storefront's sellability gates and confirmed with `publishing_succeeded.json`
+storefront `{id, handle}`. Not mirrorable (import rejected) / not sellable /
+archived locally → `publishing_failed.json` with a reason, plus a
+`publish_handshake` sync warning so an admin sees the refusal).
 `succeeded` enqueues a `sync.printify_refresh` outbox row for the linked local product
 (executed by the route pull / worker relay; no-op when the hash matches). All other
 product topics record-only.
