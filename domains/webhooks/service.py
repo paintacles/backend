@@ -282,12 +282,12 @@ async def _dispatch_product_event(
     """Printify product events.
 
     `product:publish:started` closes the channel handshake: for an API-linked shop
-    Printify holds the product unpublished until the channel reports the outcome.
-    A known product is activated here (through the storefront's own sellability
-    gates) and confirmed with its listing reference; anything unknown or not
-    sellable is refused with a reason (`publishing_failed.json`), so the publish
-    shows the truth in Printify's dashboard instead of hanging and silently
-    reverting to unpublished.
+    Printify locks the listing until the channel mirrors it and reports the outcome.
+    A product we do not have is imported on the spot (the mirror step); a known
+    product is activated (through the storefront's own sellability gates) and
+    confirmed with its listing reference; anything un-mirrorable or not sellable is
+    refused with a reason (`publishing_failed.json`), so the publish fails openly
+    in Printify's dashboard instead of hanging and silently reverting.
 
     `product:publish:succeeded` enqueues a content refresh (cheap when unchanged —
     hash short-circuits); every other topic is record-only (ingest already stored
@@ -320,10 +320,12 @@ async def _dispatch_product_event(
 async def _close_publish_handshake(db: AsyncSession, pid: object) -> None:
     """Report a publish request's outcome to Printify.
 
-    Managed-marketplace channels answer the handshake themselves; as Printify's own
-    integration channel (the API shop), Printify waits on us. The activation goes
-    through the catalog's own transition (sellability gates included) so publishing
-    can never list a product whose customers' orders we could not fulfil.
+    The channel contract: publishing locks the listing and waits for this channel to
+    mirror the product into the storefront and confirm the outcome. A product we do
+    not have yet is imported on the spot (content + availability + artwork, the same
+    pass the admin import runs); the activation goes through the catalog's own
+    transition (sellability gates included) so publishing can never list a product
+    whose customers' orders we could not fulfil.
     """
     from domains.catalog import printify_sync
     from domains.catalog.errors import IllegalStatusTransitionError, ProductNotSellableError
@@ -342,17 +344,39 @@ async def _close_publish_handshake(db: AsyncSession, pid: object) -> None:
     adapter = registry.get("printify")  # unconfigured → RuntimeError → router 503 → redelivery
     product = await printify_sync.find_local_product(db, str(pid))
     if product is None:
-        await adapter.confirm_publish_failed(
-            printify_product_id=str(pid), reason="not imported yet"
+        # The handshake is the mirror step (per Printify's channel contract): publishing
+        # means list this product, so the channel imports it now instead of refusing
+        # until an operator imports by hand. Content + availability + artwork in one
+        # pass (artwork failures are best-effort; readiness then refuses with a truthful
+        # reason). Sku/payload rejections unlock the listing as failed.
+        from domains.admin import service as admin_service
+        from domains.catalog.errors import (
+            ProductNotFoundError,
+            ProviderPayloadError,
+            SkuConflictError,
         )
-        await ops_service.record_warning(
-            db,
-            kind="publish_handshake",
-            source="printify webhook",
-            message="publish refused as failed (not imported yet): import the product first",
-            details={"printify_product_id": str(pid)},
-        )
-        return
+
+        try:
+            product, _report = await admin_service.printify_import(
+                db,
+                str(pid),
+                "publish handshake",
+                True,
+                actor="webhook:printify",
+                mirror_images=False,  # mockups stay referenced; mirroring is a sweep concern
+            )
+        except (ProviderPayloadError, SkuConflictError, ProductNotFoundError) as exc:
+            await adapter.confirm_publish_failed(
+                printify_product_id=str(pid), reason=f"import rejected: {exc}"
+            )
+            await ops_service.record_warning(
+                db,
+                kind="publish_handshake",
+                source="printify webhook",
+                message="publish could not import the product",
+                details={"printify_product_id": str(pid), "error": str(exc)},
+            )
+            return
     details = {"printify_product_id": str(pid)}
     if product.status != ProductStatus.ACTIVE:
         from domains.catalog import service as catalog_service

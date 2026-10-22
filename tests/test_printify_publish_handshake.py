@@ -1,28 +1,32 @@
 """Publish handshake: `product:publish:started` must be answered.
 
-For an API-linked shop Printify holds the product unpublished until the channel
-reports the listing outcome (`publishing_succeeded.json` / `publishing_failed.json`).
-Before this contract existed the backend only recorded the event, so every dashboard
-publish hung and quietly reverted to unpublished.
+Printify's channel contract: publishing locks the listing until the channel
+mirrors the product into the storefront and confirms the outcome (success or
+failure with a reason). Before this contract existed the backend only recorded
+the event, so every dashboard publish hung and quietly reverted.
 """
 
+import json
 import uuid
+from pathlib import Path
 
 import pytest
 from sqlalchemy import func, select
 
 from domains.catalog import repository
-from domains.catalog.models import ProductStatus
+from domains.catalog.models import Product, ProductStatus
 from domains.fulfillment.adapters import registry
 from domains.fulfillment.adapters.printify import PrintifyAdapter
 from domains.ops.models import OutboxStatus, SyncWarning, TaskOutbox
 from tests.support import add_admin, map_variant
 
 HEADERS = {"Content-Type": "application/json"}
-PID = "6112337"  # a Printify product id (their ids are numeric strings)
+RAWFILE = (
+    Path(__file__).parent.parent / ".printify_raw" / "product.69cc23178b0a6595e1041a36.v1.raw.json"
+)
 
 
-def started_event(event_id: str = "e-start-1", pid: str = PID) -> dict:
+def started_event(event_id: str = "e-start-1", pid: str = "6112337") -> dict:
     return {
         "id": event_id,
         "type": "product:publish:started",
@@ -31,7 +35,7 @@ def started_event(event_id: str = "e-start-1", pid: str = PID) -> dict:
     }
 
 
-def succeeded_event(event_id: str = "e-done-1", pid: str = PID) -> dict:
+def succeeded_event(event_id: str = "e-done-1", pid: str = "6112337") -> dict:
     return {
         "id": event_id,
         "type": "product:publish:succeeded",
@@ -41,10 +45,10 @@ def succeeded_event(event_id: str = "e-done-1", pid: str = PID) -> dict:
 
 
 async def _post(client, body: dict) -> object:
-    import json
-
     return await client.post(
-        "/api/v1/webhooks/printify", content=json.dumps(body).encode(), headers=HEADERS
+        "/api/v1/webhooks/printify",
+        content=json.dumps(body).encode(),
+        headers=HEADERS,
     )
 
 
@@ -57,14 +61,21 @@ class _Handshake:
 
 
 class _StubAdapter:
-    """Real webhook parsing (share the contract), recorded confirmations."""
+    """Real webhook parsing (the reader uses no client state); recorded
+    confirmations; serves a shop-product payload for the mirror step."""
 
-    def __init__(self, handshake: _Handshake) -> None:
+    def __init__(self, handshake: _Handshake, payload: dict | None = None) -> None:
         self._handshake = handshake
+        self._payload = payload
 
     def parse_webhook(self, body: dict):
-        parser = PrintifyAdapter.__new__(PrintifyAdapter)  # parse_webhook reads no other state
-        return parser.parse_webhook(body)
+        return PrintifyAdapter.__new__(PrintifyAdapter).parse_webhook(body)
+
+    async def get_shop_product(self, *, printify_product_id: str) -> dict:
+        return self._payload or {}
+
+    async def get_size_guide(self, *, blueprint_id: int) -> dict | None:
+        return None
 
     async def confirm_publish_succeeded(self, *, printify_product_id: str, external: dict) -> None:
         self._handshake.succeeded.append((printify_product_id, external))
@@ -74,25 +85,32 @@ class _StubAdapter:
 
 
 @pytest.fixture
-def handshake(monkeypatch):
+def serve(monkeypatch):
+    """Registry serves the stub; returns the recording handshake."""
     recorded = _Handshake()
-    monkeypatch.setattr(registry, "get", lambda name: _StubAdapter(recorded))
-    return recorded
+
+    def _serve(payload: dict | None = None) -> _Handshake:
+        monkeypatch.setattr(registry, "get", lambda name: _StubAdapter(recorded, payload))
+        return recorded
+
+    return _serve
 
 
-async def _link(db, local_product_id: str) -> None:
+@pytest.fixture
+def raw():
+    return json.loads(RAWFILE.read_text())
+
+
+async def _link(db, local_product_id: str, pid: str) -> None:
     """Point a local product at a Printify id (what the import flow writes)."""
     product = await repository.get_product(db, uuid.UUID(local_product_id))
     metafields = dict(product.metafields or {})
-    metafields["provider"] = {
-        **(metafields.get("provider") or {}),
-        "printify_product_id": PID,
-    }
+    metafields["provider"] = {**(metafields.get("provider") or {}), "printify_product_id": pid}
     product.metafields = metafields
     await db.flush()
 
 
-async def _make_draft(db, client, admin: dict) -> str:
+async def _make_draft(db, client, admin: dict, pid: str = "6112337") -> str:
     """A sellable-but-draft local product; returns its id."""
     key = uuid.uuid4().hex[:10]
     rp = await client.post(
@@ -105,10 +123,9 @@ async def _make_draft(db, client, admin: dict) -> str:
         headers=admin,
     )
     assert rp.status_code == 201, rp.text[:200]
-    body = rp.json()
-    await map_variant(client, admin, body["variants"][0]["id"])
-    await _link(db, body["id"])
-    return body["id"]
+    await map_variant(client, admin, rp.json()["variants"][0]["id"])
+    await _link(db, rp.json()["id"], pid)
+    return rp.json()["id"]
 
 
 async def _handshake_warnings(db) -> int:
@@ -121,39 +138,70 @@ async def _handshake_warnings(db) -> int:
     ).scalar_one()
 
 
-# --- started: not imported --------------------------------------------------------------------------------------
+# --- started: unknown product is imported on the spot (the mirror step) ---------
 
 
-async def test_started_for_an_unknown_product_confirms_failed(client, db, handshake):
-    r = await _post(client, started_event())
+async def test_started_imports_an_unknown_product_then_confirms_succeeded(
+    client, db, raw, monkeypatch, serve
+):
+    handshake = serve(raw)
+
+    # The artwork step needs sources over the network; simulate its success (the
+    # artwork flow owns print_files) so the readiness gate can pass.
+    async def fake_sync_artwork(db, product, norm):
+        from domains.fulfillment import repository as fulfillment_repo
+
+        for v in product.variants:
+            attrs = v.attributes or {}
+            if attrs.get("provider") == "printify" and attrs.get("provider_variant_id"):
+                await fulfillment_repo.upsert_map(
+                    db,
+                    v.id,
+                    "printify",
+                    attrs["provider_variant_id"],
+                    {"urls": ["https://fake/a.png"]},
+                )
+        return {"artwork_fetched": 1, "artwork_failed": []}
+
+    from domains.catalog import printify_sync
+
+    monkeypatch.setattr(printify_sync, "sync_artwork", fake_sync_artwork)
+
+    r = await _post(client, started_event(pid=raw["id"]))
     assert r.status_code == 202
-    assert handshake.failed == [(PID, "not imported yet")]
-    assert handshake.succeeded == []
-    assert await _handshake_warnings(db) == 1
-
-
-# --- started: imported and sellable -----------------------------------------------------------------------------
-
-
-async def test_started_activates_and_confirms_succeeded(client, db, handshake):
-    _admin, headers = await add_admin(db)
-    local_id = await _make_draft(db, client, headers)
-    r = await _post(client, started_event())
-    assert r.status_code == 202
-    product = await repository.get_product(db, uuid.UUID(local_id))
-    # the draft went live through the storefront's own publish gates, and
-    # Printify is told so with the storefront's listing reference
-    assert product.status == ProductStatus.ACTIVE
+    products = (await db.execute(select(Product))).scalars().all()
+    assert len(products) == 1
+    product = products[0]
+    assert product.status == ProductStatus.ACTIVE  # imported through the gates
     assert handshake.succeeded == [
-        (PID, {"id": local_id, "handle": product.uid}),
+        (raw["id"], {"id": str(product.id), "handle": product.uid}),
     ]
     assert handshake.failed == []
+    assert await _handshake_warnings(db) == 0
 
 
-# --- started: imported but not sellable -------------------------------------------------------------------------
+# --- started: the mirror import itself is rejected ------------------------------
 
 
-async def test_started_refuses_when_not_sellable(client, db, handshake):
+async def test_started_reports_an_unimportable_product(client, db, raw, serve):
+    handshake = serve(
+        {**raw, "variants": [{**raw["variants"][0], "price": 0}]}
+    )  # no positive price
+    r = await _post(client, started_event(pid=raw["id"]))
+    assert r.status_code == 202
+    assert handshake.failed and handshake.failed[0][0] == raw["id"]
+    assert handshake.failed[0][1].startswith("import rejected: ")
+    assert handshake.succeeded == []
+    assert await _handshake_warnings(db) == 1
+    # a rejected import writes nothing: the catalog is untouched
+    assert (await db.execute(select(func.count()).select_from(Product))).scalar_one() == 0
+
+
+# --- started: imported but not sellable ------------------------------------------
+
+
+async def test_started_refuses_when_not_sellable(client, db, serve):
+    handshake = serve()
     _admin, headers = await add_admin(db)
     key = uuid.uuid4().hex[:10]
     rp = await client.post(
@@ -167,10 +215,10 @@ async def test_started_refuses_when_not_sellable(client, db, handshake):
     )
     assert rp.status_code == 201, rp.text[:200]
     local_id = rp.json()["id"]  # no provider mapping: the readiness gate will refuse
-    await _link(db, local_id)
+    await _link(db, local_id, "6112337")
     r = await _post(client, started_event())
     assert r.status_code == 202
-    assert handshake.failed and handshake.failed[0][0] == PID
+    assert handshake.failed and handshake.failed[0][0] == "6112337"
     assert "not sellable" in handshake.failed[0][1]
     assert handshake.succeeded == []
     assert await _handshake_warnings(db) == 1
@@ -178,10 +226,30 @@ async def test_started_refuses_when_not_sellable(client, db, handshake):
     assert product.status == ProductStatus.DRAFT
 
 
-# --- started: already active (idempotent) -----------------------------------------------------------------------
+# --- started: known and sellable activates and confirms --------------------------
 
 
-async def test_started_for_an_active_product_confirms_succeeded_unchanged(client, db, handshake):
+async def test_started_activates_and_confirms_succeeded(client, db, serve):
+    handshake = serve()
+    _admin, headers = await add_admin(db)
+    local_id = await _make_draft(db, client, headers)
+    r = await _post(client, started_event())
+    assert r.status_code == 202
+    product = await repository.get_product(db, uuid.UUID(local_id))
+    # the draft went live through the storefront's own publish gates, and
+    # Printify is told so with the storefront's listing reference
+    assert product.status == ProductStatus.ACTIVE
+    assert handshake.succeeded == [("6112337", {"id": local_id, "handle": product.uid})]
+    assert handshake.failed == []
+
+
+# --- started: already active (idempotent) ----------------------------------------
+
+
+async def test_started_for_an_active_product_confirms_succeeded_unchanged(client, db, serve):
+    from domains.catalog.models import ProductStatus
+
+    handshake = serve()
     _admin, headers = await add_admin(db)
     local_id = await _make_draft(db, client, headers)
     product = await repository.get_product(db, uuid.UUID(local_id))
@@ -190,16 +258,17 @@ async def test_started_for_an_active_product_confirms_succeeded_unchanged(client
     r = await _post(client, started_event())
     assert r.status_code == 202
     assert handshake.succeeded == [
-        (PID, {"id": local_id, "handle": product.uid}),
+        ("6112337", {"id": local_id, "handle": product.uid}),
     ]
     assert handshake.failed == []
     assert await _handshake_warnings(db) == 0
 
 
-# --- succeeded: the old refresh contract keeps working ----------------------------------------------------------
+# --- succeeded: the old refresh contract keeps working ---------------------------
 
 
-async def test_succeeded_enqueues_the_refresh_outbox_row(client, db, handshake):
+async def test_succeeded_enqueues_the_refresh_outbox_row(client, db, serve):
+    handshake = serve()
     _admin, headers = await add_admin(db)
     await _make_draft(db, client, headers)
     r = await _post(client, succeeded_event())
