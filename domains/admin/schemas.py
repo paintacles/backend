@@ -59,6 +59,12 @@ class SyncReport(BaseModel):
     report: dict
 
 
+class RefreshAllReport(BaseModel):
+    queued: int  # products with a refresh newly waiting for the task runner
+    already_queued: int  # products that already had one waiting; left alone
+    not_linked: int  # products with no Printify link; nothing to refresh
+
+
 class SyncWarningResponse(BaseModel):
     id: UUID
     kind: str  # for example highlight_removed
