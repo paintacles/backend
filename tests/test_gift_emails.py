@@ -313,6 +313,36 @@ async def test_an_address_that_was_never_used_is_dropped_after_the_keep_period(
     assert row.gift_recipient_email is None
 
 
+async def test_an_order_that_is_never_paid_still_loses_the_address(
+    client, db, admin_headers, scripted
+):
+    h = await register(client)
+    order = await make_order(client, h, admin_headers, gift=GIFT)  # placed, never paid
+    (task,) = await _outbox(db, "gift.forget_recipient_email")
+    assert (
+        abs((_aware(task.run_at) - (datetime.now(UTC) + timedelta(days=90))).total_seconds()) < 10
+    )
+
+    assert await fulfillment_service.forget_gift_email(db, UUID(order["id"])) == "forgotten"
+    row = await _row(db, order["id"])
+    await db.refresh(row)
+    assert row.gift_recipient_email is None
+    assert (await _record(db, order["id"])).reason == "expired"
+
+    # Paying later queues nothing more: the timer started when the order was placed.
+    await _pay(client, h, order["id"])
+    assert len(await _outbox(db, "gift.forget_recipient_email")) == 1
+
+
+async def test_a_gift_with_no_address_queues_no_expiry(client, db, admin_headers, scripted):
+    h = await register(client)
+    order = await make_order(
+        client, h, admin_headers, gift={"is_gift": True, "message": "Happy birthday"}
+    )
+    await _pay(client, h, order["id"])
+    assert await _outbox(db, "gift.forget_recipient_email") == []
+
+
 def test_the_check_in_is_a_recipient_template_with_no_marketing():
     from domains.notify.registry import TEMPLATE_META
 

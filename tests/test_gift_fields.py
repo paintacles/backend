@@ -255,6 +255,80 @@ async def test_an_abandoned_cart_drops_the_whole_gift_and_comes_back_as_no_gift(
     assert revived["gift"]["is_gift"] is False and revived["gift_notice"] is None
 
 
+async def test_an_idle_empty_cart_loses_its_gift_but_stays_active(client, db):
+    from domains.orders import repository
+    from domains.orders.models import CartStatus
+
+    h = await register(client)
+    cart = await _cart_id(client, h)
+    assert (await _put(client, h, cart, GIFT)).status_code == 200
+    row = (await db.execute(select(Cart).where(Cart.id == UUID(cart)))).scalar_one()
+    touched = row.updated_at
+
+    # Still fresh: nothing is dropped.
+    await repository.mark_carts_abandoned(db, datetime.now(UTC) - timedelta(days=1))
+    await db.refresh(row)
+    assert row.is_gift and row.gift_recipient_email == "tolu@example.com"
+
+    # Idle: an empty cart has nothing to come back to, so it is not abandoned, but the
+    # stranger's address does not stay on it.
+    abandoned = await repository.mark_carts_abandoned(db, datetime.now(UTC) + timedelta(days=1))
+    assert abandoned == 0
+    await db.refresh(row)
+    assert row.status == CartStatus.ACTIVE and row.updated_at == touched
+    assert row.gift == {
+        "is_gift": False,
+        "message": None,
+        "recipient_name": None,
+        "recipient_email": None,
+    }
+
+
+async def test_deleting_the_account_erases_what_a_gift_says_about_someone_else(
+    client, db, admin_headers
+):
+    from domains.account.service import DEFECT_WINDOW
+    from domains.orders.models import GiftRecipientRecord, OrderStatus
+
+    h = await register(client)
+    unpaid = await make_order(client, h, admin_headers, gift=GIFT)
+    finished = await make_order(client, h, admin_headers, gift=GIFT)
+    row = (await db.execute(select(Order).where(Order.id == UUID(finished["id"])))).scalar_one()
+    row.status = OrderStatus.FULFILLED  # long ago, so it no longer blocks the deletion
+    row.updated_at = datetime.now(UTC) - DEFECT_WINDOW - timedelta(days=1)
+    db.add(
+        GiftRecipientRecord(
+            order_id=row.id,
+            recipient_email="tolu@example.com",
+            reason="sent",
+            expires_at=datetime.now(UTC) + timedelta(days=30),
+        )
+    )
+    await db.flush()
+
+    done = await client.post(
+        "/api/v1/customers/me/deletion",
+        json={"password": "correct-horse-12", "confirm": True},
+        headers=h,
+    )
+    assert done.status_code == 204, done.text[:300]
+
+    db.expire_all()
+    for order_id in (unpaid["id"], finished["id"]):
+        order = (await db.execute(select(Order).where(Order.id == UUID(order_id)))).scalar_one()
+        assert order.is_gift, "that it was a gift is not personal; who it was for is"
+        assert order.gift_message is None
+        assert order.gift_recipient_name is None
+        assert order.gift_recipient_email is None
+    unpaid_row = (
+        await db.execute(select(Order).where(Order.id == UUID(unpaid["id"])))
+    ).scalar_one()
+    assert unpaid_row.status == OrderStatus.CANCELLED
+    assert (await db.execute(select(GiftRecipientRecord))).scalars().all() == [], (
+        "the audit record the cancel wrote, and the one already there, are gone"
+    )
+
+
 async def test_forget_recipient_email_is_idempotent(client, db, admin_headers):
     h = await register(client)
     order = await make_order(client, h, admin_headers, gift=GIFT)

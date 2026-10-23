@@ -30,7 +30,7 @@ from domains.notify.models import CustomerEmailPreference
 from domains.ops import service as ops_service
 from domains.orders import repository as orders_repo
 from domains.orders import service as orders_service
-from domains.orders.models import Cart, Order, OrderStatus
+from domains.orders.models import Cart, GiftRecipientRecord, Order, OrderStatus
 from domains.orders.schemas import FulfillmentSummary, customer_view
 from domains.payments.models import Payment, RefundRequest, RefundRequestStatus
 from domains.promotions import service as promotions_service
@@ -320,6 +320,18 @@ async def delete_account(db: AsyncSession, customer_id: UUID, password: str) -> 
             "province": address.get("province"),
             "deleted": True,
         }
+        # A gift names someone else: what was written to them, their name and their address go
+        # too. No open order is left here (see _blocking_orders), so nobody still needs them.
+        order.gift_message = None
+        order.gift_recipient_name = None
+        order.gift_recipient_email = None
+    if orders:
+        # Including the audit record the cancel above may just have written.
+        await db.execute(
+            delete(GiftRecipientRecord).where(
+                GiftRecipientRecord.order_id.in_([order.id for order in orders])
+            )
+        )
     for card in (
         (await db.execute(select(SavedCard).where(SavedCard.customer_id == customer.id)))
         .scalars()

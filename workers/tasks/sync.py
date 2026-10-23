@@ -463,7 +463,7 @@ purge_outbox = broker.task(task_name="sync.purge_outbox")(run_purge_wrapper)
 async def run_abandon_carts(db: AsyncSession) -> dict:
     """Mark active carts with items that nobody has touched for `CART_ABANDON_DAYS` as
     abandoned. Its items are kept and it returns when the customer next asks for one; its gift
-    details are dropped.
+    details are dropped. An idle empty cart is left as it is, but loses its gift details too.
     Flushes only; the caller owns the commit."""
     from core.config import cart_abandon_days
     from domains.orders import repository as orders_repository

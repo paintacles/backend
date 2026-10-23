@@ -521,13 +521,14 @@ async def update_collection(
     refusal leaves the collection as it was. Removing a rule with `pin_current_matches` turns
     today's matches into pinned members, so no product disappears.
     """
-    collection = await _locked_collection(db, collection_id)
+    collection = await _locked_collection(db, collection_id, counts=False)
     sent = data.model_fields_set
 
     new_rule = data.rule.model_dump(mode="json") if data.rule is not None else None
     pin_ids: list[UUID] = []
     if "rule" in sent and new_rule != collection.rule:
         dialect, now = _dialect(db), datetime.now(UTC)
+        pinned = (await repository.member_counts(db, [collection.id])).get(collection.id, 0)
         old = _rule_clause(collection.id, collection.rule, dialect, now)
         new = _rule_clause(collection.id, new_rule, dialect, now)
         added = removed = 0
@@ -546,8 +547,8 @@ async def update_collection(
                 )
         if (added or removed) and not data.confirm:
             raise CollectionChangeUnconfirmedError(
-                _kind(collection.rule, collection.member_count),
-                _kind(new_rule, collection.member_count),
+                _kind(collection.rule, pinned),
+                _kind(new_rule, pinned),
                 added,
                 removed,
             )

@@ -887,6 +887,14 @@ async def list_collection_products(
     items, total = await service.collection_products(
         db, collection, params.page, params.page_size, None if is_admin else ProductStatus.ACTIVE
     )
+    if not is_admin and total == 0:
+        # To the public a collection with no active product does not exist, here as in the list
+        # and the detail reads. The total is what they would count, so no second query.
+        raise _error(
+            status.HTTP_404_NOT_FOUND,
+            "collection_not_found",
+            str(CollectionNotFoundError(collection_id)),
+        )
     return PaginatedResponse.build([_view(p, is_admin, fx) for p in items], total, params)
 
 

@@ -242,7 +242,9 @@ async def test_removing_members(client, admin_headers, customer_headers):
     assert (await client.delete(url, headers=admin_headers)).status_code == 204
     again = await client.delete(url, headers=admin_headers)
     assert again.status_code == 404 and again.json()["error"]["code"] == "member_not_found"
-    assert (await client.get(f"{P}/collections/{coll['id']}/products")).json()["total"] == 0
+    listing = f"{P}/collections/{coll['id']}/products"
+    assert (await client.get(listing)).status_code == 404  # nothing left to show the public
+    assert (await client.get(listing, headers=admin_headers)).json()["total"] == 0
 
 
 async def test_the_public_sees_only_live_members_admins_see_all(client, admin_headers):

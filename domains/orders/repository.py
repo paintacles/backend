@@ -73,7 +73,8 @@ async def mark_carts_abandoned(db: AsyncSession, idle_before: datetime) -> int:
 
     The gift is dropped as a whole. The recipient's email is not kept for a cart nobody is
     coming back to, and a gift without it would check out with no check-in email and nothing
-    telling the customer why; a cart that comes back is plainly not a gift, to set up again."""
+    telling the customer why; a cart that comes back is plainly not a gift, to set up again.
+    Returns how many carts were abandoned."""
     result = await db.execute(
         update(Cart)
         .where(
@@ -91,7 +92,33 @@ async def mark_carts_abandoned(db: AsyncSession, idle_before: datetime) -> int:
         )
         .execution_options(synchronize_session=False)
     )
-    return result.rowcount or 0
+    abandoned = result.rowcount or 0
+    # A cart emptied after its gift was set is never abandoned (there is nothing in it to come
+    # back to), yet it would keep the recipient's email for good. It stays as it is, without
+    # the gift.
+    await db.execute(
+        update(Cart)
+        .where(
+            Cart.status == CartStatus.ACTIVE,
+            Cart.updated_at < idle_before,
+            ~select(CartItem.id).where(CartItem.cart_id == Cart.id).exists(),
+            or_(
+                Cart.is_gift.is_(True),
+                Cart.gift_message.is_not(None),
+                Cart.gift_recipient_name.is_not(None),
+                Cart.gift_recipient_email.is_not(None),
+            ),
+        )
+        .values(
+            updated_at=Cart.updated_at,
+            is_gift=False,
+            gift_message=None,
+            gift_recipient_name=None,
+            gift_recipient_email=None,
+        )
+        .execution_options(synchronize_session=False)
+    )
+    return abandoned
 
 
 async def carts_due_reminder(

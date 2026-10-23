@@ -219,8 +219,9 @@ them.
 - **What it does:** marks carts untouched for `CART_ABANDON_DAYS` (30) as abandoned. The items are
   kept and the cart returns to active when the customer next opens one; its gift details (message,
   recipient name and email) are cleared, so no recipient's address is kept for a cart nobody comes
-  back to.
-- **Response:** `{"abandoned": n}`.
+  back to. An idle cart with no items is not counted or marked abandoned, but its gift details are
+  cleared in the same pass.
+- **Response:** `{"abandoned": n}`. `n` counts carts marked abandoned, not the empty carts cleared.
 
 #### `review-requests`
 - **What it does:** 7 days after delivery, queues the "how was it" email; at day 30, one reminder for

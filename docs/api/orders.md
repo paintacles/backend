@@ -2455,6 +2455,20 @@ Every route-specific code this domain returns, with the routes that can return i
 
 ## Changelog
 
+### 2026-10-23 (gift details do not outlive their use) NON-BREAKING
+
+**Changed**
+- The recipient's email is now dropped `GIFT_EMAIL_KEEP_DAYS` (default 90) after the order is
+  **placed**, not after it is paid, so an order that is never paid does not keep it either.
+- An idle cart with no items is not marked `abandoned` (it stays `active`), but its gift details
+  are cleared like those of an abandoned cart.
+- Deleting the customer's account erases the gift message, the recipient's name and email on every
+  past order, and any audit record of the address. `gift.is_gift` stays as it was. See account.md.
+- Responses are unchanged.
+
+**Frontend Migration**
+- None required. A gift set on a cart that was left empty and idle must be set up again.
+
 ### 2026-10-22 (gift recipient audit record) NON-BREAKING
 
 **Changed**
@@ -2684,7 +2698,8 @@ An active cart with items that nobody has touched for `CART_ABANDON_DAYS` (defau
 `abandoned` by a daily sweep. Its items are kept; its gift details (message, recipient name and
 email) are dropped. The next `POST /carts` returns that cart, active again, with its items and
 `gift.is_gift` false: a customer who still wants it as a gift sets the gift up again with
-`PUT /carts/{cart_id}/gift`. A converted cart is never touched. (Operators: ops.md.)
+`PUT /carts/{cart_id}/gift`. An idle cart with no items stays `active`, but loses its gift details
+in the same sweep. A converted cart is never touched. (Operators: ops.md.)
 
 #### Cart reminder email
 
@@ -2727,9 +2742,12 @@ What the UI should do:
   The cart returns it to its owner as typed. An order returns it masked (`t***@example.com`), also
   to staff. It is dropped from the cart at checkout, and when the cart is abandoned (with the rest of
   the gift details). It stays encrypted on the order only until the recipient has been written to,
-  and leaves the order at once if the order is cancelled or refunded. When it leaves the order it is
+  and leaves the order at once if the order is cancelled or refunded; if neither happens it leaves
+  `GIFT_EMAIL_KEEP_DAYS` (default 90) after the order is placed, paid or not. When it leaves the order it is
   kept, encrypted, in an audit record for `GIFT_AUDIT_DAYS` (default 90) and then deleted; nothing
-  writes to it from there and no route returns it. Tell the customer this where they type it.
+  writes to it from there and no route returns it. If the customer deletes their account, the
+  message, the recipient's name and email and the audit record go with it. Tell the customer this
+  where they type it.
 - The gift is never sent to the print provider; the owner enters the message by hand.
 
 ### Quote (price preview)
