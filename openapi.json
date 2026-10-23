@@ -192,7 +192,7 @@
           "catalog"
         ],
         "summary": "Search Products",
-        "description": "Search products by words, with filters, sorting and optional facet counts.\n\nWords are stemmed and accent insensitive, `\"quotes\"` match a phrase, `-word` excludes,\n`or` widens, the last word also matches as a prefix, and common synonyms (tee, t-shirt)\nare searched together. If nothing matches exactly the close matches are returned with\n`fuzzy: true` and, when clear, a corrected `suggestion`. Price filters are in the\n`currency` asked for, in minor units, on the cheapest buyable variant. `min_rating` keeps products\nwhose average of approved reviews is at least that (only products with enough reviews count),\nand `sort=rating` ranks by that average. The public sees live products only; `status` is admin only.",
+        "description": "Search products by words, with filters, sorting and optional facet counts.\n\nWords are stemmed and accent insensitive, `\"quotes\"` match a phrase, `-word` excludes,\n`or` widens, the last word also matches as a prefix, and common synonyms (tee, t-shirt)\nare searched together. If nothing matches exactly the close matches are returned with\n`fuzzy: true` and, when clear, a corrected `suggestion`. Price filters are in the\n`currency` asked for, in minor units, on the cheapest buyable variant. `min_rating` keeps products\nwhose average of approved reviews is at least that (only products with enough reviews count),\nand `sort=rating` ranks by that average. The public sees live products only; `status` is admin only.\n\n`type` keeps one product type. `colour` (repeatable, up to 4) keeps products with a buyable\nvariant in any of those colour families. `collection` searches within one collection, in the\ncollection's own order when there are no words and `sort=relevance`.",
         "operationId": "search_products_api_v1_catalog_search_get",
         "parameters": [
           {
@@ -325,6 +325,52 @@
             }
           },
           {
+            "name": "type",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/ProductType"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Type"
+            }
+          },
+          {
+            "name": "colour",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "default": [],
+              "title": "Colour"
+            }
+          },
+          {
+            "name": "collection",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Collection"
+            }
+          },
+          {
             "name": "sort",
             "in": "query",
             "required": false,
@@ -431,7 +477,7 @@
           "catalog"
         ],
         "summary": "Suggest Products",
-        "description": "As-you-type suggestions: live products whose title or tags contain the text, and\npopular searches that start with it. Nothing is counted or remembered.",
+        "description": "As-you-type suggestions: live products whose title or tags contain the text, with their\nfirst picture and \"from\" price in `currency`, and popular searches that start with it. With\nno text, the most searched terms (and no products). Nothing is counted or remembered.",
         "operationId": "suggest_products_api_v1_catalog_suggest_get",
         "parameters": [
           {
@@ -443,6 +489,16 @@
               "maxLength": 200,
               "default": "",
               "title": "Q"
+            }
+          },
+          {
+            "name": "currency",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "USD",
+              "title": "Currency"
             }
           }
         ],
@@ -21692,6 +21748,22 @@
             "type": "string",
             "title": "Status"
           },
+          "product_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Product Type"
+          },
+          "product_type_source": {
+            "type": "string",
+            "title": "Product Type Source",
+            "default": "auto"
+          },
           "metafields": {
             "additionalProperties": true,
             "type": "object",
@@ -21781,6 +21853,20 @@
         ],
         "title": "ProductStatus"
       },
+      "ProductType": {
+        "type": "string",
+        "enum": [
+          "hoodies",
+          "sweatshirts",
+          "t_shirts",
+          "mugs",
+          "blankets",
+          "wall_art",
+          "ornaments",
+          "other"
+        ],
+        "title": "ProductType"
+      },
       "ProductUpdate": {
         "properties": {
           "slug": {
@@ -21833,6 +21919,16 @@
               }
             ],
             "title": "Metafields"
+          },
+          "product_type": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProductType"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -22702,6 +22798,17 @@
             "type": "string",
             "title": "Status"
           },
+          "product_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Product Type"
+          },
           "rating_avg": {
             "anyOf": [
               {
@@ -22779,6 +22886,7 @@
           "title",
           "description",
           "status",
+          "product_type",
           "rating_avg",
           "rating_count",
           "options",
@@ -24463,6 +24571,20 @@
             "type": "object",
             "title": "Options"
           },
+          "types": {
+            "items": {
+              "$ref": "#/components/schemas/FacetCount"
+            },
+            "type": "array",
+            "title": "Types"
+          },
+          "colour_families": {
+            "items": {
+              "$ref": "#/components/schemas/FacetCount"
+            },
+            "type": "array",
+            "title": "Colour Families"
+          },
           "price_minor": {
             "$ref": "#/components/schemas/PriceSpan"
           },
@@ -24707,6 +24829,11 @@
             "type": "string",
             "title": "Query"
           },
+          "currency": {
+            "type": "string",
+            "title": "Currency",
+            "default": "USD"
+          },
           "queries": {
             "items": {
               "type": "string"
@@ -24743,6 +24870,38 @@
           "handle": {
             "type": "string",
             "title": "Handle"
+          },
+          "product_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Product Type"
+          },
+          "image": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PublicImage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "price_from_minor": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price From Minor"
           }
         },
         "type": "object",

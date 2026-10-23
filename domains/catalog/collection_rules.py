@@ -23,6 +23,7 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from domains.catalog import rules
 from domains.catalog.models import Product, Variant
+from domains.catalog.product_types import canonical_option_name
 from domains.catalog.schemas import CollectionCondition, CollectionRule
 
 log = logging.getLogger("paintacles.collections")
@@ -85,7 +86,9 @@ def _test(product: Product, cond: CollectionCondition, now: datetime) -> bool:
     if field == "option":
         wanted = str(value).lower()
         return any(
-            (found := _option(v, cond.name or "")) is not None and found.lower() == wanted
+            # Rules saved before option names were made canonical may say "Colors".
+            (found := _option(v, canonical_option_name(cond.name))) is not None
+            and found.lower() == wanted
             for v in _sellable(product)
         )
     if field == "price_minor":
@@ -218,7 +221,8 @@ class _Compiler:
             has = self._has_tag(str(value))
             return has if op == "equals" else sa.not_(has)
         if field == "option":
-            found = sa.func.lower(Variant.attributes[("options", cond.name)].as_string())
+            name = canonical_option_name(cond.name)
+            found = sa.func.lower(Variant.attributes[("options", name)].as_string())
             return _has_sellable(found == str(value).lower())
         if field == "price_minor":
             lowest = lowest_sellable_price()

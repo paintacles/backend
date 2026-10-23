@@ -115,7 +115,16 @@ async def test_search_facets_are_typed_and_keep_their_numbers(client, db):
     await product(db, "Harbour", tags=["sea"], variants=[variant(2000, options={"Size": "M"})])
     body = (await client.get(f"{P}/search", params={"q": "harbour", "facets": "true"})).json()
     facets = body["facets"]
-    assert set(facets) == {"total", "tags", "options", "price_minor", "on_sale", "available"}
+    assert set(facets) == {
+        "total",
+        "tags",
+        "options",
+        "types",
+        "colour_families",
+        "price_minor",
+        "on_sale",
+        "available",
+    }
     assert facets["price_minor"] == {"min": 2000, "max": 2000}
     assert facets["tags"] == [{"value": "sea", "count": 1}]
     assert facets["options"]["Size"] == [{"value": "M", "count": 1}]

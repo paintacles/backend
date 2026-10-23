@@ -1681,7 +1681,10 @@ Query parameters:
 |---|---|---|---|---|
 | `q` | string \| null | No | Max length 200 | The words to search for (up to 200 characters, cleaned and cut at 100). Supports `"phrases"`, `-exclusions`, `or`, prefixes and synonyms. Omit to list products newest first. |
 | `tag` | array of string | No | Default `[]` | Repeat the parameter (up to 4); the product must have every tag given. |
-| `option` | array of string | No | Default `[]` | Repeat the parameter (up to 3) as `Name:Value`, e.g. `Size:Large`; a buyable variant must have that option value. |
+| `option` | array of string | No | Default `[]` | Repeat the parameter (up to 3) as `Name:Value`, e.g. `Size:Large`; a buyable variant must have that option value. Names are canonical (`Color`, `Size`); an older spelling such as `Colors:Red` is read as `Color:Red`. |
+| `type` | enum string \| null | No | One of: `hoodies`, `sweatshirts`, `t_shirts`, `mugs`, `blankets`, `wall_art`, `ornaments`, `other` | Keeps one product type (read from the supplier blueprint, or set by the owner). |
+| `colour` | array of string | No | Default `[]`; up to 4; each one of `black`, `white`, `grey`, `navy`, `blue`, `purple`, `pink`, `red`, `orange`, `yellow`, `green`, `brown`, `natural` | Repeat the parameter; keeps products with a buyable variant in **any** of these colour families. |
+| `collection` | UUID \| null | No | - | Search within one collection (pinned members and rule matches, less exclusions). With no `q` and `sort=relevance`, results keep the collection's own order. An unknown id is `404 collection_not_found`. |
 | `min_price` | integer \| null | No | Min 0; Max 2147483647 | Lowest price in the asked `currency`, in minor units, judged on the cheapest buyable variant. |
 | `max_price` | integer \| null | No | Min 0; Max 2147483647 | Highest price in the asked `currency`, in minor units, judged on the cheapest buyable variant. |
 | `on_sale` | boolean \| null | No | - | `true` keeps products with a buyable variant whose compare-at price is above its price; `false` the others. |
@@ -1804,6 +1807,10 @@ This route returns a page of results. Send `page` (1-indexed) and `page_size` (d
 | `fuzzy` | boolean | True when nothing matched exactly and these are the close matches (typo tolerance). |
 | `suggestion` | string \| null | The corrected query when it is clear what was meant; null otherwise. |
 | `facets` | object \| null | `true` adds `facets` counted over everything matched, not just this page. |
+| `facets.types` | array of `{value, count}` | Products per type. Counted **without** the `type` filter, so every type shows what choosing it would give. Products with no type yet are not listed. |
+| `facets.colour_families` | array of `{value, count}` | Products with a buyable variant per colour family. Counted **without** the `colour` filter. |
+| `facets.options` | object | Option name to its values with product counts, counted **with** every filter, so after `type=mugs` it lists mug sizes only. |
+| `items[].product_type` | string \| null | The product's type; null until it has been synced with a blueprint. |
 
 **Status Codes**
 
@@ -1811,6 +1818,7 @@ This route returns a page of results. Send `page` (1-indexed) and `page_size` (d
 |---|---|
 | `200` | Success |
 | `403` | The filter is only available to admins |
+| `404` | `collection` names no collection (`collection_not_found`) |
 | `422` | The requested currency has no fresh exchange rate, so prices cannot be shown in it; The search filters are not valid: too many tags or options, an `option` that is not `Name:Value`, a blank tag, or `min_price` above `max_price` |
 | `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
 | `500` | Unexpected server error; the body may not use the error envelope |
@@ -1822,8 +1830,9 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 | Code | HTTP | `field` | `meta` | When |
 |---|---|---|---|---|
 | `admin_required` | 403 | null | - | The filter is only available to admins. |
+| `collection_not_found` | 404 | null | - | `collection` names no collection. |
 | `currency_unavailable` | 422 | null | - | The requested currency has no fresh exchange rate, so prices cannot be shown in it. |
-| `invalid_search_filter` | 422 | null | - | The search filters are not valid: too many tags or options, an `option` that is not `Name:Value`, a blank tag, or `min_price` above `max_price`. |
+| `invalid_search_filter` | 422 | null | - | The search filters are not valid: too many tags, options or colours, an `option` that is not `Name:Value`, an unknown colour family, a blank tag, or `min_price` above `max_price`. |
 | `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
 | `rate_limited` | 429 | null | `limit` | Too many requests |
 
@@ -1833,7 +1842,7 @@ Full-text search that runs in the database. Words are matched in the title (weig
 
 ### GET /suggest
 
-As-you-type suggestions: live products whose title or tags contain the text, and popular searches that start with it.
+As-you-type suggestions: live products whose title or tags contain the text, with their first picture and "from" price, and popular searches that start with it. With no text, the most searched terms.
 
 **Access:** Public (no token)  
 **Rate limit:** `200/minute`
@@ -1844,7 +1853,8 @@ Query parameters:
 
 | Name | Type | Required | Constraints | Notes |
 |---|---|---|---|---|
-| `q` | string | No | Max length 200; Default `""` | The text typed so far. |
+| `q` | string | No | Max length 200; Default `""` | The text typed so far. Empty: popular searches only (what a search box shows before typing). One character: nothing. |
+| `currency` | string | No | Default `"USD"` | ISO 4217 currency code for `products[].price_from_minor`. |
 
 **Response**
 
@@ -1853,6 +1863,7 @@ Query parameters:
 ```json
 {
   "query": "sun",
+  "currency": "USD",
   "queries": [
     "sunset poster"
   ],
@@ -1860,7 +1871,25 @@ Query parameters:
     {
       "title": "Sunset over hills",
       "slug": "sunset-over-hills",
-      "handle": "sunset-over-hills-k3x9q2m7"
+      "handle": "sunset-over-hills-k3x9q2m7",
+      "product_type": "wall_art",
+      "image": {
+        "url": "https://cdn.example.com/products/sunset-front.jpg",
+        "alt": "Poster showing a sunset over rolling hills",
+        "position": 0,
+        "width": 2400,
+        "height": 3200,
+        "renditions": [
+          {
+            "width": 480,
+            "height": 640,
+            "url": "https://cdn.example.com/products/sunset-front-480.webp"
+          }
+        ],
+        "thumbhash": "3wcCDIJ3j8pzpqh1eXRwb/mJlw==",
+        "variant_ids": []
+      },
+      "price_from_minor": 2500
     }
   ]
 }
@@ -1869,18 +1898,22 @@ Query parameters:
 | Field | Type | Notes |
 |---|---|---|
 | `query` | string | The text asked about. |
-| `queries` | array of string | Up to 5 popular searches that start with the text. |
-| `products` | array of object | Up to 8 live products whose title or tags contain the text. |
+| `currency` | string | The currency `products[].price_from_minor` is in. |
+| `queries` | array of string | Up to 5 popular searches that start with the text; with no text, the 5 most searched. |
+| `products` | array of object | Up to 8 live products whose title or tags contain the text. Empty for an empty or one-character `q`. |
 | `products[].title` | string | Product name. |
 | `products[].slug` | string | Plain words for the URL. |
 | `products[].handle` | string | Canonical public path segment. |
+| `products[].product_type` | string \| null | The product's type. |
+| `products[].image` | object \| null | The first storefront picture (same shape as a product's `images[]`); null when it has none. |
+| `products[].price_from_minor` | integer \| null | The cheapest buyable price in `currency`, as on the product page; null when nothing can be bought or the currency has no fresh rate. |
 
 **Status Codes**
 
 | Code | When |
 |---|---|
 | `200` | Success |
-| `422` | Request validation failed (`validation_error`) |
+| `422` | Request validation failed (`validation_error`), or an unsupported `currency` |
 | `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
 | `500` | Unexpected server error; the body may not use the error envelope |
 
@@ -1895,7 +1928,7 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 
 **Notes**
 
-Nothing is counted or remembered. A past search is offered only after 5 or more searches that mostly found results.
+Nothing is counted or remembered. A past search is offered only after 5 or more searches that mostly found results, with or without text typed. Debounce as-you-type calls.
 
 ### GET /search/insights
 
@@ -2354,7 +2387,7 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 
 ### PATCH /products/{product_id}
 
-Admin: edits a product's slug, title, description or metafields; only the fields sent change.
+Admin: edits a product's slug, title, description, metafields or product type; only the fields sent change.
 
 **Access:** Admin Bearer token (any role)  
 **Rate limit:** `200/minute`
@@ -2375,6 +2408,7 @@ Body: `application/json`
 | `title` | string \| null | No | Min length 1; Max length 255 | New name. |
 | `description` | string \| null | No | Max length 20000 | Send `null` to clear it; omit to leave it. |
 | `metafields` | object \| null | No | - | Top-level merge: keys sent are set, a key sent as `null` is deleted, keys omitted are kept. |
+| `product_type` | enum string \| null | No | One of: `hoodies`, `sweatshirts`, `t_shirts`, `mugs`, `blankets`, `wall_art`, `ornaments`, `other` | The owner's correction when the blueprint title misleads. A value sticks through every later sync (`product_type_source: "manual"`); an explicit `null` hands the type back to the sync, which reads it again from the stored blueprint title (`"auto"`). Omit to leave it. |
 
 **Example**
 
@@ -5254,7 +5288,7 @@ Every route-specific code this domain returns, with the routes that can return i
 | `highlight_not_active` | 422 | A product in the list is not live (active), so it cannot be a highlight. `meta.product_ids` names the offenders. | `PUT /highlights` |
 | `highlight_unknown_product` | 422 | A product id in the list does not exist. `meta.product_ids` names the offenders. | `PUT /highlights` |
 | `image_variant_mismatch` | 422 | The image is linked to a variant that does not belong to this product. | `POST /products/{product_id}/images` |
-| `invalid_search_filter` | 422 | The search filters are not valid: too many tags or options, an `option` that is not `Name:Value`, a blank tag, or `min_price` above `max_price`. | `GET /collections/handle/{handle}`; `GET /products/handle/{handle}`; `GET /products/handle/{handle}/storefront`; `GET /search` |
+| `invalid_search_filter` | 422 | The search filters are not valid: too many tags, options or colours, an `option` that is not `Name:Value`, an unknown colour family, a blank tag, or `min_price` above `max_price`. | `GET /collections/handle/{handle}`; `GET /products/handle/{handle}`; `GET /products/handle/{handle}/storefront`; `GET /search` |
 | `invalid_variant` | 422 | The variant would end up in an invalid state (for example a compare-at price below the price). | `PATCH /variants/{variant_id}` |
 | `member_order_mismatch` | 422 | `product_ids` must list every pinned member of the collection exactly once. | `PUT /collections/{collection_id}/products/order` |
 | `pin_order_mismatch` | 422 | The submitted order must list every pinned product exactly once; nothing changed. | `PUT /products/{product_id}/recommendation-overrides/order` |
@@ -5267,6 +5301,20 @@ Every route-specific code this domain returns, with the routes that can return i
 | `storage_unavailable` | 503 | Object storage could not be reached. Nothing was saved; retry shortly. | `POST /media/upload-grant`; `POST /media/upload-grant/{grant_id}/finalize`; `POST /products/{product_id}/artwork` |
 
 ## Changelog
+
+### 2026-10-23 (product types, colour families, collection search) NON-BREAKING
+
+**Added**
+- Products have a `product_type` (`hoodies`, `sweatshirts`, `t_shirts`, `mugs`, `blankets`, `wall_art`, `ornaments`, `other`), read on every sync from the supplier blueprint's title. The admin view also returns `product_type_source` (`auto` or `manual`). `PATCH /products/{product_id}` takes `product_type` to override it, or `null` to hand it back to the sync.
+- `GET /search` takes `type`, `colour` (repeatable colour families, matched as OR) and `collection` (search within one collection, in its own order when there are no words). `facets` adds `types` and `colour_families`, each counted without its own filter.
+- `GET /suggest` returns `currency`, and each product's `product_type`, first `image` and `price_from_minor`. It takes `currency`. With an empty `q` it returns the most searched terms.
+
+**Changed**
+- Option names are canonical: whatever the blank calls them ("Comfort Colors® Colors", "Clothing sizes"), products, variants and facets now say `Color` and `Size`. Search `option` filters and smart-collection rules saved with an older spelling are read the canonical way, so they keep matching. Existing rows are renamed by the migration; colour families are filled from stored hex codes; product types fill in on the next sync of each product.
+
+**Frontend Migration**
+- Regenerate the client. Show option names from the API as they are; do not match on the old names.
+- `items[].product_type` is null for products not yet synced with a blueprint: treat null as "no type".
 
 ### 2026-10-23 (success codes of five routes) NON-BREAKING
 
