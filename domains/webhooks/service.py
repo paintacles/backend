@@ -10,6 +10,7 @@ a 500 loop helps nobody.
 import base64
 import hashlib
 import hmac
+import logging
 import os
 from uuid import UUID
 
@@ -23,6 +24,8 @@ from domains.webhooks import repository
 from domains.webhooks.errors import BadSharedSecretError, ClaimNotFoundError, UnknownProviderError
 from domains.webhooks.models import ClaimStatus, ProviderClaim
 from shared.providers import ProviderError, ProviderNotFound, ProviderWebhookEvent
+
+log = logging.getLogger("paintacles.webhooks")
 
 _PROVIDERS = ("printful", "printify", "test")
 
@@ -153,9 +156,13 @@ async def ingest_flutterwave(db: AsyncSession, body: dict) -> tuple[bool, str]:
     else:
         note = f"ignored event type {etype[:60]}"
     applied = payment is not None
-    await repository.record(
-        db, "flutterwave", event_id, applied=applied, note=None if applied else note, raw=body
-    )
+    if (
+        await repository.record(
+            db, "flutterwave", event_id, applied=applied, note=None if applied else note, raw=body
+        )
+        is None
+    ):
+        return False, "duplicate acknowledged"  # a redelivery recorded it first
     return applied, note
 
 
@@ -189,9 +196,13 @@ async def ingest_brevo(db: AsyncSession, body: dict) -> tuple[bool, str]:
     # Not the "reason" text: a bounce reason often quotes the recipient's address.
     kept = {"event": event.strip().lower()[:32], "message_id": ref}
     applied = outcome != "ignored"
-    await repository.record(
-        db, "brevo", event_id, applied=applied, note=None if applied else outcome, raw=kept
-    )
+    if (
+        await repository.record(
+            db, "brevo", event_id, applied=applied, note=None if applied else outcome, raw=kept
+        )
+        is None
+    ):
+        return False, "duplicate acknowledged"  # a redelivery recorded it first
     return applied, outcome
 
 
@@ -227,12 +238,24 @@ async def ingest(db: AsyncSession, provider: str, body: dict, actor: str) -> tup
         except ProviderNotFound, ProviderError, httpx2.HTTPError:
             confirmed_id = None
     if event.provider_order_id is not None and confirmed_id is None:
-        await repository.record(
-            db, provider, event.event_id, applied=False, note="unconfirmed quarantined", raw=body
-        )
+        if (
+            await repository.record(
+                db,
+                provider,
+                event.event_id,
+                applied=False,
+                note="unconfirmed quarantined",
+                raw=body,
+            )
+            is None
+        ):
+            return False, "duplicate acknowledged"
         return False, "unconfirmed quarantined"
 
-    await repository.record(db, provider, event.event_id, applied=True, raw=body)
+    if await repository.record(db, provider, event.event_id, applied=True, raw=body) is None:
+        # Another delivery of this event got here first (it was still in flight when the
+        # duplicate check ran); it does the work, this one only acknowledges.
+        return False, "duplicate acknowledged"
     await _dispatch(db, provider, event, actor)
     return True, "applied"
 
@@ -279,27 +302,228 @@ async def _dispatch(
 async def _dispatch_product_event(
     db: AsyncSession, provider: str, event: ProviderWebhookEvent, actor: str
 ) -> None:
-    """Printify product events: `publish:succeeded` enqueues a content
-    refresh (cheap when unchanged — hash short-circuits); other topics
-    record-only (ingest already stored the event row)."""
-    from domains.catalog import printify_sync
-    from domains.ops import service as ops_service
+    """Printify product events.
 
+    `product:publish:started` queues the channel handshake (`queue_publish_handshake`)
+    and the webhook answers at once: for an API-linked shop Printify locks the listing
+    until the channel mirrors it and reports the outcome, and mirroring a new product
+    can take longer than Printify waits for a webhook answer before redelivering.
+
+    `product:publish:succeeded` enqueues a content refresh (cheap when unchanged —
+    hash short-circuits); every other topic is record-only (ingest already stored
+    the event row).
+    """
     _ = actor
-    if provider != "printify" or event.event_type != "product:publish:succeeded":
-        return
+    if provider != "printify":
+        return  # today only Printify sends product topics
     raw = event.raw if isinstance(event.raw, dict) else {}
     pid = raw.get("_printify_product_id")
-    if not pid:
+    if event.event_type == "product:publish:started":
+        await queue_publish_handshake(db, pid)
         return
+    if event.event_type == "product:publish:succeeded" and pid:
+        from domains.catalog import printify_sync
+        from domains.ops import service as ops_service
+
+        product = await printify_sync.find_local_product(db, str(pid))
+        if product is None:
+            return  # not imported — nothing to refresh
+        await ops_service.enqueue(
+            db,
+            "sync.printify_refresh",
+            {"product_id": str(product.id)},
+            dedupe_key=f"printify-refresh:{pid}",
+        )
+
+
+PUBLISH_TASK = "sync.printify_publish"
+
+
+async def queue_publish_handshake(db: AsyncSession, pid: object) -> None:
+    """Queue the publish handshake for the task runner (`/internal/tasks/pull`, or the
+    worker relay). The webhook must answer fast: an 83-second import of a new product
+    ran past Printify's wait, and the redelivery that followed collided with it. One
+    queued row per product however many deliveries arrive; Printify keeps the listing
+    locked until the task reports the outcome, usually within a minute."""
+    from domains.ops import service as ops_service
+
+    if not pid:
+        await ops_service.record_warning(
+            db,
+            kind="publish_handshake",
+            source="printify webhook",
+            message="product:publish:started without a product id: nothing to confirm",
+        )
+        return
+    await ops_service.enqueue_once(
+        db,
+        PUBLISH_TASK,
+        {"printify_product_id": str(pid)},
+        dedupe_key=f"printify-publish:{pid}",
+    )
+
+
+async def close_publish_handshake(db: AsyncSession, pid: object) -> None:
+    """Run the publish handshake so that no local failure leaves the listing locked.
+
+    Runs in the background task queued by `queue_publish_handshake`. The product stays
+    locked in Printify until the channel reports an outcome, so an error of ours must
+    still answer it. Provider and network failures propagate (nothing was decided; the
+    task tries again later). Anything else is a bug or a bad local state: it is logged
+    with its traceback, its partial writes are rolled back to the savepoint, and the
+    publish is refused to Printify with a reason so the lock clears and an admin sees a
+    warning.
+    """
+    from domains.fulfillment.adapters import registry
+    from domains.ops import service as ops_service
+
+    adapter = registry.get("printify")  # unconfigured → RuntimeError → the task dead-letters
+    try:
+        async with db.begin_nested():
+            await _run_publish_handshake(db, pid)
+    except ProviderError, httpx2.HTTPError:
+        raise  # nothing was decided: the task tries again later
+    except Exception as exc:  # the lock must clear whatever broke
+        log.exception("publish handshake failed for printify product %s", pid)
+        reason = f"channel error: {type(exc).__name__}"
+        if pid:
+            await adapter.confirm_publish_failed(printify_product_id=str(pid), reason=reason)
+        await ops_service.record_warning(
+            db,
+            kind="publish_handshake",
+            source="printify webhook",
+            message="publish refused as failed: the handshake raised an unexpected error",
+            details={"printify_product_id": str(pid) if pid else None, "error": reason},
+        )
+
+
+async def _run_publish_handshake(db: AsyncSession, pid: object) -> None:
+    """Report a publish request's outcome to Printify.
+
+    The channel contract: publishing locks the listing and waits for this channel to
+    mirror the product into the storefront and confirm the outcome. A product we do
+    not have yet is imported on the spot (content + availability + artwork, the same
+    pass the admin import runs); a known product is content-refreshed first, so the
+    listing decision is made against the dashboard's current state. The activation
+    goes through the catalog's own transition (sellability gates included) so
+    publishing can never list a product whose customers' orders we could not fulfil.
+    """
+    from domains.catalog import printify_sync
+    from domains.catalog.errors import IllegalStatusTransitionError, ProductNotSellableError
+    from domains.catalog.models import ProductStatus
+    from domains.fulfillment.adapters import registry
+    from domains.ops import service as ops_service
+
+    if not pid:
+        await ops_service.record_warning(
+            db,
+            kind="publish_handshake",
+            source="printify webhook",
+            message="product:publish:started without a product id: nothing to confirm",
+        )
+        return
+    adapter = registry.get("printify")  # unconfigured → RuntimeError → router 503 → redelivery
+    from domains.admin import service as admin_service
+    from domains.catalog.errors import (
+        ProductNotFoundError,
+        ProviderPayloadError,
+        SkuConflictError,
+    )
+
     product = await printify_sync.find_local_product(db, str(pid))
     if product is None:
-        return  # not imported — nothing to refresh
-    await ops_service.enqueue(
-        db,
-        "sync.printify_refresh",
-        {"product_id": str(product.id)},
-        dedupe_key=f"printify-refresh:{pid}",
+        # The handshake is the mirror step (per Printify's channel contract): publishing
+        # means list this product, so the channel imports it now instead of refusing
+        # until an operator imports by hand. Content + availability + artwork in one
+        # pass (artwork failures are best-effort; readiness then refuses with a truthful
+        # reason). Sku/payload rejections unlock the listing as failed.
+        try:
+            product, _report = await admin_service.printify_import(
+                db,
+                str(pid),
+                "publish handshake",
+                True,
+                actor="webhook:printify",
+                mirror_images=False,  # mockups stay referenced; mirroring is a sweep concern
+            )
+        except (ProviderPayloadError, SkuConflictError, ProductNotFoundError) as exc:
+            await adapter.confirm_publish_failed(
+                printify_product_id=str(pid), reason=f"import rejected: {exc}"
+            )
+            await ops_service.record_warning(
+                db,
+                kind="publish_handshake",
+                source="printify webhook",
+                message="publish could not import the product",
+                details={"printify_product_id": str(pid), "error": str(exc)},
+            )
+            return
+    else:
+        # Publish lists the product as the dashboard holds it NOW: bring the local
+        # mirror current first — the hash short-circuits unchanged content, and the
+        # refresh also repairs store-side state a pre-wiring import left behind
+        # (stale provider refs, maps without print files). Activation is then judged
+        # against fresh content, never the difference between two syncs.
+        try:
+            product, _report = await admin_service.printify_refresh(
+                db,
+                product.id,
+                "publish handshake",
+                True,
+                actor="webhook:printify",
+                mirror_images=False,  # mockup mirroring stays a sweep concern
+            )
+        except (ProviderPayloadError, ProductNotFoundError, SkuConflictError) as exc:
+            await adapter.confirm_publish_failed(
+                printify_product_id=str(pid), reason=f"refresh rejected: {exc}"
+            )
+            await ops_service.record_warning(
+                db,
+                kind="publish_handshake",
+                source="printify webhook",
+                message="publish could not refresh the product",
+                details={"printify_product_id": str(pid), "error": str(exc)},
+            )
+            return
+    details = {"printify_product_id": str(pid)}
+    if product.status != ProductStatus.ACTIVE:
+        from domains.catalog import service as catalog_service
+
+        try:
+            await catalog_service.transition(db, product.id, ProductStatus.ACTIVE)
+        except ProductNotSellableError as exc:
+            await adapter.confirm_publish_failed(
+                printify_product_id=str(pid),
+                reason="not sellable: " + "; ".join(exc.reasons),
+            )
+            await ops_service.record_warning(
+                db,
+                kind="publish_handshake",
+                source="printify webhook",
+                message="publish refused as failed: the product is not sellable locally",
+                product_id=product.id,
+                product_title=product.title,
+                details={**details, "reasons": exc.reasons},
+            )
+            return
+        except IllegalStatusTransitionError:
+            await adapter.confirm_publish_failed(
+                printify_product_id=str(pid),
+                reason="archived locally: republishing needs a local reactivation first",
+            )
+            await ops_service.record_warning(
+                db,
+                kind="publish_handshake",
+                source="printify webhook",
+                message="publish refused as failed: the local product is archived",
+                product_id=product.id,
+                product_title=product.title,
+                details=details,
+            )
+            return
+    await adapter.confirm_publish_succeeded(
+        printify_product_id=str(pid),
+        external={"id": str(product.id), "handle": str(product.uid)},
     )
 
 

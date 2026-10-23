@@ -1,0 +1,9 @@
+{% extends "layouts/message.html.j2" %}
+{% import "macros/ui.html.j2" as ui with context %}
+{% set eyebrow = "Admin console" %}
+{% set heading = "Authenticator switched off" %}
+{% block body %}
+{% call ui.paragraph() %}Hi {{ name }},{% endcall %}
+{% call ui.paragraph() %}You switched off the authenticator on your admin account. Signing in now needs only your password, and your backup codes no longer work. Your other sessions were signed out.{% endcall %}
+{% call ui.paragraph() %}If this was not you, change your password and tell an owner right away.{% endcall %}
+{% endblock %}

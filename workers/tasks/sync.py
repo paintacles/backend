@@ -211,6 +211,62 @@ async def run_refresh_wrapper(product_id: str) -> dict:
 printify_refresh = broker.task(task_name="sync.printify_refresh")(run_refresh_wrapper)
 
 
+PUBLISH_ATTEMPTS = 5
+
+
+async def run_printify_publish(
+    db: AsyncSession, printify_product_id: str, attempt: int = 1
+) -> dict:
+    """Close a Printify publish handshake, queued by the `product:publish:started` webhook
+    (which answers at once: importing a new product can outlast Printify's wait).
+
+    Printify keeps the product locked until this reports an outcome, so a Printify or
+    network failure is not the end of it: the task is queued again after 1, 2, 4 and 8
+    minutes (or after Printify's own Retry-After) before it dead-letters for an operator.
+    Flushes only: the caller owns the commit."""
+    import httpx2
+
+    from domains.webhooks import service as webhooks_service
+    from shared.providers import ProviderError, ProviderRateLimited
+
+    try:
+        await webhooks_service.close_publish_handshake(db, printify_product_id)
+    except (ProviderError, httpx2.HTTPError) as exc:
+        if attempt >= PUBLISH_ATTEMPTS:
+            raise
+        delay = exc.retry_after if isinstance(exc, ProviderRateLimited) else 60 * 2 ** (attempt - 1)
+        await ops_service.enqueue(
+            db,
+            webhooks_service.PUBLISH_TASK,
+            {"printify_product_id": printify_product_id, "attempt": attempt + 1},
+            dedupe_key=f"printify-publish:{printify_product_id}",
+            run_at=datetime.now(UTC) + timedelta(seconds=delay),
+        )
+        return {"retry_in_seconds": delay, "attempt": attempt}
+    return {"closed": True, "attempt": attempt}
+
+
+async def run_publish_wrapper(printify_product_id: str, attempt: int = 1) -> dict:
+    async with async_session_factory() as session:
+        try:
+            report = await run_printify_publish(session, printify_product_id, attempt)
+            await session.commit()
+            return report
+        except Exception as exc:
+            await ops_service.record_failure(
+                session,
+                "sync.printify_publish",
+                printify_product_id,
+                f"{type(exc).__name__}: {exc}",
+                {"printify_product_id": printify_product_id},
+            )
+            await session.commit()
+            raise
+
+
+printify_publish = broker.task(task_name="sync.printify_publish")(run_publish_wrapper)
+
+
 async def run_reconcile_payments(
     db: AsyncSession, limit: int = payments_service.RECONCILE_BATCH
 ) -> dict:

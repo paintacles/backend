@@ -427,7 +427,7 @@ async def enqueue_admin_email(
     to_name: str,
     **context: object,
 ) -> bool:
-    """Admin console emails (invitation, authenticator re-enrolment, password recovery). `kind`
+    """Admin console emails (invitation, authenticator changes, sign-in alerts, password recovery). `kind`
     is the template without its `admin_` prefix. True when it was queued (see `_send`)."""
     return await _send(
         db,

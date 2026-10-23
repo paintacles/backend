@@ -56,7 +56,7 @@ async def test_import_then_refresh_unchanged(db, raw):
     product, report = await printify_sync.import_printify_product(db, raw, None)
     assert report["variants_imported"] == 100  # only is_enabled
     assert report["skipped_disabled"] == len(raw["variants"]) - 100
-    assert len(product.images) == min(30, len(raw["images"]))
+    assert len(product.images) == len(raw["images"])
     assert product.metafields["version"] == 1
     assert product.metafields["provider"]["blueprint_id"] == 706
     assert "size-guide" not in (product.description or "")
@@ -236,7 +236,28 @@ async def test_publish_succeeded_enqueues_refresh(db, monkeypatch, raw):
     from domains.webhooks import service as webhooks_service
 
     product, _ = await printify_sync.import_printify_product(db, raw, None)
-    monkeypatch.setattr(registry, "get", lambda name: PrintifyAdapter("dummy", "1"))
+    recorded: list[tuple[str, str]] = []
+
+    class _HandshakeAdapter:
+        """Real webhook parsing (the reader uses no client state); confirmations
+        recorded instead of sent. Serves the product payload the refresh reads."""
+
+        def parse_webhook(self, body: dict):
+            return PrintifyAdapter.__new__(PrintifyAdapter).parse_webhook(body)
+
+        async def get_shop_product(self, *, printify_product_id: str) -> dict:
+            return raw
+
+        async def get_size_guide(self, *, blueprint_id: int) -> dict | None:
+            return None
+
+        async def confirm_publish_succeeded(self, *, printify_product_id, external):
+            pass
+
+        async def confirm_publish_failed(self, *, printify_product_id, reason):
+            recorded.append((printify_product_id, reason))
+
+    monkeypatch.setattr(registry, "get", lambda name: _HandshakeAdapter())
 
     applied, note = await webhooks_service.ingest(
         db, "printify", _publish_body("product:publish:succeeded"), actor="test"
@@ -251,12 +272,35 @@ async def test_publish_succeeded_enqueues_refresh(db, monkeypatch, raw):
         db, "printify", _publish_body("product:publish:started"), actor="test"
     )
     assert applied is True
+    # started answers at once and queues the handshake; nothing is reported yet
+    assert recorded == []
+    queued = (
+        (
+            await db.execute(
+                select(TaskOutbox).where(TaskOutbox.task_name == "sync.printify_publish")
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert [row.payload for row in queued] == [{"printify_product_id": raw["id"]}]
+
+    # The task closes it: the product is found, the content refresh wires nothing (no
+    # artwork was ever stored, so the maps stay empty) and the readiness gate refuses,
+    # so the publish is reported as failed instead of hanging.
+    from workers.tasks.sync import run_printify_publish
+
+    await run_printify_publish(db, **queued[0].payload)
+    assert len(recorded) == 1
+    pid, reason = recorded[0]
+    assert pid == raw["id"]
+    assert reason.startswith("not sellable: ")
     n = await db.scalar(
         select(func.count())
         .select_from(TaskOutbox)
         .where(TaskOutbox.task_name == "sync.printify_refresh")
     )
-    assert n == 1  # started records only, enqueues nothing
+    assert n == 1  # the handshake itself queues no refresh
 
 
 async def test_runner_executes_queued_refresh(db, monkeypatch, raw):
@@ -320,3 +364,139 @@ async def test_imported_products_get_a_clean_slug_and_a_uid(db, raw):
     first, _ = await printify_sync.import_printify_product(db, raw, None)
     assert first.slug == printify_sync.slug_for(first.title)
     assert first.handle == f"{first.slug}-{first.uid}" and len(first.uid) == 8
+
+
+async def test_refresh_drops_a_mockup_the_provider_removed(db, raw):
+    """Republishing after a mockup was removed in Printify deletes its image row. The
+    deleted row must also leave `product.images`, or saving the product cascades onto
+    it and the whole sync fails ("Instance ... has been deleted")."""
+    from domains.catalog import service as catalog_service
+
+    product, _ = await printify_sync.import_printify_product(db, raw, None)
+    dropped = printify_sync._pick_sync_images(printify_sync.normalize_product(raw, None)["images"])[
+        0
+    ]["mockup_id"]
+    changed = json.loads(json.dumps(raw))
+    changed["images"] = [i for i in changed["images"] if str(i.get("mockup_id")) != dropped]
+
+    fresh = await catalog_service.get_by_id(db, product.id, for_update=True)
+    report = await printify_sync.apply_content_sync(db, fresh, changed, None)
+
+    assert report["unchanged"] is False
+    assert dropped not in {i.alt for i in fresh.images}
+    reloaded = await catalog_service.get_by_id(db, product.id)
+    assert dropped not in {i.alt for i in reloaded.images}
+    wanted = printify_sync._pick_sync_images(
+        printify_sync.normalize_product(changed, None)["images"]
+    )
+    assert {i.alt for i in reloaded.images} == {img["mockup_id"] for img in wanted}
+
+
+async def test_every_mockup_is_imported_with_the_variants_it_is_for(db, raw):
+    """No image cap: a product with many colours keeps every colour's pictures, and each row
+    remembers the supplier variants it applies to."""
+    product, _ = await printify_sync.import_printify_product(db, raw, None)
+
+    assert len(product.images) == len(raw["images"])
+    by_mockup = {str(i["mockup_id"]): [str(v) for v in i["variant_ids"]] for i in raw["images"]}
+    for image in product.images:
+        assert image.provider_variant_ids == by_mockup[image.alt]
+
+
+async def test_refresh_backfills_the_variants_of_images_synced_before_they_were_stored(db, raw):
+    """Products imported before images stored their variants carry empty lists. The next
+    refresh must rewrite them rather than call the product unchanged."""
+    from domains.catalog import service as catalog_service
+
+    product, _ = await printify_sync.import_printify_product(db, raw, None)
+    expected = {i.alt: list(i.provider_variant_ids) for i in product.images}
+    for image in product.images:
+        image.provider_variant_ids = []
+    meta = dict(product.metafields)
+    meta["sync"] = {**meta["sync"], "last_content_hash": "from-before-image-links"}
+    product.metafields = meta
+    await db.flush()
+
+    fresh = await catalog_service.get_by_id(db, product.id, for_update=True)
+    report = await printify_sync.apply_content_sync(db, fresh, raw, None)
+
+    assert report["unchanged"] is False
+    assert {i.alt: list(i.provider_variant_ids) for i in fresh.images} == expected
+    again = await printify_sync.apply_content_sync(db, fresh, raw, None)
+    assert again["unchanged"] is True
+
+
+async def test_public_images_carry_the_listed_variants_they_are_for(db, raw):
+    """A colour's mockup lists that colour's variants; a picture with no supplier link is
+    shared (empty); one made only for unlisted variants is left out."""
+    from domains.catalog.models import ProductImage
+
+    product, _ = await printify_sync.import_printify_product(db, raw, None)
+    listed = {str(v.id) for v in product.variants if v.attributes.get("listed", True)}
+    shared = ProductImage(product_id=product.id, url="https://cdn.example/s.jpg", alt="shared")
+    orphan = ProductImage(
+        product_id=product.id,
+        url="https://cdn.example/o.jpg",
+        alt="orphan",
+        provider_variant_ids=["999999999"],
+    )
+    db.add_all([shared, orphan])
+    await db.flush()
+    await db.refresh(product, attribute_names=["images", "variants"])
+
+    images = {i["alt"]: i for i in printify_sync.present_public(product)["images"]}
+
+    assert images["shared"]["variant_ids"] == []
+    assert "orphan" not in images
+    linked = [i for alt, i in images.items() if alt not in {"shared"}]
+    assert linked and all(i["variant_ids"] for i in linked)
+    assert all(set(i["variant_ids"]) <= listed for i in linked)
+
+
+async def test_refresh_all_queues_one_refresh_per_linked_product_once(
+    client, admin_headers, db, raw
+):
+    from sqlalchemy import select
+
+    from domains.ops.models import TaskOutbox
+    from tests.test_storefront_schemas import product as manual_product
+
+    linked, _ = await printify_sync.import_printify_product(db, raw, None)
+    await manual_product(db, "Hand made, not from the partner")
+    await db.flush()
+    url = "/api/v1/admin/sync/printify/refresh-all"
+    why = {"reason": "backfill the pictures of each colour", "confirmed": True}
+
+    first = await client.post(url, json=why, headers=admin_headers)
+    again = await client.post(url, json=why, headers=admin_headers)
+
+    assert first.status_code == 200, first.text[:300]
+    assert first.json() == {"queued": 1, "already_queued": 0, "not_linked": 1}
+    assert again.json() == {"queued": 0, "already_queued": 1, "not_linked": 1}
+    rows = (
+        (
+            await db.execute(
+                select(TaskOutbox).where(TaskOutbox.task_name == "sync.printify_refresh")
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert [r.payload for r in rows] == [{"product_id": str(linked.id)}]
+
+
+async def test_refresh_all_needs_the_second_intent(client, admin_headers):
+    r = await client.post(
+        "/api/v1/admin/sync/printify/refresh-all",
+        json={"reason": "backfill the pictures of each colour", "confirmed": False},
+        headers=admin_headers,
+    )
+    assert r.status_code == 422 and r.json()["error"]["code"] == "unconfirmed"
+
+
+async def test_refresh_all_is_for_admins_only(client):
+    r = await client.post(
+        "/api/v1/admin/sync/printify/refresh-all",
+        json={"reason": "backfill the pictures of each colour", "confirmed": True},
+    )
+    assert r.status_code in (401, 403)

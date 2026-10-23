@@ -4,7 +4,7 @@ An audit record of a gift recipient's email address once it leaves the order (en
 per order, deleted by the daily purge after GIFT_AUDIT_DAYS).
 
 Revision ID: a1c2e3g4i5k6
-Revises: z9b8c7d6e5f4
+Revises: c7e1a9d3b5f2
 Create Date: 2026-10-22 12:00:00.000000
 
 """
@@ -15,7 +15,7 @@ import sqlalchemy as sa
 
 
 revision: str = 'a1c2e3g4i5k6'
-down_revision: str | Sequence[str] | None = 'z9b8c7d6e5f4'
+down_revision: str | Sequence[str] | None = 'c7e1a9d3b5f2'
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

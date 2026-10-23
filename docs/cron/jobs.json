@@ -20,7 +20,7 @@
       "cron": "* * * * *",
       "secret": true,
       "worker_task": "relay_outbox",
-      "summary": "Runs up to 10 due background tasks (emails, order releases, gift reminders and recipient emails, deleting unused gift recipient addresses, syncs) from the task outbox."
+      "summary": "Runs up to 10 due background tasks (emails, order releases, publish requests, gift reminders and recipient emails, deleting unused gift recipient addresses, syncs) from the task outbox."
     },
     {
       "id": "health",

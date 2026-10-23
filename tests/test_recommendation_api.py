@@ -19,6 +19,7 @@ from domains.catalog.recommendation_models import (
     ProductView,
 )
 from domains.orders.models import Cart, CartItem
+from main import app
 from tests.recommendation_support import (
     NOW,
     P,
@@ -790,3 +791,21 @@ async def test_trending_can_be_rebuilt_again_inside_the_hour_when_asked(client, 
     assert held["trending"] == {"rebuilt": False}
     forced = (await refresh(client, admin_headers, scope="all", confirm=True, trending=True)).json()
     assert forced["trending"]["rebuilt"] is True
+
+
+def test_the_schema_declares_every_success_code_these_routes_return():
+    """The status is set while the request runs, so FastAPI would otherwise declare only the
+    default one and the generated client and docs would not know about the other."""
+    paths = app.openapi()["paths"]
+    refresh = paths[REFRESH]["post"]["responses"]
+    assert {"200", "202"} <= refresh.keys()
+    assert (
+        refresh["202"]["content"]["application/json"]["schema"]
+        == (refresh["200"]["content"]["application/json"]["schema"])
+    )
+    pin = paths[f"{P}/products/{{product_id}}/recommendation-overrides"]["post"]["responses"]
+    assert {"200", "201"} <= pin.keys()
+    assert (
+        pin["200"]["content"]["application/json"]["schema"]
+        == (pin["201"]["content"]["application/json"]["schema"])
+    )

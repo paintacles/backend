@@ -402,6 +402,39 @@ async def printify_refresh(
     return product, report
 
 
+async def printify_refresh_all(
+    db: AsyncSession, reason: str, confirmed: bool, actor: str
+) -> dict[str, int]:
+    """Queue a content refresh for every product linked to Printify.
+
+    Each product is its own task, so one slow or failing product cannot hold up or undo the
+    rest, and the request answers at once however big the catalog is. A product that already
+    has a refresh waiting (from this button or a publish webhook) is not queued twice."""
+    from domains.ops import service as ops_service
+
+    _need_confirmation(confirmed)
+    _ = reason
+    _ = actor
+    rows = (await db.execute(select(Product.id, Product.metafields))).all()
+    queued = already = not_linked = 0
+    for product_id, metafields in rows:
+        pid = ((metafields or {}).get("provider", {}) or {}).get("printify_product_id")
+        if not pid:
+            not_linked += 1
+            continue
+        row = await ops_service.enqueue_once(
+            db,
+            "sync.printify_refresh",
+            {"product_id": str(product_id)},
+            dedupe_key=f"printify-refresh:{pid}",
+        )
+        if row is None:
+            already += 1
+        else:
+            queued += 1
+    return {"queued": queued, "already_queued": already, "not_linked": not_linked}
+
+
 async def printify_availability(
     db: AsyncSession, product_id: UUID, reason: str, confirmed: bool, actor: str
 ) -> tuple[object, dict]:

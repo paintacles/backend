@@ -773,7 +773,7 @@ Body: `application/json`
 
 **Response**
 
-`201` `application/json`
+`201` `application/json` when the override is added, `200` with the same body when it replaced the other action (a pin switched to an exclusion, or back) or was already so.
 
 ```json
 {
@@ -799,7 +799,8 @@ Body: `application/json`
 
 | Code | When |
 |---|---|
-| `201` | Created |
+| `201` | Created: the override was added |
+| `200` | The override replaced the other action on that product, or was already so; nothing changes the second time |
 | `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
 | `403` | Token is not an admin token, or the admin lacks the role or network access |
 | `404` | No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one) |
@@ -987,7 +988,7 @@ Body: `application/json`
 
 **Response**
 
-`200` `application/json`
+`200` `application/json` when the lists were rebuilt during the request (`mode` is `inline`, or `none` when nothing in the scope is live). `202` with the same body when the scope was larger than 25 live products and was put at the front of the scheduled refresh (`mode` is `queued`, `queued` says how many).
 
 ```json
 {
@@ -1019,11 +1020,12 @@ Body: `application/json`
 
 | Code | When |
 |---|---|
-| `200` | Success |
+| `200` | Success: rebuilt during the request, or nothing in the scope is live |
+| `202` | Accepted: the scope is larger than 25 live products and was queued for the scheduled refresh |
 | `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
 | `403` | Token is not an admin token, or the admin lacks the role or network access |
 | `404` | No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one); No collection with this id or handle exists |
-| `422` | Request validation failed (`validation_error`) |
+| `422` | Request validation failed (`validation_error`): the scope names the wrong target field, or `all` was sent without `confirm: true` (there is no `409` on this route) |
 | `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
 | `500` | Unexpected server error; the body may not use the error envelope |
 
@@ -2176,7 +2178,10 @@ Query parameters:
       "width": 1200,
       "height": 1600,
       "renditions": [],
-      "thumbhash": null
+      "thumbhash": null,
+      "variant_ids": [
+        "550e8400-e29b-41d4-a716-446655440000"
+      ]
     }
   ]
 }
@@ -2201,7 +2206,8 @@ The customer-safe view of an active product: no provider ids, cost or sync inter
 | `available` | boolean | True when at least one variant can be bought now. |
 | `price_from_minor` | integer \| null | Lowest price among available variants; null when none is available. |
 | `variants` | array of object | Listed variants, ordered by `position`: `{id, sku, title, price_minor, compare_at_minor, options, position, available, unavailable_reason}`. `price_minor` is null when the currency has no fresh rate. |
-| `images` | array of object | Images ordered by `position`: `{url, alt, position, width, height, renditions, thumbhash}`. |
+| `images` | array of object | Images ordered by `position`: `{url, alt, position, width, height, renditions, thumbhash, variant_ids}`. Every picture the product has is listed, with no cap. |
+| `images[].variant_ids` | array of UUID string | The listed variants the picture is for. A colour's picture lists every size of that colour. Empty means the picture is shared: show it for every variant. To show one colour's gallery, keep the images whose `variant_ids` is empty or contains the selected variant's `id`. A picture made only for variants that are no longer listed is left out. |
 
 **Status Codes**
 
@@ -4297,7 +4303,7 @@ Body: `application/json`
 
 **Response**
 
-`201` `application/json`
+`201` `application/json` when the product is newly pinned, `200` with the same body when it was already pinned (nothing changes and nothing is audited).
 
 ```json
 {
@@ -4317,7 +4323,8 @@ Body: `application/json`
 
 | Code | When |
 |---|---|
-| `201` | Created |
+| `201` | Created: the product is newly pinned |
+| `200` | The product was already pinned to the collection |
 | `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
 | `403` | Token is not an admin token, or the admin lacks the role or network access |
 | `404` | No collection with this id or handle exists; No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one) |
@@ -4486,7 +4493,7 @@ Body: `application/json`
 
 **Response**
 
-`201` `application/json`
+`201` `application/json` when the product is newly excluded, `200` with the same body when it was already excluded (nothing changes and nothing is audited).
 
 ```json
 {
@@ -4508,7 +4515,8 @@ Body: `application/json`
 
 | Code | When |
 |---|---|
-| `201` | Created |
+| `201` | Created: the product is newly excluded |
+| `200` | The product was already excluded from the collection |
 | `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
 | `403` | Token is not an admin token, or the admin lacks the role or network access |
 | `404` | No collection with this id or handle exists; No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one) |
@@ -5110,7 +5118,7 @@ Path parameters:
 
 **Response**
 
-`200` `application/json`
+`201` `application/json` when a new revision of the print file was created, `200` with the same body when the grant was already finalized or the bytes are already that position's current file.
 
 ```json
 {
@@ -5146,7 +5154,8 @@ Path parameters:
 
 | Code | When |
 |---|---|
-| `200` | Success |
+| `201` | Created: a new revision of the print file was registered |
+| `200` | The grant was already finalized, or the bytes are already that position's current file |
 | `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
 | `403` | Token is not an admin token, or the admin lacks the role or network access |
 | `404` | No upload grant with this id exists |
@@ -5259,6 +5268,19 @@ Every route-specific code this domain returns, with the routes that can return i
 
 ## Changelog
 
+### 2026-10-23 (success codes of five routes) NON-BREAKING
+
+**Changed**
+- `openapi.json` and this document now declare the success codes these routes already returned. The bodies are the same as before.
+  - `POST /recommendations/refresh` answers `202` when the scope is larger than 25 live products and is queued (`200` otherwise).
+  - `POST /products/{product_id}/recommendation-overrides` answers `200` when the override replaced the other action or was already so (`201` when it is added).
+  - `POST /collections/{collection_id}/products` and `POST /collections/{collection_id}/exclusions` answer `200` when the product was already pinned or excluded (`201` when it is added).
+  - `POST /media/upload-grant/{grant_id}/finalize` answers `201` when a new revision of the print file was created (`200` when the grant was already finalized or the bytes are already that position's current file).
+- The refresh `422` for `scope: all` without `confirm: true` is spelled out. There is no `409` on that route.
+
+**Frontend Migration**
+- Regenerate the client. Treat every `2xx` as success on these routes: the code only says whether something new was created, queued or already so.
+
 ### 2026-10-22 (empty collections) NON-BREAKING
 
 **Added**
@@ -5269,6 +5291,17 @@ Every route-specific code this domain returns, with the routes that can return i
 
 **Frontend Migration**
 - Do not build links to collections from your own lists; use `GET /collections`. A saved link to a collection that has emptied now reads as not found, so handle that 404. Use `product_count` for "N products" labels instead of `member_count`.
+
+### 2026-10-22 (images per variant) NON-BREAKING
+
+**Added**
+- `variant_ids` (array of UUID string) on every image in the storefront view (`PublicImage`). It lists the listed variants the picture is for; empty means the picture is shared. Existing products carry empty lists, so every picture is shared, until their next catalog refresh.
+
+**Changed**
+- A product no longer keeps at most 30 pictures from the supplier: every picture is imported on the next refresh.
+
+**Frontend Migration**
+- Regenerate the client. To show only the selected colour's pictures, keep the images whose `variant_ids` is empty or includes the selected variant's `id`, and return to the first picture when the list changes.
 
 ### 2026-10-21 (image previews) NON-BREAKING
 
@@ -5885,7 +5918,7 @@ at most 1000 a day.
 ### Audit trail
 
 Every catalog write by an admin (recommendation overrides included) leaves one row in the admin audit log, in the same transaction as the
-write, naming the acting admin (id and email). A refused or no-op call (a 409 awaiting `confirm`, a 404, a
+write, naming the acting admin (id and email). A refused or no-op call (a 409 awaiting `confirm` on a collection rule change, a 404, a
 repeat that changes nothing) leaves none. `target` is the row's `target_type` and `target_id`; `meta` holds
 the extra fields shown.
 

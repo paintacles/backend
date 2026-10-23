@@ -77,13 +77,26 @@ async def test_failed_write_leaves_no_request_row_and_params_are_templated(clien
 # -- backup codes ----------------------------------------------------------------------------
 
 
-async def test_first_sign_in_returns_backup_codes_once(client, db, owner):
+async def test_switching_the_authenticator_on_returns_backup_codes_once(client, db, owner):
     _, oh = owner
     joined = await _join(client, db, oh)
-    assert len(joined["backup_codes"]) == 10 and joined["backup_codes_remaining"] == 10
+    assert len(joined["backup_codes"]) == 10
     again = await _sign_in(client, db, joined)
-    assert again.status_code == 200
-    assert again.json()["backup_codes"] == [] and again.json()["backup_codes_remaining"] == 10
+    assert again.status_code == 200 and again.json()["backup_codes_remaining"] == 10
+    assert "backup_codes" not in again.json()
+
+
+async def test_backup_codes_need_the_authenticator_on(client, db, owner):
+    _, oh = owner
+    joined = await _join(client, db, oh, mfa=False)
+    r = await client.post(
+        f"{A}/backup-codes",
+        json={"password": "wrong-password-xx", "code": "123456"},
+        headers=_bearer(joined["token"]),
+    )
+    assert r.status_code == 409 and r.json()["error"]["code"] == "mfa_not_enabled"
+    row = (await db.execute(select(Admin).where(Admin.email == joined["email"]))).scalar_one()
+    assert row.failed_login_count == 0  # refused before the password is checked
 
 
 async def test_backup_code_signs_in_once_and_sends_an_alert(client, db, owner):
