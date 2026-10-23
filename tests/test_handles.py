@@ -183,9 +183,8 @@ async def test_suggestions_carry_the_handle(client, admin_headers):
     product = await _product(client, admin_headers)
     r = await client.get(f"{P}/suggest", params={"q": "blue"})
     assert r.status_code == 200
-    assert {"title": "Blue Mug", "slug": "blue-mug", "handle": product["handle"]} in r.json()[
-        "products"
-    ]
+    shown = [{k: item[k] for k in ("title", "slug", "handle")} for item in r.json()["products"]]
+    assert {"title": "Blue Mug", "slug": "blue-mug", "handle": product["handle"]} in shown
 
 
 # --- collections ---------------------------------------------------------------------------

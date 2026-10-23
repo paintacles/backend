@@ -366,6 +366,12 @@ class PrintifyAdapter:
         data = response.json()
         return data if isinstance(data, dict) else {}
 
+    async def get_blueprint(self, *, blueprint_id: int) -> dict:
+        """The supplier catalog's entry for a blank: `title`, `brand`, `model` (and more)."""
+        response = await call(self._client, "GET", f"/catalog/blueprints/{blueprint_id}.json")
+        data = response.json()
+        return data if isinstance(data, dict) else {}
+
     async def get_size_guide(self, *, blueprint_id: int) -> dict:
         response = await call(
             self._client, "GET", f"/catalog/blueprints/{blueprint_id}/size_guide.json"

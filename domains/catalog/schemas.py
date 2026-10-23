@@ -23,6 +23,7 @@ from pydantic import (
 
 from core.pagination import PaginatedResponse
 from domains.catalog.artwork_schemas import ProductArtworkResponse
+from domains.catalog.product_types import ProductType
 
 SLUG_PATTERN = r"^[a-z0-9]+(?:-[a-z0-9]+)*$"
 
@@ -282,6 +283,9 @@ class ProductUpdate(BaseModel):
     title: str | None = Field(None, min_length=1, max_length=255)
     description: str | None = Field(None, max_length=MAX_DESCRIPTION_CHARS)
     metafields: dict | None = None
+    # The owner's correction when the blueprint title misleads ("Premium Print" on a mug). An
+    # explicit null hands the type back to the sync, which reads it from the blueprint again.
+    product_type: ProductType | None = None
 
     @field_validator("metafields")
     @classmethod
@@ -297,6 +301,8 @@ class ProductResponse(BaseModel):
     title: str
     description: str | None
     status: str
+    product_type: str | None = None  # a ProductType value; null until a sync with a blueprint
+    product_type_source: str = "auto"  # "manual" once the owner set the type
     metafields: dict
     variants: list[VariantResponse] = Field(default_factory=list)
     images: list[ImageResponse] = Field(default_factory=list)
@@ -367,6 +373,7 @@ class PublicProductResponse(BaseModel):
     title: str
     description: str | None
     status: str  # always "active" here
+    product_type: str | None  # a ProductType value: hoodies, mugs, ...; null when unknown
     rating_avg: float | None
     rating_count: int
     options: list[PublicOption]
@@ -398,6 +405,9 @@ class SearchFacets(BaseModel):
     options: dict[
         str, list[FacetCount]
     ]  # option name to its values with how many products have them
+    # Counted without their own filter, so every choice shows what picking it would give.
+    types: list[FacetCount] = Field(default_factory=list)  # ProductType values
+    colour_families: list[FacetCount] = Field(default_factory=list)  # shared.colour_family names
     price_minor: PriceSpan
     on_sale: int
     available: int
@@ -418,11 +428,16 @@ class SuggestedProduct(BaseModel):
     title: str
     slug: str
     handle: str
+    product_type: str | None = None  # a ProductType value
+    image: PublicImage | None = None  # the first storefront picture
+    price_from_minor: int | None = None  # in the response's `currency`; null when not buyable
 
 
 class SuggestResponse(BaseModel):
     query: str
-    queries: list[str]  # popular searches that start with the text
+    currency: str = "USD"  # what `products[].price_from_minor` is in
+    # Popular searches that start with the text; with no text, the most searched overall.
+    queries: list[str]
     products: list[SuggestedProduct]
 
 
