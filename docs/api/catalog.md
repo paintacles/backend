@@ -4295,7 +4295,7 @@ Body: `application/json`
 
 **Response**
 
-`201` `application/json`
+`201` `application/json` when the product is newly pinned, `200` with the same body when it was already pinned (nothing changes and nothing is audited).
 
 ```json
 {
@@ -4315,7 +4315,8 @@ Body: `application/json`
 
 | Code | When |
 |---|---|
-| `201` | Created |
+| `201` | Created: the product is newly pinned |
+| `200` | The product was already pinned to the collection |
 | `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
 | `403` | Token is not an admin token, or the admin lacks the role or network access |
 | `404` | No collection with this id or handle exists; No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one) |
@@ -4484,7 +4485,7 @@ Body: `application/json`
 
 **Response**
 
-`201` `application/json`
+`201` `application/json` when the product is newly excluded, `200` with the same body when it was already excluded (nothing changes and nothing is audited).
 
 ```json
 {
@@ -4506,7 +4507,8 @@ Body: `application/json`
 
 | Code | When |
 |---|---|
-| `201` | Created |
+| `201` | Created: the product is newly excluded |
+| `200` | The product was already excluded from the collection |
 | `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
 | `403` | Token is not an admin token, or the admin lacks the role or network access |
 | `404` | No collection with this id or handle exists; No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one) |
@@ -5104,7 +5106,7 @@ Path parameters:
 
 **Response**
 
-`200` `application/json`
+`201` `application/json` when a new revision of the print file was created, `200` with the same body when the grant was already finalized or the bytes are already that position's current file.
 
 ```json
 {
@@ -5140,7 +5142,8 @@ Path parameters:
 
 | Code | When |
 |---|---|
-| `200` | Success |
+| `201` | Created: a new revision of the print file was registered |
+| `200` | The grant was already finalized, or the bytes are already that position's current file |
 | `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
 | `403` | Token is not an admin token, or the admin lacks the role or network access |
 | `404` | No upload grant with this id exists |
@@ -5253,14 +5256,18 @@ Every route-specific code this domain returns, with the routes that can return i
 
 ## Changelog
 
-### 2026-10-23 (success codes of two recommendation routes) NON-BREAKING
+### 2026-10-23 (success codes of five routes) NON-BREAKING
 
 **Changed**
-- `openapi.json` and this document now declare the success codes these routes already returned: `POST /recommendations/refresh` answers `202` when the scope is larger than 25 live products and is queued (`200` otherwise), and `POST /products/{product_id}/recommendation-overrides` answers `200` when the override replaced the other action or was already so (`201` when it is added). The bodies are the same as before.
+- `openapi.json` and this document now declare the success codes these routes already returned. The bodies are the same as before.
+  - `POST /recommendations/refresh` answers `202` when the scope is larger than 25 live products and is queued (`200` otherwise).
+  - `POST /products/{product_id}/recommendation-overrides` answers `200` when the override replaced the other action or was already so (`201` when it is added).
+  - `POST /collections/{collection_id}/products` and `POST /collections/{collection_id}/exclusions` answer `200` when the product was already pinned or excluded (`201` when it is added).
+  - `POST /media/upload-grant/{grant_id}/finalize` answers `201` when a new revision of the print file was created (`200` when the grant was already finalized or the bytes are already that position's current file).
 - The refresh `422` for `scope: all` without `confirm: true` is spelled out. There is no `409` on that route.
 
 **Frontend Migration**
-- Regenerate the client. Treat `200`, `201` and `202` as success on these two routes; a client that checks for one exact code would have been wrong before this change too.
+- Regenerate the client. Treat every `2xx` as success on these routes: the code only says whether something new was created, queued or already so.
 
 ### 2026-10-22 (images per variant) NON-BREAKING
 

@@ -1809,6 +1809,16 @@
               }
             }
           },
+          "200": {
+            "description": "The product was already pinned to the collection.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollectionMemberResponse"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -1974,6 +1984,16 @@
         "responses": {
           "201": {
             "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollectionExclusionResponse"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "The product was already excluded from the collection.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2317,6 +2337,16 @@
         "responses": {
           "200": {
             "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductArtworkResponse"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "A new revision of the print file was created.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8883,6 +8913,18 @@
                   "additionalProperties": true,
                   "type": "object",
                   "title": "Response Add Item Api V1 Wishlist Items Post"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "The variant was already on the wishlist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response 200 Add Item Api V1 Wishlist Items Post"
                 }
               }
             }

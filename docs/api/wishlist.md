@@ -152,7 +152,7 @@ Body: `application/json`
 
 **Response**
 
-`201` `application/json`
+`201` `application/json` when the variant is newly saved, `200` with the same body (`added: false`) when it was already on the wishlist.
 
 ```json
 {
@@ -170,7 +170,8 @@ Body: `application/json`
 
 | Code | When |
 |---|---|
-| `201` | Created |
+| `201` | Created: the variant is newly saved |
+| `200` | The variant was already on the wishlist |
 | `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
 | `404` | No variant with this id exists |
 | `409` | The wishlist is at its cap (`meta.limit`) |
@@ -496,6 +497,14 @@ Every route-specific code this domain returns, with the routes that can return i
 | `unsupported_currency` | 422 | The currency is not one of the supported display currencies (see `GET /api/v1/meta/currencies`). | `GET /`; `GET /items/{variant_id}/cart-preview`; `POST /items/{variant_id}/move-to-cart` |
 
 ## Changelog
+
+### 2026-10-23 NON-BREAKING
+
+**Changed**
+- `POST /items` now declares the `200` it already returned when the variant was already on the wishlist (`201` when newly saved). The body is the same as before.
+
+**Frontend Migration**
+- Regenerate the client. Treat both `200` and `201` as success and read `added` to tell them apart.
 
 ### 2026-10-20 NON-BREAKING
 
