@@ -3,12 +3,19 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from domains.customers.models import Customer
-from domains.orders.models import Cart, CartItem, CartStatus, Order, OrderEvent
+from domains.orders.models import (
+    Cart,
+    CartItem,
+    CartStatus,
+    GiftRecipientRecord,
+    Order,
+    OrderEvent,
+)
 from shared.audit import check_actor
 
 _ORDER_DETAIL = (
@@ -62,7 +69,12 @@ async def get_latest_abandoned_cart(db: AsyncSession, customer_id: UUID) -> Cart
 
 async def mark_carts_abandoned(db: AsyncSession, idle_before: datetime) -> int:
     """Active carts with items, untouched since `idle_before`, become abandoned. `updated_at`
-    is held as it was: it says when the customer last touched the cart, not when we swept."""
+    is held as it was: it says when the customer last touched the cart, not when we swept.
+
+    The gift is dropped as a whole. The recipient's email is not kept for a cart nobody is
+    coming back to, and a gift without it would check out with no check-in email and nothing
+    telling the customer why; a cart that comes back is plainly not a gift, to set up again.
+    Returns how many carts were abandoned."""
     result = await db.execute(
         update(Cart)
         .where(
@@ -70,10 +82,43 @@ async def mark_carts_abandoned(db: AsyncSession, idle_before: datetime) -> int:
             Cart.updated_at < idle_before,
             select(CartItem.id).where(CartItem.cart_id == Cart.id).exists(),
         )
-        .values(status=CartStatus.ABANDONED, updated_at=Cart.updated_at)
+        .values(
+            status=CartStatus.ABANDONED,
+            updated_at=Cart.updated_at,
+            is_gift=False,
+            gift_message=None,
+            gift_recipient_name=None,
+            gift_recipient_email=None,
+        )
         .execution_options(synchronize_session=False)
     )
-    return result.rowcount or 0
+    abandoned = result.rowcount or 0
+    # A cart emptied after its gift was set is never abandoned (there is nothing in it to come
+    # back to), yet it would keep the recipient's email for good. It stays as it is, without
+    # the gift.
+    await db.execute(
+        update(Cart)
+        .where(
+            Cart.status == CartStatus.ACTIVE,
+            Cart.updated_at < idle_before,
+            ~select(CartItem.id).where(CartItem.cart_id == Cart.id).exists(),
+            or_(
+                Cart.is_gift.is_(True),
+                Cart.gift_message.is_not(None),
+                Cart.gift_recipient_name.is_not(None),
+                Cart.gift_recipient_email.is_not(None),
+            ),
+        )
+        .values(
+            updated_at=Cart.updated_at,
+            is_gift=False,
+            gift_message=None,
+            gift_recipient_name=None,
+            gift_recipient_email=None,
+        )
+        .execution_options(synchronize_session=False)
+    )
+    return abandoned
 
 
 async def carts_due_reminder(
@@ -214,3 +259,11 @@ async def record_event(
     db.add(event)
     await db.flush()
     return event
+
+
+async def purge_gift_records(db: AsyncSession, now: datetime) -> int:
+    """Delete gift recipient audit records past their `expires_at`."""
+    result = await db.execute(
+        delete(GiftRecipientRecord).where(GiftRecipientRecord.expires_at < now)
+    )
+    return result.rowcount or 0

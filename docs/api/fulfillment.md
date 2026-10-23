@@ -47,7 +47,7 @@ Query parameters:
 
 | Name | Type | Required | Constraints | Notes |
 |---|---|---|---|---|
-| `confirm_early_release` | boolean | No | Default `false` | Send `true` to route an order that is still in its production hold, releasing it now. Without it a held order is refused with `409 hold_active`. |
+| `confirm_early_release` | boolean | No | Default `false` | Send `true` to route an order that is still in its production hold, releasing it now. Without it a held order is refused with `409 hold_active`. It has no effect on a gift order inside its refund hold (`409 gift_hold_active`). |
 
 **Response**
 
@@ -102,6 +102,7 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 |---|---|---|---|---|
 | `order_not_found` | 404 | null | - | No order with this id exists, or it belongs to another customer. |
 | `hold_active` | 409 | null | `release_at` | The order is still inside its production hold. `meta.release_at` is when it releases on its own; resend with `confirm_early_release=true` to release it now. |
+| `gift_hold_active` | 409 | null | `release_at` | A gift order is still inside its refund hold, which cannot be cut short: `confirm_early_release` does not apply. `meta.release_at` is when the owner can send it; do not offer an early release. |
 | `order_not_paid` | 409 | null | - | The order has no confirmed payment, so it cannot be routed. |
 | `route_not_allowed` | 409 | null | - | The order is not in a state that can be routed to a provider. |
 | `unroutable` | 409 | null | - | The order cannot be sent to the provider (a variant has no provider mapping, provider references or print files). |
@@ -395,12 +396,24 @@ Every route-specific code this domain returns, with the routes that can return i
 | `order_not_found` | 404 | No order with this id exists, or it belongs to another customer. | `GET /orders/{order_id}`; `POST /orders/{order_id}/route` |
 | `cancel_not_allowed` | 409 | The fulfillment can no longer be cancelled (it is already shipped, delivered or cancelled). | `POST /orders/{order_id}/cancel` |
 | `hold_active` | 409 | The order is still inside its production hold. `meta.release_at` is when it releases on its own; resend with `confirm_early_release=true` to release it now. | `POST /orders/{order_id}/route` |
+| `gift_hold_active` | 409 | A gift order is still inside its refund hold, which cannot be cut short: `confirm_early_release` does not apply. `meta.release_at` is when the owner can send it. | `POST /orders/{order_id}/route` |
 | `order_not_paid` | 409 | The order has no confirmed payment, so it cannot be routed. | `POST /orders/{order_id}/route` |
 | `provider_cancel_failed` | 409 | The provider refused or could not cancel the order. Nothing was changed locally. | `POST /orders/{order_id}/cancel` |
 | `route_not_allowed` | 409 | The order is not in a state that can be routed to a provider. | `POST /orders/{order_id}/route` |
 | `unroutable` | 409 | The order cannot be sent to the provider (a variant has no provider mapping, provider references or print files). | `POST /orders/{order_id}/route` |
 
 ## Changelog
+
+### 2026-10-22 (gift hold code) BREAKING
+
+**Changed**
+- `POST /orders/{order_id}/route` on a gift order inside its refund hold now answers
+  `409 gift_hold_active` (with `meta.release_at`) instead of `409 hold_active`, with or without
+  `confirm_early_release`. `hold_active` now always means an early release is possible.
+
+**Frontend Migration**
+- Handle `gift_hold_active`: show when the order can be sent (`meta.release_at`) and do not offer
+  "release early". Keep offering the early release for `hold_active`.
 
 ### 2026-10-20 NON-BREAKING
 
@@ -467,6 +480,14 @@ minutes by default). The release is automatic (see ops.md). `POST /orders/{id}/r
 before that time answers `409 hold_active` with `meta.release_at`; send
 `?confirm_early_release=true` to release it anyway, which is recorded on the order as
 `hold_bypassed_by`. An order whose automatic release was handed to a person has no release time and is routed by hand.
+
+**Gift orders** (`is_gift`) keep the same hold, which is the customer's refund window, but are never
+released automatically: after the hold they wait for the owner, who types the gift message into
+Printify and then calls this route. Inside the hold a gift order cannot be released early at all:
+`409 gift_hold_active` (with `meta.release_at`), with or without `confirm_early_release=true`, so a
+client can tell it apart from `hold_active` and not offer an early release. An automatic actor is refused with
+`409 gift_needs_owner`. The owner sending it is recorded on the order as `gift_sent_by`. The
+customer can still cancel for an automatic full refund until the order is routed.
 
 `Fulfillment.raw.shipping` keeps what we quoted for shipping next to what Printify actually
 charged; when Printify charged more, an operator alert `shipping.underquoted` is raised.

@@ -29,6 +29,7 @@ from domains.billing.models import Invoice
 from domains.customers import account_service
 from domains.customers import repository as customers_repo
 from domains.customers.models import Customer
+from domains.fulfillment import service as fulfillment_service
 from domains.fulfillment.models import Fulfillment
 from domains.notify import service as notify_service
 from domains.ops.models import DeadLetter, OutboxStatus, TaskOutbox
@@ -36,6 +37,7 @@ from domains.orders import repository as orders_repo
 from domains.orders import service as orders_service
 from domains.orders.errors import OrderNotFoundError
 from domains.orders.models import Order, OrderStatus
+from domains.orders.schemas import OrderGift
 from domains.payments.models import (
     Payment,
     PaymentReview,
@@ -117,6 +119,10 @@ async def list_orders(
             customer_id=o.customer_id,
             customer_email=customer_email,
             fulfillment_release_at=o.fulfillment_release_at,
+            is_gift=o.is_gift,
+            gift_recipient_email=mask_email(o.gift_recipient_email)
+            if o.gift_recipient_email
+            else None,
             created_at=o.created_at,
         )
         for o, customer_email in rows
@@ -173,6 +179,8 @@ async def get_order(db: AsyncSession, admin: Admin, order_id: UUID) -> AdminOrde
         customer_id=order.customer_id,
         customer_email=customer.email if customer else "",
         shipping_address=address,
+        gift=OrderGift(**order.gift),
+        awaiting_owner=fulfillment_service.awaiting_owner(order, routed=shipment is not None),
         price_breakdown=order.price_breakdown,
         items=[
             AdminOrderItem(
