@@ -918,7 +918,7 @@ Body: `application/json`
 | `201` | Created |
 | `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
 | `404` | Unknown, deleted, expired or foreign card |
-| `409` | The order is missing, belongs to someone else, or is not awaiting payment; An unpaid order's place in its promotion was given back and is not available any more (the promotion ended, ran out, or the coupon was spent elsewhere); A charge attempt is already in flight for this order (or its outcome is unknown); A provider charge disagrees with our order (amount/currency/reference); Too many wrong passwords in a short time |
+| `409` | The order is missing, belongs to someone else, or is not awaiting payment; An unpaid order's place in its promotion was given back and is not available any more (the promotion ended, ran out, or the coupon was spent elsewhere); A charge attempt is already in flight for this order (or its outcome is unknown); A provider charge disagrees with our order (amount/currency/reference); The order has used all 5 charge attempts (final, no wait) |
 | `422` | The currency is not one of the supported display currencies (see `GET /api/v1/meta/currencies`); A field failed validation |
 | `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
 | `500` | Unexpected server error; the body may not use the error envelope |
@@ -935,7 +935,7 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 | `payment_in_progress` | 409 | null | - | A charge attempt is already in flight for this order (or its outcome is unknown). |
 | `payment_under_review` | 409 | null | - | A provider charge disagrees with our order (amount/currency/reference). |
 | `promotion_hold_lapsed` | 409 | null | - | An unpaid order's place in its promotion was given back and is not available any more (the promotion ended, ran out, or the coupon was spent elsewhere). Nothing was charged; tell the customer the offer is gone and let them cancel and check out again. |
-| `too_many_attempts` | 409 | null | - | Too many wrong passwords in a short time. `meta.retry_after_seconds` says how long the lock lasts. |
+| `too_many_attempts` | 409 | null | - | The order has used all 5 charge attempts. `meta` is empty and no wait applies: the limit never lifts for this order, so do not count down or retry. Tell the customer it cannot be paid and let them cancel it and check out again. |
 | `unsupported_currency` | 422 | `currency` | - | The currency is not one of the supported display currencies (see `GET /api/v1/meta/currencies`). |
 | `validation_error` | 422 | null | - | A field failed validation. |
 | `rate_limited` | 429 | null | - | Slow down |
@@ -954,7 +954,7 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 | `requires_otp` | Collect the one-time code, call authorize with `{"type":"otp","otp":"123456"}` |
 | `requires_additional_fields` | Collect a billing address (`fields` lists what is asked), call authorize with `{"type":"avs","address":{...}}` |
 
-Replays are safe: paying a `confirmed` or `requires_action` order again returns the same payment and never charges twice. After `failed`, calling again starts a new attempt (up to 5).
+Replays are safe: paying a `confirmed` or `requires_action` order again returns the same payment and never charges twice. After `failed`, calling again starts a new attempt (up to 5). Once attempt 5 has failed, every further call returns `409 too_many_attempts` with no `meta`; the order can no longer be paid, so offer to cancel it and check out again. This is not the 429 password lock of the account routes: there is no `retry_after_seconds`.
 
 ### POST /{payment_id}/authorize
 
@@ -1034,7 +1034,7 @@ Body: `application/json`
 | `200` | Success |
 | `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
 | `404` | No payment with this id exists, or it belongs to another customer |
-| `409` | The payment is not in `requires_action`, so there is nothing to authorize; The submitted authorization type is not what the provider asked for; Too many wrong passwords in a short time |
+| `409` | The payment is not in `requires_action`, so there is nothing to authorize; The submitted authorization type is not what the provider asked for; The attempt has used all 6 PIN/OTP/AVS submissions (no wait) |
 | `422` | The provider refused the submitted PIN/OTP/AVS |
 | `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
 | `500` | Unexpected server error; the body may not use the error envelope |
@@ -1049,7 +1049,7 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 | `payment_not_found` | 404 | null | - | No payment with this id exists, or it belongs to another customer. |
 | `authorization_type_mismatch` | 409 | null | `expected` | The submitted authorization type is not what the provider asked for. |
 | `payment_not_awaiting_action` | 409 | null | - | The payment is not in `requires_action`, so there is nothing to authorize. |
-| `too_many_attempts` | 409 | null | - | Too many wrong passwords in a short time. `meta.retry_after_seconds` says how long the lock lasts. |
+| `too_many_attempts` | 409 | null | - | The attempt has used all 6 PIN/OTP/AVS submissions. `meta` is empty and no wait applies: no more are accepted for this attempt. Tell the customer it cannot be completed and let them cancel the order and check out again. |
 | `authorization_rejected` | 422 | null | - | The provider refused the submitted PIN/OTP/AVS. |
 | `payment_provider_unavailable` | 503 | null | `payment_id` | Provider call failed with an unknown outcome. |
 | `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
@@ -1500,7 +1500,7 @@ Every route-specific code this domain returns, with the routes that can return i
 | `refund_not_supported` | 409 | Paintacles cannot refund this charge itself (zero amount, or a currency other than the order's). Refund it in the provider dashboard, then close it externally. | `POST /admin/reviews/{review_id}/refund` |
 | `refund_request_not_open` | 409 | The refund request was already decided or cancelled; a decision is never made twice. | `POST /admin/refund-requests/{request_id}/approve`; `POST /admin/refund-requests/{request_id}/reject`; `POST /{payment_id}/refund-requests/{request_id}/cancel` |
 | `review_not_open` | 409 | The review was already decided, or a refund is in flight. `meta.status` says which. | `POST /admin/reviews/{review_id}/close-external`; `POST /admin/reviews/{review_id}/refund` |
-| `too_many_attempts` | 409 | Too many wrong passwords in a short time. `meta.retry_after_seconds` says how long the lock lasts. | `POST /orders/{order_id}/pay`; `POST /{payment_id}/authorize` |
+| `too_many_attempts` | 409 | The attempt limit: 5 charge attempts per order on pay, 6 PIN/OTP/AVS submissions per attempt on authorize. `meta` is empty and no wait applies, so do not count down. Tell the customer it cannot be completed and let them cancel the order and check out again. | `POST /orders/{order_id}/pay`; `POST /{payment_id}/authorize` |
 | `too_many_refund_requests` | 409 | The payment already has the maximum number of refund requests. | `POST /admin/{payment_id}/refunds`; `POST /{payment_id}/refund-requests` |
 | `authorization_rejected` | 422 | The provider refused the submitted PIN/OTP/AVS. | `POST /{payment_id}/authorize` |
 | `unconfirmed` | 422 | `confirmed` was not `true`, or the `reason` is too short. Unsafe actions need an explicit second intent. | `POST /admin/refund-requests/{request_id}/approve`; `POST /admin/refund-requests/{request_id}/reject`; `POST /admin/reviews/{review_id}/close-external`; `POST /admin/reviews/{review_id}/refund`; `POST /admin/{payment_id}/refunds` |
@@ -1510,6 +1510,14 @@ Every route-specific code this domain returns, with the routes that can return i
 | `payment_provider_unavailable` | 503 | The provider did not answer. Nothing was changed; try again shortly. | `POST /admin/refund-requests/{request_id}/approve`; `POST /admin/reviews/{review_id}/refund`; `POST /admin/{payment_id}/refunds`; `POST /orders/{order_id}/pay`; `POST /{payment_id}/authorize` |
 
 ## Changelog
+
+### 2026-10-23 NON-BREAKING
+
+**Changed**
+- Docs only, no behavior changed: `409 too_many_attempts` on `POST /orders/{order_id}/pay` and `POST /{payment_id}/authorize` is the attempt limit (5 charge attempts per order, 6 PIN/OTP/AVS submissions per attempt). It carries no `meta`, and no wait ever lifts it. The earlier text described a password lock with `meta.retry_after_seconds`, which belongs to the `429` lock on the account and admin routes.
+
+**Frontend Migration**
+- Do not count down on a `too_many_attempts` that has no `meta.retry_after_seconds`. Tell the customer the order cannot be paid and offer to cancel it and check out again.
 
 ### 2026-10-20 NON-BREAKING
 
