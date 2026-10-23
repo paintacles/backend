@@ -15,6 +15,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from core.config import (
+    gift_audit_days,
+    gift_recipient_delay_hours,
+    gift_reminder_hours,
+    gift_reminder_max,
+)
 from core.crypto import decrypt_field
 from core.logging import get_logger
 from domains.fulfillment import repository
@@ -22,6 +28,8 @@ from domains.fulfillment.adapters import registry
 from domains.fulfillment.errors import (
     CancelNotAllowedError,
     FulfillmentNotFoundError,
+    GiftHoldActiveError,
+    GiftNeedsOwnerError,
     HoldActiveError,
     HoldNotElapsedError,
     IllegalFulfillmentTransitionError,
@@ -106,6 +114,21 @@ def _aware(moment: datetime) -> datetime:
     return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
 
 
+def hold_ends_at(order: Order) -> datetime | None:
+    """When the order's production hold (a gift's refund hold) ends, timezone-aware; None when
+    it has none."""
+    return _aware(order.fulfillment_release_at) if order.fulfillment_release_at else None
+
+
+def awaiting_owner(order: Order, *, routed: bool, now: datetime | None = None) -> bool:
+    """A gift order the owner has to send to print by hand now: paid, not sent yet, and past
+    its refund hold. The review queue and the admin order detail both ask here, so they agree."""
+    if not order.is_gift or order.status != OrderStatus.PAID or routed:
+        return False
+    ends = hold_ends_at(order)
+    return ends is None or ends <= (now or datetime.now(UTC))
+
+
 async def route(
     db: AsyncSession,
     order_id: UUID,
@@ -128,9 +151,13 @@ async def route(
         raise IllegalFulfillmentTransitionError(order.status.value, "routed")
     bypassed = False
     release_at = order.fulfillment_release_at
+    if order.is_gift and not actor.startswith("admin:"):
+        raise GiftNeedsOwnerError(order.id)  # the owner adds the gift message by hand
     if release_at is not None and _aware(release_at) > (now or datetime.now(UTC)):
         if not actor.startswith("admin:"):
             raise HoldNotElapsedError(release_at)
+        if order.is_gift:
+            raise GiftHoldActiveError(release_at)  # the refund window is not for sale
         if not early_release:
             raise HoldActiveError(release_at)
         bypassed = True
@@ -247,6 +274,8 @@ async def route(
     await _reconcile_shipping(db, order, result, refreshed.raw)
     if bypassed:
         await orders_service.record_adjustment(db, order.id, actor, {"hold_bypassed_by": actor})
+    if order.is_gift:
+        await orders_service.record_adjustment(db, order.id, actor, {"gift_sent_by": actor})
     return result
 
 
@@ -297,6 +326,8 @@ async def release_order(db: AsyncSession, order_id: UUID, now: datetime | None =
     order = await _load_order(db, order_id, lock=True)
     if order.status != OrderStatus.PAID:
         return "noop"
+    if order.is_gift:
+        return "gift"  # waits for the owner, who sends it by hand once the message is typed
     release_at = order.fulfillment_release_at
     if release_at is None:
         return "manual"  # handed to a person (ambiguous release, or cleared by an admin)
@@ -353,6 +384,123 @@ async def release_order(db: AsyncSession, order_id: UUID, now: datetime | None =
     return "routed"
 
 
+async def remind_owner_of_gift(
+    db: AsyncSession, order_id: UUID, now: datetime | None = None, attempt: int = 1
+) -> str:
+    """Email the owners that a gift order is still waiting for them. Returns `sent`, `noop`
+    when there is nothing to remind about (cancelled, refunded, already sent to print), or
+    `skipped` when no owner could be written to (every address suppressed).
+
+    While the order still waits, the next reminder is queued `GIFT_REMINDER_HOURS` later, up to
+    `GIFT_REMINDER_MAX` in all (`attempt` counts from 1). A reminder nobody could receive still
+    counts: an owner may be reachable by the next one."""
+    from workers import dispatch
+
+    now = now or datetime.now(UTC)
+    order = await _load_order(db, order_id)
+    if not order.is_gift or order.status != OrderStatus.PAID:
+        return "noop"
+    if await repository.get_for_order(db, order_id) is not None:
+        return "noop"
+    waited_since = order.fulfillment_release_at or order.created_at
+    hours = max(int((now - _aware(waited_since)).total_seconds() // 3600), 0)
+    queued = await dispatch.enqueue_staff_alert(
+        db,
+        kind="gift_waiting",
+        dedupe=f"gift:{order.id}:reminder" + (f":{attempt}" if attempt > 1 else ""),
+        order_number=order.order_number,
+        hours=hours,
+    )
+    if attempt < gift_reminder_max():
+        await ops_service.enqueue_once(
+            db,
+            "gift.remind_owner",
+            {"order_id": str(order.id), "attempt": attempt + 1},
+            dedupe_key=f"order:{order.id}:gift-reminder:{attempt + 1}",
+            run_at=now + timedelta(hours=gift_reminder_hours()),
+        )
+    return "sent" if queued else "skipped"
+
+
+async def _schedule_gift_check_in(db: AsyncSession, order_id: UUID) -> None:
+    """The one email to a gift's recipient is queued when the gift is delivered, for a little
+    later. Only the order id travels: the address is read, used and dropped at send time."""
+    order = await _load_order(db, order_id)
+    if not order.is_gift or not order.gift_recipient_email:
+        return
+    await ops_service.enqueue_once(
+        db,
+        "gift.recipient_check_in",
+        {"order_id": str(order_id)},
+        dedupe_key=f"order:{order_id}:gift-check-in",
+        run_at=datetime.now(UTC) + timedelta(hours=gift_recipient_delay_hours()),
+    )
+
+
+async def send_gift_check_in(db: AsyncSession, order_id: UUID) -> str:
+    """Send the recipient their one "have you received your gift?" email, then move their
+    address off the order into its audit record. Returns `sent`, `skipped` when the address is suppressed (it is dropped), or
+    `noop` when there is nobody to write to (no address, the order was cancelled or refunded,
+    the gift is not delivered).
+
+    The order is read without its row lock and locked only to drop the address after the
+    send, so cancel, refunds and the release never wait on the email provider. The send is
+    once per order (its dedupe key), so a run racing this one cannot write twice."""
+    from domains.notify import service as notify_service
+    from domains.notify.rendering import render
+    from shared.notify import notifier_from_env
+
+    order = await _load_order(db, order_id)
+    address = order.gift_recipient_email
+    if not order.is_gift or not address:
+        return "noop"
+    if order.status in (OrderStatus.CANCELLED, OrderStatus.REFUNDED):
+        await _forget_gift_email_locked(db, order_id, order.status.value)
+        return "noop"
+    shipment = await repository.get_for_order(db, order_id)
+    if shipment is None or shipment.status != FulfillmentStatus.DELIVERED:
+        return "noop"  # not delivered (yet): the address is kept until it is, or expires
+    skip = await notify_service.skip_reason(
+        db, template="gift_check_in", to_email=address, customer_id=None
+    )
+    if skip is not None:
+        await _forget_gift_email_locked(db, order_id, "suppressed")
+        return "skipped"
+    name = order.gift_recipient_name or ""
+    subject, html, text = render("gift_check_in", {"name": name, "keep_days": gift_audit_days()})
+    port = notifier_from_env()
+    try:
+        await notify_service.send_email(
+            db,
+            port,
+            dedupe_key=f"order:{order_id}:gift-check-in",
+            to_email=address,
+            to_name=name,
+            subject=subject,
+            html=html,
+            text=text,
+        )
+    finally:
+        await port.aclose()
+    await _forget_gift_email_locked(db, order_id, "sent")
+    return "sent"
+
+
+async def _forget_gift_email_locked(db: AsyncSession, order_id: UUID, reason: str) -> bool:
+    """Move the recipient's address off the order (into its audit record) under the order's
+    row lock. False when it was already gone."""
+    order = await _load_order(db, order_id, lock=True)
+    if not order.gift_recipient_email:
+        return False
+    await orders_service.forget_recipient_email(db, order, reason)
+    return True
+
+
+async def forget_gift_email(db: AsyncSession, order_id: UUID) -> str:
+    """The expiry: drop the recipient's address if it was never used."""
+    return "forgotten" if await _forget_gift_email_locked(db, order_id, "expired") else "noop"
+
+
 async def release_due(
     db: AsyncSession, limit: int = RELEASE_BATCH, now: datetime | None = None
 ) -> dict:
@@ -365,6 +513,7 @@ async def release_due(
                 select(Order.id)
                 .where(
                     Order.status == OrderStatus.PAID,
+                    Order.is_gift.is_(False),
                     Order.fulfillment_release_at.is_not(None),
                     Order.fulfillment_release_at <= now,
                 )
@@ -451,6 +600,7 @@ async def apply_update(
         await orders_service.record_adjustment(db, fulfillment.order_id, actor, {"delivered": True})
         await _email_customer(db, fulfillment, "delivered")
         await _open_review_window(db, fulfillment.order_id)
+        await _schedule_gift_check_in(db, fulfillment.order_id)
     elif target == FulfillmentStatus.CANCELLED:
         await orders_service.record_adjustment(
             db, fulfillment.order_id, actor, {"fulfillment_cancelled_by_provider": True}

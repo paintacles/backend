@@ -7,7 +7,9 @@ Catalog availability pull (provider catalog → inventory levels) is a
 follow-up slice: it needs provider catalog endpoints pinned per adapter.
 """
 
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
+from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -332,30 +334,76 @@ async def run_shipping_wrapper() -> dict:
 printify_shipping = broker.task(task_name="sync.printify_shipping")(run_shipping_wrapper)
 
 
-async def run_release_order(order_id: str) -> dict:
-    """Release one held order to print if it is due (own session). The primary path: the
-    outbox row written when the payment was confirmed runs this at the release time."""
-    from uuid import UUID
-
+async def _run_order_task(
+    task_name: str,
+    fn: Callable[..., Awaitable[str]],
+    order_id: str,
+    **extra: int,
+) -> dict:
+    """Run one per-order task in its own session: commit on success; on failure roll back,
+    record a dead letter under `task_name` and re-raise so the outbox retries. `extra` is a
+    task's own counters (a reminder's `attempt`): passed to `fn` and kept in the dead letter."""
     async with async_session_factory() as session:
         try:
-            outcome = await fulfillment_service.release_order(session, UUID(order_id))
+            outcome = await fn(session, UUID(order_id), **extra)
             await session.commit()
             return {"order_id": order_id, "outcome": outcome}
         except Exception as exc:
             await session.rollback()
             await ops_service.record_failure(
                 session,
-                "fulfillment.release_order",
+                task_name,
                 order_id,
                 f"{type(exc).__name__}: {exc}",
-                {"order_id": order_id},
+                {"order_id": order_id, **extra},
             )
             await session.commit()
             raise
 
 
+async def run_release_order(order_id: str) -> dict:
+    """Release one held order to print if it is due (own session). The primary path: the
+    outbox row written when the payment was confirmed runs this at the release time."""
+    return await _run_order_task(
+        "fulfillment.release_order", fulfillment_service.release_order, order_id
+    )
+
+
 release_order = broker.task(task_name="fulfillment.release_order")(run_release_order)
+
+
+async def run_gift_reminder(order_id: str, attempt: int = 1) -> dict:
+    """Remind the owners that one gift order is still waiting for them (own session). While it
+    still waits, the service queues the next reminder; `attempt` says which one this is."""
+    return await _run_order_task(
+        "gift.remind_owner",
+        fulfillment_service.remind_owner_of_gift,
+        order_id,
+        attempt=attempt,
+    )
+
+
+gift_reminder = broker.task(task_name="gift.remind_owner")(run_gift_reminder)
+
+
+async def run_gift_check_in(order_id: str) -> dict:
+    """Send a gift recipient their one email and drop their address (own session)."""
+    return await _run_order_task(
+        "gift.recipient_check_in", fulfillment_service.send_gift_check_in, order_id
+    )
+
+
+gift_check_in = broker.task(task_name="gift.recipient_check_in")(run_gift_check_in)
+
+
+async def run_forget_gift_email(order_id: str) -> dict:
+    """Drop a gift recipient's address that was never used (own session)."""
+    return await _run_order_task(
+        "gift.forget_recipient_email", fulfillment_service.forget_gift_email, order_id
+    )
+
+
+forget_gift_email = broker.task(task_name="gift.forget_recipient_email")(run_forget_gift_email)
 
 
 async def run_release_held_orders(db: AsyncSession) -> dict:
@@ -386,9 +434,11 @@ OUTBOX_RETENTION = timedelta(days=14)
 
 async def run_purge_outbox(db: AsyncSession) -> dict:
     """The daily clean-up of data that should not be kept: finished outbox rows past retention
-    (they hold rendered emails), search term counts past theirs and sync warnings read long ago. Flushes only."""
+    (they hold rendered emails), search term counts past theirs, sync warnings read long ago and
+    gift recipient audit records past GIFT_AUDIT_DAYS. Flushes only."""
     from core.config import search_log_retention_days, sync_warning_retention_days
     from domains.catalog import search_repository
+    from domains.orders import repository as orders_repository
 
     return {
         "purged": await ops_service.purge_finished(db, OUTBOX_RETENTION),
@@ -396,6 +446,7 @@ async def run_purge_outbox(db: AsyncSession) -> dict:
         "sync_warnings_purged": await ops_service.purge_read_warnings(
             db, datetime.now(UTC) - timedelta(days=sync_warning_retention_days())
         ),
+        "gift_records_purged": await orders_repository.purge_gift_records(db, datetime.now(UTC)),
     }
 
 
@@ -419,7 +470,8 @@ purge_outbox = broker.task(task_name="sync.purge_outbox")(run_purge_wrapper)
 
 async def run_abandon_carts(db: AsyncSession) -> dict:
     """Mark active carts with items that nobody has touched for `CART_ABANDON_DAYS` as
-    abandoned. Nothing is deleted; the cart returns when the customer next asks for one.
+    abandoned. Its items are kept and it returns when the customer next asks for one; its gift
+    details are dropped. An idle empty cart is left as it is, but loses its gift details too.
     Flushes only; the caller owns the commit."""
     from core.config import cart_abandon_days
     from domains.orders import repository as orders_repository

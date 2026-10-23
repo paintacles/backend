@@ -1,0 +1,7 @@
+{% set subject = "New gift order " ~ order_number %}
+{% set preheader = "A gift order was just paid. Its message is in the admin console." %}
+Hi {{ name }},
+
+Gift order {{ order_number }} was just paid.
+
+Its gift message is in the admin console. The customer can cancel for an automatic refund until {{ release_at }}; after that you can type the message into Printify and send the order to print.

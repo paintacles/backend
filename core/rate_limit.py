@@ -69,11 +69,22 @@ def client_ip(request: Request) -> str:
 
 # Surfaces whose limits protect money or accounts (credential stuffing, card
 # testing, checkout abuse, webhook floods), plus review writes, which feed the moderation queue
-# a person has to read, and the public visit beacon, whose write a spread-out caller could
+# a person has to read, gift messages, which end up in front of the owner and a recipient, and
+# the public visit beacon, whose write a spread-out caller could
 # otherwise multiply across serverless instances to inflate the tallies. These are the ones
 # worth sharing.
 SHARED_SURFACES = frozenset(
-    {"auth", "checkout", "card", "card_ip", "webhooks", "promo", "review_write", "visits"}
+    {
+        "auth",
+        "checkout",
+        "card",
+        "card_ip",
+        "webhooks",
+        "promo",
+        "review_write",
+        "gift_write",
+        "visits",
+    }
 )
 KEY_PREFIX = "paintacles-rl"  # keeps our keys apart from anything else in the same Redis
 REDIS_TIMEOUT_SECONDS = 1
@@ -132,6 +143,9 @@ LIMITS = {
     # Writing a review (submit, edit): per customer, so a shared address does not throttle
     # honest customers and one account cannot flood the moderation queue.
     "review_write": "10/minute",
+    # Editing the gift message on a cart, per customer: it is free text that ends up in front
+    # of staff and a stranger, so it is throttled well below the general allowance.
+    "gift_write": "20/minute",
     # The public visit beacon, per caller address: one source cannot inflate the daily tallies.
     "visits": "30/minute",
     "default": "200/minute",
@@ -142,6 +156,7 @@ _KEY_FUNCS: dict[str, Callable[[Request], str]] = {
     "card": _customer_or_ip,
     "promo": _customer_or_ip,
     "review_write": _customer_or_ip,
+    "gift_write": _customer_or_ip,
 }
 
 _NEVER_REACHED = "1000000/minute"
@@ -163,7 +178,7 @@ _LIMIT_VALUES: dict[str, Callable[[], str]] = {"card_ip": _card_ip_limit}
 # Counters are scoped by request path unless told otherwise, and the card routes carry an order
 # or payment id in theirs: left alone, every order would get its own allowance and a tester
 # would only need more orders. These surfaces count under one name across all their routes.
-_NAMED_SCOPE = frozenset({"card", "card_ip", "promo", "review_write"})
+_NAMED_SCOPE = frozenset({"card", "card_ip", "promo", "review_write", "gift_write"})
 
 
 def limit(surface: str) -> Callable[..., Any]:

@@ -69,6 +69,8 @@ This route returns a page of results. Send `page` (1-indexed) and `page_size` (d
       "customer_id": "550e8400-e29b-41d4-a716-446655440000",
       "customer_email": "customer@example.com",
       "fulfillment_release_at": "2026-10-20T12:00:00Z",
+      "is_gift": true,
+      "gift_recipient_email": "t***@example.com",
       "created_at": "2026-10-20T12:00:00Z"
     }
   ],
@@ -90,6 +92,8 @@ This route returns a page of results. Send `page` (1-indexed) and `page_size` (d
 | `items[].customer_id` | UUID string | Identifier of the customer. |
 | `items[].customer_email` | string | The customer's email. |
 | `items[].fulfillment_release_at` | ISO 8601 UTC string \| null | When the production hold ends and the order goes to print on its own; null when no hold applies. |
+| `items[].is_gift` | boolean | True when the customer marked the order as a gift. |
+| `items[].gift_recipient_email` | string \| null | The gift recipient's email, masked (`t***@example.com`); null when none was given. The message is on the order detail only. |
 | `items[].created_at` | ISO 8601 UTC string | UTC timestamp. |
 | `total` | integer | Count of all matching records, not just this page. |
 | `page` | integer | 1-indexed page number. |
@@ -158,6 +162,13 @@ Path parameters:
     "country": "US",
     "phone": "+14155550123"
   },
+  "gift": {
+    "is_gift": true,
+    "message": "Happy birthday, Tolu!",
+    "recipient_name": "Tolu",
+    "recipient_email": "t***@example.com"
+  },
+  "awaiting_owner": false,
   "price_breakdown": {
     "lines": [
       {
@@ -254,6 +265,12 @@ Path parameters:
 | `customer_id` | UUID string | Identifier of the customer. |
 | `customer_email` | string | The customer's email. |
 | `shipping_address` | object | The delivery address frozen at checkout: `first_name`, `last_name`, `line1`, `line2`, `city`, `province`, `postal_code`, `country` and, where the caller may see it, `phone`. |
+| `gift` | object | The gift details the customer set: copy `message` and `recipient_name` into the provider's dashboard by hand. Always present. |
+| `gift.is_gift` | boolean | Whether the order is a gift. |
+| `gift.message` | string \| null | The card message (max 200 characters, cleaned of control characters, may contain line breaks). |
+| `gift.recipient_name` | string \| null | Who the gift is for. |
+| `gift.recipient_email` | string \| null | Masked, always. Staff never see the whole address. |
+| `awaiting_owner` | boolean | True for a paid gift order past its refund hold that has not been sent to print yet: the owner's cue to type the message into Printify and send it. |
 | `price_breakdown` | object | How the total was computed, frozen at checkout: `lines`, `subtotal_minor`, `discount_minor`, `discount_reason`, `shipping_minor`, `shipping_rule`, `tax_minor`, `tax_rule`, `total_minor`, `currency`, `fx` (rate used, null for USD), `promotion`, `discount_limited`. |
 | `items` | array of object | The order lines with the provider cost. |
 | `items[].sku` | string | Stock keeping unit of the variant. |
@@ -1045,7 +1062,7 @@ None. This route takes no path, query or body parameters.
 | Field | Type | Notes |
 |---|---|---|
 | `items` | array of object | The queue entries. |
-| `items[].kind` | string | What needs attention: `stale_unpaid`, `paid_unrouted`, `refund_requested`, `payment_under_review`, `duplicate_charge`, `open_claim`, `fulfillment_created`, `price_drift`, `below_cost`, `held`, `auto_release`, `auto_release_ambiguous`, `shipping_underquoted` or `queue_truncated`. |
+| `items[].kind` | string | What needs attention: `stale_unpaid`, `paid_unrouted`, `refund_requested`, `payment_under_review`, `duplicate_charge`, `open_claim`, `fulfillment_created`, `price_drift`, `below_cost`, `held`, `gift_awaiting_owner`, `auto_release`, `auto_release_ambiguous`, `shipping_underquoted` or `queue_truncated`. |
 | `items[].order_id` | UUID string \| null | The order concerned, when there is one. |
 | `items[].product_id` | UUID string \| null | The product concerned, when there is one. |
 | `items[].detail` | string | One line saying what is wrong. |
@@ -1071,7 +1088,7 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 
 **Notes**
 
-Each kind shows at most 200 items, newest first; if there are more, one `queue_truncated` item says how many were left out. `price_drift` (retail differs from the provider's price) and `below_cost` (retail is at or under the provider's production cost, so every sale loses money) scan every non-archived product. `held` items are paid orders waiting out their production hold (informational: they release on their own). `auto_release` is an order whose automatic release was skipped or failed and needs a person; `auto_release_ambiguous` is one whose provider outcome is unknown (never retried automatically: check the provider before routing by hand); `shipping_underquoted` is an order where Printify charged more shipping than we quoted. The payment kinds are decided in `docs/api/payments.md`.
+Each kind shows at most 200 items, newest first; if there are more, one `queue_truncated` item says how many were left out. `price_drift` (retail differs from the provider's price) and `below_cost` (retail is at or under the provider's production cost, so every sale loses money) scan every non-archived product. `held` items are paid orders waiting out their production hold (informational: they release on their own; for a gift order the detail says `gift` and nothing releases it afterwards). `gift_awaiting_owner` is a paid gift order whose refund hold is over: type its message into Printify and send it to print (`POST /fulfillment/orders/{id}/route`); waiting here is by design, not a fault, and the customer can still cancel until you do. `auto_release` is an order whose automatic release was skipped or failed and needs a person; `auto_release_ambiguous` is one whose provider outcome is unknown (never retried automatically: check the provider before routing by hand); `shipping_underquoted` is an order where Printify charged more shipping than we quoted. The payment kinds are decided in `docs/api/payments.md`.
 
 ### POST /orders/{order_id}/override-total
 
@@ -1153,6 +1170,12 @@ Body: `application/json`
     "discount_limited": false
   },
   "fulfillment_release_at": "2026-10-20T13:00:00Z",
+  "gift": {
+    "is_gift": true,
+    "message": "Happy birthday, Tolu!",
+    "recipient_name": "Tolu",
+    "recipient_email": "t***@example.com"
+  },
   "fulfillment": null,
   "items": [
     {
@@ -1192,6 +1215,11 @@ Body: `application/json`
 | `shipping_address` | object | The delivery address frozen at checkout; `phone` is included for the order's own customer. |
 | `price_breakdown` | object | How the total was computed, frozen at checkout (`subtotal_minor`, `discount_minor`, `shipping_minor`, `shipping_rule`, `tax_minor`, `tax_rule`, `total_minor`, `currency`, `fx`). |
 | `fulfillment_release_at` | ISO 8601 UTC string \| null | UTC time the production hold ends and the order goes to print; the last moment to cancel for an automatic refund. Null while unpaid. |
+| `gift` | object | The gift details the customer set: copy `message` and `recipient_name` into the provider's dashboard by hand. Always present. |
+| `gift.is_gift` | boolean | Whether the order is a gift. |
+| `gift.message` | string \| null | The card message (max 200 characters, cleaned of control characters, may contain line breaks). |
+| `gift.recipient_name` | string \| null | Who the gift is for. |
+| `gift.recipient_email` | string \| null | Masked, always. Staff never see the whole address. |
 | `fulfillment` | object \| null | `{status, carrier, tracking_number, tracking_url}` once the order is sent to print, else null. |
 | `fulfillment.status` | string | `created`, `routed`, `fulfilled`, `shipped`, `delivered` or `cancelled`. |
 | `fulfillment.carrier` | string \| null | Carrier name; null until the provider ships. |
@@ -2436,6 +2464,17 @@ Every route-specific code this domain returns, with the routes that can return i
 **Frontend Migration**
 - Regenerate the client. Offer the call as one button on the catalog sync page, behind the usual reason dialog.
 
+### 2026-10-21 (gift orders wait for the owner) NON-BREAKING
+
+- Review queue: new kind `gift_awaiting_owner`; a gift order inside its refund hold is a `held` item
+  whose detail says `gift`. Order detail gains `awaiting_owner`.
+
+### 2026-10-21 (gifts) NON-BREAKING
+
+- Order list rows gain `is_gift` and `gift_recipient_email` (masked). Order detail and
+  `override-total` gain `gift` (message, recipient name, masked email). The full recipient email is
+  never returned to staff.
+
 ### 2026-10-20 NON-BREAKING
 
 **Changed**
@@ -2530,7 +2569,7 @@ refuses it. Every change is audited with its reason.
 ### Held and failed releases
 
 `held` review items are paid orders waiting out their production hold (informational: they release
-on their own). `auto_release` is an order whose automatic release was skipped or failed and needs a
+on their own; a gift order never does, it becomes `gift_awaiting_owner` for the owner to send). `auto_release` is an order whose automatic release was skipped or failed and needs a
 person; `auto_release_ambiguous` is one whose provider outcome is unknown (never retried
 automatically, check the provider before routing by hand); `shipping_underquoted` is an order where
 Printify charged more shipping than we quoted. See ops.md.

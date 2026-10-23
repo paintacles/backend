@@ -154,6 +154,52 @@ async def delete(db: AsyncSession, instance: object) -> None:
     await db.flush()
 
 
+async def all_collections(db: AsyncSession) -> list[Collection]:
+    """Every collection in the listing order. There are few; the public list needs all of them
+    to know which are empty before it pages."""
+    result = await db.execute(
+        select(Collection).order_by(Collection.created_at.desc(), Collection.id.desc())
+    )
+    return list(result.scalars())
+
+
+async def product_counts(
+    db: AsyncSession, memberships: dict[UUID, ColumnElement[bool]], status: ProductStatus | None
+) -> dict[UUID, int]:
+    """How many products each collection shows, in one query: a single pass over the products
+    with one conditional sum per collection (`memberships` maps a collection to its "this
+    product is shown" clause), so the cost is one query however many collections ask."""
+    if not memberships:
+        return {}
+    ids = list(memberships)
+    columns = [
+        func.coalesce(func.sum(case((memberships[cid], 1), else_=0)), 0).label(f"c{i}")
+        for i, cid in enumerate(ids)
+    ]
+    query = select(*columns).select_from(Product)
+    if status is not None:
+        query = query.where(Product.status == status)
+    row = (await db.execute(query)).one()
+    return {cid: int(row[i]) for i, cid in enumerate(ids)}
+
+
+async def nonempty_collections(
+    db: AsyncSession, memberships: dict[UUID, ColumnElement[bool]], status: ProductStatus
+) -> set[UUID]:
+    """Which collections show at least one product in `status`, in one query: one EXISTS per
+    collection, each stopping at its first match, so the cost does not grow with every
+    product the way a full count does."""
+    if not memberships:
+        return set()
+    ids = list(memberships)
+    columns = [
+        select(Product.id).where(Product.status == status, memberships[cid]).exists().label(f"c{i}")
+        for i, cid in enumerate(ids)
+    ]
+    row = (await db.execute(select(*columns))).one()
+    return {cid for i, cid in enumerate(ids) if row[i]}
+
+
 async def list_collections(
     db: AsyncSession, limit: int, offset: int
 ) -> tuple[list[Collection], int]:

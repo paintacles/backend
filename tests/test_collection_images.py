@@ -61,7 +61,7 @@ async def test_set_a_banner_and_a_card(client, admin_headers, source, stored, db
     }
     card = await _put(client, admin_headers, coll["id"], "card", alt="Tile")
     assert card.json()["card"]["source"] == "own" and card.json()["banner"]["alt"] == "Wide shot"
-    public = await client.get(f"{P}/collections/handle/{coll['handle']}")
+    public = await client.get(f"{P}/collections/handle/{coll['handle']}", headers=admin_headers)
     assert public.json()["banner"]["url"] == _url("banner.jpg")
     assert public.json()["card"]["url"] == _url("card.jpg")
 
@@ -118,7 +118,9 @@ async def test_replacing_a_picture_starts_its_resizing_over(
     source.put("two.jpg", _jpeg(1200, 600))
     await _put(client, admin_headers, coll["id"], "banner", url=_url("one.jpg"))
     assert (await image_service.process_pending(db))["ready"] == 1
-    ready = (await client.get(f"{P}/collections/{coll['id']}")).json()["banner"]
+    ready = (await client.get(f"{P}/collections/{coll['id']}", headers=admin_headers)).json()[
+        "banner"
+    ]
     assert ready["width"] == 2000 and len(ready["renditions"]) == 4
     assert ready["thumbhash"]
 
@@ -127,7 +129,9 @@ async def test_replacing_a_picture_starts_its_resizing_over(
     assert replaced["banner"]["renditions"] == [] and replaced["banner"]["width"] is None
     assert replaced["banner"]["thumbhash"] is None  # the old picture's preview is gone
     assert (await image_service.process_pending(db))["ready"] == 1
-    again = (await client.get(f"{P}/collections/{coll['id']}")).json()["banner"]
+    again = (await client.get(f"{P}/collections/{coll['id']}", headers=admin_headers)).json()[
+        "banner"
+    ]
     assert again["width"] == 1200 and again["thumbhash"]
     count = await db.scalar(
         select(CollectionImage.id)
@@ -175,7 +179,7 @@ async def test_the_banner_falls_back_to_the_card_before_any_product(client, admi
     product = await _with_picture(client, admin_headers, "member.jpg")
     await _add(client, admin_headers, coll["id"], product["id"])
     await _put(client, admin_headers, coll["id"], "card", alt="Tile")
-    got = (await client.get(f"{P}/collections/{coll['id']}")).json()
+    got = (await client.get(f"{P}/collections/{coll['id']}", headers=admin_headers)).json()
     assert got["card"]["source"] == "own"
     assert got["banner"]["source"] == "card" and got["banner"]["url"] == _url("card.jpg")
     await _put(client, admin_headers, coll["id"], "banner", alt="Wide")
@@ -190,7 +194,7 @@ async def test_a_rule_collection_falls_back_to_a_matching_product(client, admin_
         json={"url": _url("sea.jpg"), "alt": "sea"},
         headers=admin_headers,
     )
-    got = (await client.get(f"{P}/collections/{coll['id']}")).json()
+    got = (await client.get(f"{P}/collections/{coll['id']}", headers=admin_headers)).json()
     assert got["card"]["url"] == _url("sea.jpg")
 
 
@@ -203,7 +207,7 @@ async def test_products_that_are_not_live_never_lend_their_picture(client, admin
         headers=admin_headers,
     )
     await _add(client, admin_headers, coll["id"], draft["id"])
-    got = (await client.get(f"{P}/collections/{coll['id']}")).json()
+    got = (await client.get(f"{P}/collections/{coll['id']}", headers=admin_headers)).json()
     assert got["card"] is None and got["banner"] is None
 
 
@@ -228,7 +232,7 @@ async def test_the_collection_list_does_not_ask_the_database_once_per_collection
 
     event.listen(sync_engine, "before_cursor_execute", count)
     try:
-        r = await client.get(f"{P}/collections?page_size=50")
+        r = await client.get(f"{P}/collections?page_size=50", headers=admin_headers)
     finally:
         event.remove(sync_engine, "before_cursor_execute", count)
     assert r.status_code == 200 and len(r.json()["items"]) == 13
