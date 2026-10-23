@@ -2735,6 +2735,16 @@
               }
             }
           },
+          "200": {
+            "description": "The override replaced the other action or was already so.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OverrideResponse"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -2883,6 +2893,16 @@
         "responses": {
           "200": {
             "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefreshResult"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "The scope is larger than the inline limit, so its lists were put at the front of the scheduled refresh (`mode: queued`, `queued` says how many).",
             "content": {
               "application/json": {
                 "schema": {

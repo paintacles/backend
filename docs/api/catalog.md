@@ -773,7 +773,7 @@ Body: `application/json`
 
 **Response**
 
-`201` `application/json`
+`201` `application/json` when the override is added, `200` with the same body when it replaced the other action (a pin switched to an exclusion, or back) or was already so.
 
 ```json
 {
@@ -799,7 +799,8 @@ Body: `application/json`
 
 | Code | When |
 |---|---|
-| `201` | Created |
+| `201` | Created: the override was added |
+| `200` | The override replaced the other action on that product, or was already so; nothing changes the second time |
 | `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
 | `403` | Token is not an admin token, or the admin lacks the role or network access |
 | `404` | No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one) |
@@ -987,7 +988,7 @@ Body: `application/json`
 
 **Response**
 
-`200` `application/json`
+`200` `application/json` when the lists were rebuilt during the request (`mode` is `inline`, or `none` when nothing in the scope is live). `202` with the same body when the scope was larger than 25 live products and was put at the front of the scheduled refresh (`mode` is `queued`, `queued` says how many).
 
 ```json
 {
@@ -1019,11 +1020,12 @@ Body: `application/json`
 
 | Code | When |
 |---|---|
-| `200` | Success |
+| `200` | Success: rebuilt during the request, or nothing in the scope is live |
+| `202` | Accepted: the scope is larger than 25 live products and was queued for the scheduled refresh |
 | `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
 | `403` | Token is not an admin token, or the admin lacks the role or network access |
 | `404` | No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one); No collection with this id or handle exists |
-| `422` | Request validation failed (`validation_error`) |
+| `422` | Request validation failed (`validation_error`): the scope names the wrong target field, or `all` was sent without `confirm: true` (there is no `409` on this route) |
 | `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
 | `500` | Unexpected server error; the body may not use the error envelope |
 
@@ -5251,6 +5253,15 @@ Every route-specific code this domain returns, with the routes that can return i
 
 ## Changelog
 
+### 2026-10-23 (success codes of two recommendation routes) NON-BREAKING
+
+**Changed**
+- `openapi.json` and this document now declare the success codes these routes already returned: `POST /recommendations/refresh` answers `202` when the scope is larger than 25 live products and is queued (`200` otherwise), and `POST /products/{product_id}/recommendation-overrides` answers `200` when the override replaced the other action or was already so (`201` when it is added). The bodies are the same as before.
+- The refresh `422` for `scope: all` without `confirm: true` is spelled out. There is no `409` on that route.
+
+**Frontend Migration**
+- Regenerate the client. Treat `200`, `201` and `202` as success on these two routes; a client that checks for one exact code would have been wrong before this change too.
+
 ### 2026-10-22 (images per variant) NON-BREAKING
 
 **Added**
@@ -5869,7 +5880,7 @@ at most 1000 a day.
 ### Audit trail
 
 Every catalog write by an admin (recommendation overrides included) leaves one row in the admin audit log, in the same transaction as the
-write, naming the acting admin (id and email). A refused or no-op call (a 409 awaiting `confirm`, a 404, a
+write, naming the acting admin (id and email). A refused or no-op call (a 409 awaiting `confirm` on a collection rule change, a 404, a
 repeat that changes nothing) leaves none. `target` is the row's `target_type` and `target_id`; `meta` holds
 the extra fields shown.
 
