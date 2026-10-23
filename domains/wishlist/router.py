@@ -75,7 +75,17 @@ async def list_wishlist(
     return PaginatedResponse.build(groups, total, params)
 
 
-@router.post("/items", status_code=status.HTTP_201_CREATED, response_model=dict)
+@router.post(
+    "/items",
+    status_code=status.HTTP_201_CREATED,
+    response_model=dict,
+    responses={
+        status.HTTP_200_OK: {
+            "model": dict,
+            "description": "The variant was already on the wishlist.",
+        }
+    },
+)
 @limit("default")
 async def add_item(
     request: Request,

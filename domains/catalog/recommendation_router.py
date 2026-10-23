@@ -203,6 +203,12 @@ async def list_recommendation_overrides(
     "/products/{product_id}/recommendation-overrides",
     response_model=OverrideResponse,
     status_code=201,
+    responses={
+        200: {
+            "model": OverrideResponse,
+            "description": "The override replaced the other action or was already so.",
+        }
+    },
 )
 @limit("default")
 async def set_recommendation_override(
@@ -300,7 +306,19 @@ async def remove_recommendation_override(
     return Response(status_code=204)
 
 
-@router.post("/recommendations/refresh", response_model=RefreshResult)
+@router.post(
+    "/recommendations/refresh",
+    response_model=RefreshResult,
+    responses={
+        202: {
+            "model": RefreshResult,
+            "description": (
+                "The scope is larger than the inline limit, so its lists were put at the front "
+                "of the scheduled refresh (`mode: queued`, `queued` says how many)."
+            ),
+        }
+    },
+)
 @limit("default")
 async def refresh_recommendations(
     request: Request,
