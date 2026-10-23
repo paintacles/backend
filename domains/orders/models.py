@@ -11,6 +11,7 @@ from datetime import datetime
 
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     DateTime,
     Enum,
     ForeignKey,
@@ -25,6 +26,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from core.base import Base, IdMixin, TimestampMixin
+from core.encrypted import EncryptedText
 
 
 class CartStatus(str, enum.Enum):
@@ -53,7 +55,36 @@ class OrderEventKind(str, enum.Enum):
     ADJUSTMENT = "adjustment"
 
 
-class Cart(IdMixin, TimestampMixin, Base):
+GIFT_MESSAGE_MAX = 200  # the length of the card the gift message is typed onto
+
+
+class GiftMixin:
+    """Gift details, on the cart while the customer edits them and copied onto the order at
+    checkout. They never affect the price. The recipient's email is personal data about someone
+    who is not our customer: encrypted, and cleared once it has been used or can no longer be
+    (see orders.service.forget_recipient_email); the address then lives on, for a limited time
+    only, in its GiftRecipientRecord."""
+
+    is_gift: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    gift_message: Mapped[str | None] = mapped_column(String(GIFT_MESSAGE_MAX), nullable=True)
+    gift_recipient_name: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    gift_recipient_email: Mapped[str | None] = mapped_column(
+        EncryptedText("order.gift_recipient_email"), nullable=True
+    )
+
+    @property
+    def gift(self) -> dict:
+        return {
+            "is_gift": self.is_gift,
+            "message": self.gift_message,
+            "recipient_name": self.gift_recipient_name,
+            "recipient_email": self.gift_recipient_email,
+        }
+
+
+class Cart(GiftMixin, IdMixin, TimestampMixin, Base):
     __tablename__ = "carts"
     # One active cart per customer: creating a cart returns the existing one. Enum labels
     # are the member names (see the orders migration), hence 'ACTIVE'.
@@ -113,7 +144,7 @@ class CartItem(IdMixin, TimestampMixin, Base):
     cart: Mapped[Cart] = relationship(back_populates="items")
 
 
-class Order(IdMixin, TimestampMixin, Base):
+class Order(GiftMixin, IdMixin, TimestampMixin, Base):
     __tablename__ = "orders"
     __table_args__ = (
         UniqueConstraint("customer_id", "idempotency_key", name="uq_order_idempotency"),
@@ -198,3 +229,35 @@ class OrderEvent(IdMixin, Base):
     )
 
     order: Mapped[Order] = relationship(back_populates="events")
+
+
+# Why a gift recipient's address left the order. The last two are the order's own end states.
+GIFT_RECORD_REASONS = ("sent", "suppressed", "cancelled", "refunded", "expired")
+
+
+class GiftRecipientRecord(IdMixin, Base):
+    """Audit record of a gift recipient's email address, written once, when the address leaves
+    the order: who the recipient was and why the order let go of the address. Not used to write
+    to anyone. Kept until `expires_at` (GIFT_AUDIT_DAYS), then deleted by the daily purge."""
+
+    __tablename__ = "gift_recipient_records"
+    __table_args__ = (
+        CheckConstraint(
+            "reason IN ({})".format(", ".join(f"'{r}'" for r in GIFT_RECORD_REASONS)),
+            name="reason_known",
+        ),
+    )
+
+    order_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("orders.id", ondelete="CASCADE"), nullable=False, unique=True
+    )
+    recipient_email: Mapped[str] = mapped_column(
+        EncryptedText("gift_recipient_record.recipient_email"), nullable=False
+    )
+    reason: Mapped[str] = mapped_column(String(32), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, index=True
+    )

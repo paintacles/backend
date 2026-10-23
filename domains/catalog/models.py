@@ -271,6 +271,9 @@ class Collection(IdMixin, TimestampMixin, Base):
     # service sets them).
     member_count: int = 0
     exclusion_count: int = 0
+    # Every product the collection shows (pinned plus rule matches, less exclusions), for the
+    # statuses the reader may see: active only for the public, all for an admin.
+    product_count: int = 0
     # The banner and card pictures to show, with fallbacks applied (see service._with_images).
     banner: ClassVar[dict | None] = None
     card: ClassVar[dict | None] = None

@@ -178,7 +178,7 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 
 **Notes**
 
-What happens: the email, name, phone, password, addresses, carts, sessions and emailed tokens are removed; saved cards are deleted and their tokens dropped; the shipping address on every past order keeps only its country and province; the birthday month is cleared; the email address becomes an unusable placeholder, so the same address can register again. **Orders, payments, invoices and the coupons the customer held stay**, without contact details, because tax and accounting records must keep their owner. Reviews stay with the name replaced by "Verified buyer". The saved wishlist is removed. A closing email goes to the old address. On success the session is over (the next request is `401 session_ended`): send the customer to the home page and clear the stored tokens.
+What happens: the email, name, phone, password, addresses, carts, sessions and emailed tokens are removed; saved cards are deleted and their tokens dropped; the shipping address on every past order keeps only its country and province; a gift's message, recipient name and recipient email on every past order are erased (and any audit record of that email); the birthday month is cleared; the email address becomes an unusable placeholder, so the same address can register again. **Orders, payments, invoices and the coupons the customer held stay**, without contact details, because tax and accounting records must keep their owner. Reviews stay with the name replaced by "Verified buyer". The saved wishlist is removed. A closing email goes to the old address. On success the session is over (the next request is `401 session_ended`): send the customer to the home page and clear the stored tokens.
 
 ## Error Codes
 
@@ -226,6 +226,16 @@ Every route-specific code this domain returns, with the routes that can return i
 
 ## Changelog
 
+### 2026-10-23 (deleting an account erases gift details) NON-BREAKING
+
+**Changed**
+- Deleting the account also erases the gift message, the recipient's name and the recipient's email
+  on every past order, and any audit record of that email. They describe someone who is not the
+  customer. The request and response are unchanged.
+
+**Frontend Migration**
+- None required. If the deletion warning lists what is removed, add the gifts' messages and recipients.
+
 ### 2026-10-20 NON-BREAKING
 
 **Changed**
@@ -272,7 +282,7 @@ Show a clear warning and a confirm step first; it cannot be undone. On success t
 
 What happens: the email, name, phone, password, addresses, carts, sessions and emailed tokens are
 removed; saved cards are deleted and their tokens dropped; the shipping address on every past order
-keeps only its country and province; the birthday month is cleared; the email address becomes an unusable placeholder (so the same
+keeps only its country and province; a gift's message, recipient name and recipient email on every past order are erased; the birthday month is cleared; the email address becomes an unusable placeholder (so the same
 address can register again). **Orders, payments, invoices and the coupons the customer held stay**, without contact details, because
 tax and accounting records must keep their owner. A closing email goes to the old address.
 

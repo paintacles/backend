@@ -379,7 +379,7 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 
 ### POST /internal/sync/purge-outbox
 
-Daily clean-up of data that should not be kept: finished outbox rows, old search counts and read sync warnings.
+Daily clean-up of data that should not be kept: finished outbox rows, old search counts, read sync warnings and expired gift recipient audit records.
 
 **Access:** Scheduler call, authenticated by the `X-Task-Secret` header  
 **Rate limit:** `200/minute`
@@ -400,7 +400,8 @@ Headers:
 {
   "purged": 120,
   "search_terms_purged": 30,
-  "sync_warnings_purged": 2
+  "sync_warnings_purged": 2,
+  "gift_records_purged": 1
 }
 ```
 
@@ -411,6 +412,7 @@ The sweep report (schedule `0 4 * * *`; worker-mode equivalent `sync.purge_outbo
 | `purged` | integer | Finished outbox rows older than 14 days that were deleted. |
 | `search_terms_purged` | integer | Search term counts older than `SEARCH_LOG_RETENTION_DAYS` (default 90) that were deleted. |
 | `sync_warnings_purged` | integer | Read sync warnings older than `SYNC_WARNING_RETENTION_DAYS` (default 180) that were deleted; unread ones are never deleted. |
+| `gift_records_purged` | integer | Gift recipient audit records past their `expires_at` (`GIFT_AUDIT_DAYS`, default 90, after the address left the order) that were deleted. |
 
 **Status Codes**
 
@@ -609,7 +611,7 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 
 ### POST /internal/sync/abandon-carts
 
-Marks active carts that nobody has touched for `CART_ABANDON_DAYS` as abandoned; nothing is deleted.
+Marks active carts that nobody has touched for `CART_ABANDON_DAYS` as abandoned. Their items are kept; their gift details are dropped. An idle cart with no items stays active but loses its gift details too.
 
 **Access:** Scheduler call, authenticated by the `X-Task-Secret` header  
 **Rate limit:** `200/minute`
@@ -1164,6 +1166,31 @@ Every route-specific code this domain returns, with the routes that can return i
 
 ## Changelog
 
+### 2026-10-23 NON-BREAKING
+
+**Changed**
+- A gift order still waiting for the owner is reminded again every `GIFT_REMINDER_HOURS` (6), up to
+  `GIFT_REMINDER_MAX` (new, default 4) reminders in all, instead of once. The `gift.remind_owner`
+  payload gains an optional `attempt`.
+- `gift_recipient_records.reason` is constrained to `sent`, `suppressed`, `cancelled`, `refunded` or
+  `expired`.
+- `gift.forget_recipient_email` is queued when the order is placed (only for an order with a
+  recipient email), not at payment, so an order that is never paid is covered too.
+- `POST /internal/sync/abandon-carts` also clears the gift details of idle carts with no items. The
+  carts stay `active` and `abandoned` does not count them.
+
+### 2026-10-22 NON-BREAKING
+
+**Changed**
+- A gift recipient's address that leaves the order is kept in an encrypted audit record for
+  `GIFT_AUDIT_DAYS` (default 90). `POST /internal/sync/purge-outbox` deletes expired records and reports
+  `gift_records_purged`.
+- `POST /internal/sync/abandon-carts` also clears a cart's gift details when it marks it abandoned.
+- The `gift.remind_owner` task answers `skipped` (was `noop`) when no owner could be written to.
+
+**Frontend Migration**
+- None required.
+
 ### 2026-10-20 NON-BREAKING
 
 **Changed**
@@ -1230,9 +1257,11 @@ month 26 months back, one day at a time. Report: `{swept}` (tallies deleted); sa
 
 `POST /internal/sync/abandon-carts` (worker mode: `sync.abandon_carts`, cron `30 4 * * *`; both run
 `workers.tasks.sync.run_abandon_carts`) marks active carts with items that were last touched more
-than `CART_ABANDON_DAYS` (default 30, 1 to 365) ago as `abandoned`. Report: `{abandoned}`. Nothing
-is deleted and `updated_at` keeps the customer's last touch. The customer's next `POST /orders/carts`
-reactivates the latest abandoned cart with its items.
+than `CART_ABANDON_DAYS` (default 30, 1 to 365) ago as `abandoned`. Report: `{abandoned}`. The items
+are kept, the gift details (message, recipient name and email) are cleared, and `updated_at`
+keeps the customer's last touch. The customer's next `POST /orders/carts`
+reactivates the latest abandoned cart with its items. An idle cart with no items is not marked
+abandoned and is not counted in the report, but its gift details are cleared in the same pass.
 
 ### Expired promotions
 
@@ -1322,6 +1351,45 @@ schedules nothing). The release itself:
   because a retry could create a second Printify order: the order is left for an admin
   (dead letter `fulfillment.auto_release_ambiguous`, review-queue item).
 
+**Gift orders are the exception.** A paid gift order gets the same `fulfillment_release_at` (the
+customer's refund window) but no `fulfillment.release_order` row, and the release sweep skips it:
+`release_order` answers `gift`. Instead a `gift.remind_owner` outbox row is scheduled for
+`fulfillment_release_at` plus `GIFT_REMINDER_HOURS` (default 6); when it runs and the order is still
+paid and unsent, every active owner gets the `admin_gift_waiting` email (it carries the order number
+and the wait, never the message or the customer). The run answers `sent`, `noop` (nothing to remind
+about) or `skipped` when no owner could be written to (every address suppressed); a skipped alert is
+logged as `notify.staff_alert_lost`. It rides the same `/internal/tasks/pull`, so there is no separate
+schedule. A failed run is a dead letter `gift.remind_owner`.
+
+While the order is still waiting, each run (`sent` or `skipped`) queues the next reminder
+`GIFT_REMINDER_HOURS` later, as a new `gift.remind_owner` row with payload
+`{"order_id", "attempt"}` (the first row has no `attempt`, read as 1) and dedupe key
+`order:{id}:gift-reminder:{attempt}`. Each reminder is its own email (the first keeps the key
+`admin:gift:{id}:reminder:{admin}`, the later ones `admin:gift:{id}:reminder:{attempt}:{admin}`), so
+the sender does not collapse them into the first. There are at most
+`GIFT_REMINDER_MAX` reminders (default 4, so over a day with the defaults); after the last, the order
+waits in the review queue (`gift_awaiting_owner`) with no more email. A `noop` (sent, cancelled or
+refunded meanwhile) queues nothing.
+
+Two more per-gift tasks, both on the same `/internal/tasks/pull` with no schedule of their own, carry
+only the order id (the recipient's email address is never copied into an outbox row):
+
+- `gift.recipient_check_in`: queued when the gift is reported delivered, to run `GIFT_RECIPIENT_DELAY_HOURS`
+  (default 24) later. It reads the address from the order, sends the one `gift_check_in` email and
+  takes the address off the order. It waits (no-op) if the gift is not delivered, and takes the address
+  off without sending if the order was cancelled or refunded or the address is suppressed. A provider
+  failure keeps the address for the retry.
+- `gift.forget_recipient_email`: queued when the order is placed (only if it has a recipient email), to
+  run `GIFT_EMAIL_KEEP_DAYS` (default 90) later; it takes off the order an address that was never
+  used. An order that is never paid is covered too.
+
+Whenever the address leaves the order (sent, suppressed, cancelled, refunded or expired), it moves to
+an audit record, `gift_recipient_records`: one row per order, the address encrypted, the reason, and
+`expires_at` = then + `GIFT_AUDIT_DAYS` (default 90). It is never used to write to anyone, and the daily
+`sync.purge_outbox` deletes it after `expires_at`. There is no route that reads it.
+
+The owners are also emailed (`admin_gift_paid`) the moment a gift order is paid.
+
 ### Printify shipping rates
 
 `sync.printify_shipping` refreshes Printify's published shipping rates for the products we sell,
@@ -1335,8 +1403,9 @@ one sync for it. Failures dead-letter as `shipping.sync` and rate limiting ends 
 `sync.purge_outbox` is the daily clean-up of data that should not be kept. It deletes finished (`done`)
 outbox rows older than 14 days, and the anonymous per-day search term counts older than
 `SEARCH_LOG_RETENTION_DAYS` (default 90, 1 to 730), and sync warnings that were marked read more than
-`SYNC_WARNING_RETENTION_DAYS` ago (default 180, 1 to 3650; unread warnings are never deleted). Its report is
-`{"purged": n, "search_terms_purged": n, "sync_warnings_purged": n}`.
+`SYNC_WARNING_RETENTION_DAYS` ago (default 180, 1 to 3650; unread warnings are never deleted), and gift
+recipient audit records past their `expires_at` (`GIFT_AUDIT_DAYS`, default 90, 1 to 3650). Its report is
+`{"purged": n, "search_terms_purged": n, "sync_warnings_purged": n, "gift_records_purged": n}`.
 Outbox rows: They hold the rendered
 emails, some with live links (confirm email, reset password) until those expire. Failed rows and dead
 letters are left for an operator. When a customer deletes their account their finished email rows are

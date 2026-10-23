@@ -18,6 +18,10 @@ SUMMER = _rule(_c("tag", "equals", "summer"))
 
 async def _ids(client, collection_id, headers=None):
     r = await client.get(f"{P}/collections/{collection_id}/products", headers=headers)
+    if r.status_code == 404 and headers is None:
+        # To the public a collection with nothing to show does not exist (see test_empty_collections).
+        assert r.json()["error"]["code"] == "collection_not_found"
+        return []
     assert r.status_code == 200, r.text[:300]
     return [item["id"] for item in r.json()["items"]]
 
@@ -168,9 +172,11 @@ async def test_collections_report_how_many_products_they_exclude(client, admin_h
     assert coll["exclusion_count"] == 0
     product = await _product_api(client, admin_headers, tags=["summer"])
     await _exclude(client, admin_headers, coll["id"], product["id"])
-    got = (await client.get(f"{P}/collections/{coll['id']}")).json()
+    got = (await client.get(f"{P}/collections/{coll['id']}", headers=admin_headers)).json()
     assert got["exclusion_count"] == 1 and got["kind"] == "smart"  # exclusions do not change kind
-    listed = (await client.get(f"{P}/collections?page_size=100")).json()["items"]
+    listed = (await client.get(f"{P}/collections?page_size=100", headers=admin_headers)).json()[
+        "items"
+    ]
     assert {c["id"]: c["exclusion_count"] for c in listed}[coll["id"]] == 1
 
 

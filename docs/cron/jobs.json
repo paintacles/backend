@@ -20,7 +20,7 @@
       "cron": "* * * * *",
       "secret": true,
       "worker_task": "relay_outbox",
-      "summary": "Runs up to 10 due background tasks (emails, order releases, publish requests, syncs) from the task outbox."
+      "summary": "Runs up to 10 due background tasks (emails, order releases, publish requests, gift reminders and recipient emails, deleting unused gift recipient addresses, syncs) from the task outbox."
     },
     {
       "id": "health",
@@ -68,7 +68,7 @@
       "cron": "*/15 * * * *",
       "secret": true,
       "worker_task": "release_held_orders",
-      "summary": "Backstop that sends every paid order whose production hold has passed to print."
+      "summary": "Backstop that sends every paid order whose production hold has passed to print, except gift orders, which the owner sends by hand."
     },
     {
       "id": "printify-availability",
@@ -152,7 +152,7 @@
       "cron": "30 4 * * *",
       "secret": true,
       "worker_task": "abandon_carts",
-      "summary": "Marks carts nobody has touched for the abandon delay as abandoned; nothing is deleted."
+      "summary": "Marks carts nobody has touched for the abandon delay as abandoned; their items are kept and their gift details are cleared. An idle empty cart stays active but loses its gift details too."
     },
     {
       "id": "review-requests",
@@ -236,7 +236,7 @@
       "cron": "0 4 * * *",
       "secret": true,
       "worker_task": "purge_outbox",
-      "summary": "Daily clean-up of finished outbox rows, old search counts and read sync warnings."
+      "summary": "Daily clean-up of finished outbox rows, old search counts, read sync warnings and expired gift recipient audit records."
     },
     {
       "id": "prune-visits",

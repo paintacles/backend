@@ -193,7 +193,7 @@ async def test_suggestions_carry_the_handle(client, admin_headers):
 async def test_collections_have_handles_too(client, admin_headers, db):
     coll = await _collection(client, admin_headers, slug="summer-picks")
     assert coll["handle"] == f"summer-picks-{coll['uid']}"
-    got = await client.get(f"{P}/collections/handle/{coll['handle']}")
+    got = await client.get(f"{P}/collections/handle/{coll['handle']}", headers=admin_headers)
     assert got.status_code == 200 and got.json()["id"] == coll["id"]
 
     miss = await client.get(f"{P}/collections/handle/summer-picks")

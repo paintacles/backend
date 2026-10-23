@@ -66,16 +66,30 @@ async def review_queue(db: AsyncSession) -> list[ReviewItem]:
         routed = await fulfillment_repo.get_for_order(db, order.id)
         if routed is not None:
             continue
-        release_at = order.fulfillment_release_at
-        if release_at is not None:
-            release_at = release_at if release_at.tzinfo else release_at.replace(tzinfo=UTC)
+        release_at = fulfillment_service.hold_ends_at(order)
         if release_at is not None and release_at > now:
             # Inside its production hold: expected, not a problem. Shown so staff can see it.
             items.append(
                 ReviewItem(
                     kind="held",
                     order_id=order.id,
-                    detail=f"on hold until {release_at.isoformat()}",
+                    detail=(
+                        f"gift, in its refund hold until {release_at.isoformat()}"
+                        if order.is_gift
+                        else f"on hold until {release_at.isoformat()}"
+                    ),
+                    created_at=order.created_at,
+                )
+            )
+            continue
+        if fulfillment_service.awaiting_owner(order, routed=False, now=now):
+            # By design never sent automatically: the owner types the gift message into the
+            # print dashboard and then sends it. Waiting here is expected, not a fault.
+            items.append(
+                ReviewItem(
+                    kind="gift_awaiting_owner",
+                    order_id=order.id,
+                    detail="gift, awaiting owner: type the message into Printify, then send it",
                     created_at=order.created_at,
                 )
             )

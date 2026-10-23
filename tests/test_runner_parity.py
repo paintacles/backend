@@ -134,3 +134,67 @@ async def test_receipt_email_rides_the_existing_outbox_task_in_both_modes(
     inspect.signature(run_send_email).bind(**row.payload)  # raises TypeError on any drift
     assert row.payload["to_email"].endswith("@example.com") and "<table" in row.payload["html"]
     assert row.status.value == "pending"  # committed atomically with the invoice
+
+
+@pytest.mark.parametrize(
+    ("wrapper", "service_fn", "task_name", "extra"),
+    [
+        ("run_release_order", "release_order", "fulfillment.release_order", {}),
+        ("run_gift_reminder", "remind_owner_of_gift", "gift.remind_owner", {"attempt": 1}),
+        ("run_gift_check_in", "send_gift_check_in", "gift.recipient_check_in", {}),
+        ("run_forget_gift_email", "forget_gift_email", "gift.forget_recipient_email", {}),
+    ],
+)
+async def test_every_per_order_task_commits_or_rolls_back_dead_letters_and_reraises(
+    monkeypatch, wrapper, service_fn, task_name, extra
+):
+    from uuid import uuid4
+
+    from domains.fulfillment import service as fulfillment_service
+    from workers.tasks import sync
+
+    events = []
+
+    class FakeSession:
+        async def commit(self):
+            events.append("commit")
+
+        async def rollback(self):
+            events.append("rollback")
+
+    class FakeFactory:
+        async def __aenter__(self):
+            return FakeSession()
+
+        async def __aexit__(self, *exc):
+            return False
+
+    async def record_failure(db, name, key, error, payload):
+        events.append(("dead_letter", name, key, error, payload))
+
+    order_id = str(uuid4())
+    monkeypatch.setattr(sync, "async_session_factory", lambda: FakeFactory())
+    monkeypatch.setattr(sync.ops_service, "record_failure", record_failure)
+
+    async def works(db, oid, **kw):
+        assert kw == extra
+        events.append(("ran", str(oid)))
+        return "done"
+
+    monkeypatch.setattr(fulfillment_service, service_fn, works)
+    assert await getattr(sync, wrapper)(order_id) == {"order_id": order_id, "outcome": "done"}
+    assert events == [("ran", order_id), "commit"]
+
+    events.clear()
+
+    async def breaks(db, oid, **kw):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(fulfillment_service, service_fn, breaks)
+    with pytest.raises(RuntimeError):
+        await getattr(sync, wrapper)(order_id)
+    assert events == [
+        "rollback",
+        ("dead_letter", task_name, order_id, "RuntimeError: boom", {"order_id": order_id, **extra}),
+        "commit",
+    ]

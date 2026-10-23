@@ -6,6 +6,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, field_validator
 
+from domains.orders.schemas import OrderGift
+
 
 class AdminOrderSummary(BaseModel):
     id: UUID
@@ -16,6 +18,8 @@ class AdminOrderSummary(BaseModel):
     customer_id: UUID
     customer_email: str
     fulfillment_release_at: datetime | None
+    is_gift: bool = False
+    gift_recipient_email: str | None = None  # masked: staff never need the whole address
     created_at: datetime
 
 
@@ -82,6 +86,9 @@ class AdminOrderDetail(BaseModel):
     customer_id: UUID
     customer_email: str
     shipping_address: dict
+    gift: OrderGift
+    # A paid gift order past its refund hold that the owner has not sent to print yet.
+    awaiting_owner: bool = False
     price_breakdown: dict
     items: list[AdminOrderItem]
     events: list[AdminOrderEvent]

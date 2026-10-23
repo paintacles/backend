@@ -181,9 +181,9 @@ async def test_collection_reports_whether_it_is_smart(client, admin_headers):
     assert manual["smart"] is False and manual["rule"] is None and manual["kind"] == "manual"
     assert smart["smart"] is True and smart["rule"]["conditions"][0]["field"] == "tag"
     assert smart["kind"] == "smart" and smart["member_count"] == 0
-    got = await client.get(f"{P}/collections/{smart['id']}")
+    got = await client.get(f"{P}/collections/{smart['id']}", headers=admin_headers)
     assert got.status_code == 200 and got.json()["smart"] is True
-    by_slug = await client.get(f"{P}/collections/handle/{manual['handle']}")
+    by_slug = await client.get(f"{P}/collections/handle/{manual['handle']}", headers=admin_headers)
     assert by_slug.status_code == 200 and by_slug.json()["id"] == manual["id"]
 
 
@@ -242,7 +242,9 @@ async def test_removing_members(client, admin_headers, customer_headers):
     assert (await client.delete(url, headers=admin_headers)).status_code == 204
     again = await client.delete(url, headers=admin_headers)
     assert again.status_code == 404 and again.json()["error"]["code"] == "member_not_found"
-    assert (await client.get(f"{P}/collections/{coll['id']}/products")).json()["total"] == 0
+    listing = f"{P}/collections/{coll['id']}/products"
+    assert (await client.get(listing)).status_code == 404  # nothing left to show the public
+    assert (await client.get(listing, headers=admin_headers)).json()["total"] == 0
 
 
 async def test_the_public_sees_only_live_members_admins_see_all(client, admin_headers):
