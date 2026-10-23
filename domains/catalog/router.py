@@ -892,6 +892,12 @@ async def list_collection_products(
     "/collections/{collection_id}/products",
     response_model=CollectionMemberResponse,
     status_code=201,
+    responses={
+        200: {
+            "model": CollectionMemberResponse,
+            "description": "The product was already pinned to the collection.",
+        }
+    },
 )
 @limit("default")
 async def add_collection_product(
@@ -986,6 +992,12 @@ async def reorder_collection_products(
     "/collections/{collection_id}/exclusions",
     response_model=CollectionExclusionResponse,
     status_code=201,
+    responses={
+        200: {
+            "model": CollectionExclusionResponse,
+            "description": "The product was already excluded from the collection.",
+        }
+    },
 )
 @limit("default")
 async def exclude_collection_product(
@@ -1231,7 +1243,16 @@ async def upload_grant(
     )
 
 
-@router.post("/media/upload-grant/{grant_id}/finalize", response_model=ProductArtworkResponse)
+@router.post(
+    "/media/upload-grant/{grant_id}/finalize",
+    response_model=ProductArtworkResponse,
+    responses={
+        201: {
+            "model": ProductArtworkResponse,
+            "description": "A new revision of the print file was created.",
+        }
+    },
+)
 @limit("default")
 async def finalize_upload(
     request: Request,
