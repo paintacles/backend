@@ -152,7 +152,7 @@
       "cron": "30 4 * * *",
       "secret": true,
       "worker_task": "abandon_carts",
-      "summary": "Marks carts nobody has touched for the abandon delay as abandoned; their items are kept and their gift details are cleared."
+      "summary": "Marks carts nobody has touched for the abandon delay as abandoned; their items are kept and their gift details are cleared. An idle empty cart stays active but loses its gift details too."
     },
     {
       "id": "review-requests",

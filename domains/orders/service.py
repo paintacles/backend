@@ -953,6 +953,16 @@ async def checkout(
     cart.gift_recipient_email = None  # the order holds the only copy now
     await repository.save(db, order, cart)
     await repository.record_event(db, order, OrderEventKind.CREATED, actor)
+    if order.gift_recipient_email:
+        # Started here, not at payment: an order that is never paid is never cancelled by a
+        # sweep, and would otherwise keep a stranger's address for good.
+        await ops_service.enqueue_once(
+            db,
+            "gift.forget_recipient_email",
+            {"order_id": str(order.id)},
+            dedupe_key=f"order:{order.id}:gift-email-expiry",
+            run_at=datetime.now(UTC) + timedelta(days=gift_email_keep_days()),
+        )
     if quote.evaluation is not None:
         await promotions_service.hold(db, quote.evaluation, customer_id, order.id, currency)
         await repository.record_event(
@@ -1060,14 +1070,6 @@ async def mark_paid(db: AsyncSession, order_id: UUID, actor: str, amount: int) -
             dedupe=f"gift:{order.id}:paid",
             order_number=order.order_number,
             release_at=release_at.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC"),
-        )
-        # The recipient's address is dropped even if it is never used.
-        await ops_service.enqueue_once(
-            db,
-            "gift.forget_recipient_email",
-            {"order_id": str(order.id)},
-            dedupe_key=f"order:{order.id}:gift-email-expiry",
-            run_at=datetime.now(UTC) + timedelta(days=gift_email_keep_days()),
         )
         # No automatic release: the owner sends a gift order by hand after typing its message.
         # If it is still waiting a few hours after the refund hold, the owner is reminded.

@@ -323,8 +323,9 @@ def gift_recipient_delay_hours() -> int:
 
 
 def gift_email_keep_days() -> int:
-    """Days after payment at which a gift recipient's email address is dropped if it was never
-    used (the gift was never delivered, or the email never went out)."""
+    """Days after the order is placed at which a gift recipient's email address is dropped if it
+    was never used (the order was never paid, the gift was never delivered, or the email never
+    went out)."""
     return _env_int("GIFT_EMAIL_KEEP_DAYS", 90, 7, 365)
 
 

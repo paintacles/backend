@@ -611,7 +611,7 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 
 ### POST /internal/sync/abandon-carts
 
-Marks active carts that nobody has touched for `CART_ABANDON_DAYS` as abandoned. Their items are kept; their gift details are dropped.
+Marks active carts that nobody has touched for `CART_ABANDON_DAYS` as abandoned. Their items are kept; their gift details are dropped. An idle cart with no items stays active but loses its gift details too.
 
 **Access:** Scheduler call, authenticated by the `X-Task-Secret` header  
 **Rate limit:** `200/minute`
@@ -1166,6 +1166,14 @@ Every route-specific code this domain returns, with the routes that can return i
 
 ## Changelog
 
+### 2026-10-23 NON-BREAKING
+
+**Changed**
+- `gift.forget_recipient_email` is queued when the order is placed (only for an order with a
+  recipient email), not at payment, so an order that is never paid is covered too.
+- `POST /internal/sync/abandon-carts` also clears the gift details of idle carts with no items. The
+  carts stay `active` and `abandoned` does not count them.
+
 ### 2026-10-22 NON-BREAKING
 
 **Changed**
@@ -1247,7 +1255,8 @@ month 26 months back, one day at a time. Report: `{swept}` (tallies deleted); sa
 than `CART_ABANDON_DAYS` (default 30, 1 to 365) ago as `abandoned`. Report: `{abandoned}`. The items
 are kept, the gift details (message, recipient name and email) are cleared, and `updated_at`
 keeps the customer's last touch. The customer's next `POST /orders/carts`
-reactivates the latest abandoned cart with its items.
+reactivates the latest abandoned cart with its items. An idle cart with no items is not marked
+abandoned and is not counted in the report, but its gift details are cleared in the same pass.
 
 ### Expired promotions
 
@@ -1355,8 +1364,9 @@ only the order id (the recipient's email address is never copied into an outbox 
   takes the address off the order. It waits (no-op) if the gift is not delivered, and takes the address
   off without sending if the order was cancelled or refunded or the address is suppressed. A provider
   failure keeps the address for the retry.
-- `gift.forget_recipient_email`: queued at payment to run `GIFT_EMAIL_KEEP_DAYS` (default 90) later; it
-  takes off the order an address that was never used.
+- `gift.forget_recipient_email`: queued when the order is placed (only if it has a recipient email), to
+  run `GIFT_EMAIL_KEEP_DAYS` (default 90) later; it takes off the order an address that was never
+  used. An order that is never paid is covered too.
 
 Whenever the address leaves the order (sent, suppressed, cancelled, refunded or expired), it moves to
 an audit record, `gift_recipient_records`: one row per order, the address encrypted, the reason, and

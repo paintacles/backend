@@ -18,6 +18,10 @@ SUMMER = _rule(_c("tag", "equals", "summer"))
 
 async def _ids(client, collection_id, headers=None):
     r = await client.get(f"{P}/collections/{collection_id}/products", headers=headers)
+    if r.status_code == 404 and headers is None:
+        # To the public a collection with nothing to show does not exist (see test_empty_collections).
+        assert r.json()["error"]["code"] == "collection_not_found"
+        return []
     assert r.status_code == 200, r.text[:300]
     return [item["id"] for item in r.json()["items"]]
 

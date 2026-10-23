@@ -4255,7 +4255,7 @@ This route returns a page of results. Send `page` (1-indexed) and `page_size` (d
 | Code | When |
 |---|---|
 | `200` | Success |
-| `404` | No collection with this id or handle exists |
+| `404` | No collection with this id exists, or, for the public, it has no active product |
 | `422` | Request validation failed (`validation_error`) |
 | `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
 | `500` | Unexpected server error; the body may not use the error envelope |
@@ -4266,7 +4266,7 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 
 | Code | HTTP | `field` | `meta` | When |
 |---|---|---|---|---|
-| `collection_not_found` | 404 | null | - | No collection with this id or handle exists. |
+| `collection_not_found` | 404 | null | - | No collection with this id exists. To the public, a collection with no active product reads the same. |
 | `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
 | `rate_limited` | 429 | null | `limit` | Too many requests |
 
@@ -5287,7 +5287,7 @@ Every route-specific code this domain returns, with the routes that can return i
 - `product_count` on every collection response: the products the collection really shows, rule matches included.
 
 **Changed**
-- `GET /collections` leaves out collections with no active product for the public; `GET /collections/{collection_id}` and `GET /collections/handle/{handle}` answer `404 collection_not_found` for them. Admin tokens still see every collection.
+- `GET /collections` leaves out collections with no active product for the public; `GET /collections/{collection_id}`, `GET /collections/handle/{handle}` and `GET /collections/{collection_id}/products` answer `404 collection_not_found` for them. Admin tokens still see every collection and its (possibly empty) product list.
 
 **Frontend Migration**
 - Do not build links to collections from your own lists; use `GET /collections`. A saved link to a collection that has emptied now reads as not found, so handle that 404. Use `product_count` for "N products" labels instead of `member_count`.
@@ -5649,12 +5649,14 @@ one makes it smart again. Unpinning a product the rule still matches does not hi
 it to do that.
 
 **Empty collections are hidden from customers.** The public list leaves out a collection that
-shows no active product, and its detail and by-handle reads answer `404 collection_not_found`
-(the same as an unknown one). A rule-driven collection counts its rule matches, so a smart
+shows no active product, and its detail, by-handle and products reads answer
+`404 collection_not_found` (the same as an unknown one). A rule-driven collection counts its rule matches, so a smart
 collection with matches is visible even though `member_count` is 0. `product_count` is the real
 number of products shown (active only for the public, every status for an admin). It is a
 point-in-time count: a collection can appear or disappear as products are published or archived.
-`GET /collections/{collection_id}/products` is unchanged: it answers `200` with an empty page.
+The products read decides the same way from its own `total`, so a page past the end of a
+collection that has products is still `200` with an empty page. Admin tokens read an empty
+collection and its empty product list.
 
 Product reads follow the same visibility as everywhere else: the public sees only active
 products in the storefront view, admins see every product in full, and the `total` never

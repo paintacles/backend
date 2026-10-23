@@ -41,10 +41,26 @@ async def test_an_empty_collection_is_hidden_from_the_public_but_not_from_staff(
     ).status_code == 200
 
 
-async def test_the_products_route_stays_an_empty_200_for_the_public(client, admin_headers):
+async def test_the_products_route_hides_an_empty_collection_like_the_other_reads(
+    client, admin_headers
+):
     empty = await _collection(client, admin_headers)
     r = await client.get(f"{P}/collections/{empty['id']}/products")
-    assert r.status_code == 200 and r.json()["items"] == [] and r.json()["total"] == 0
+    assert r.status_code == 404 and r.json()["error"]["code"] == "collection_not_found"
+    staff = await client.get(f"{P}/collections/{empty['id']}/products", headers=admin_headers)
+    assert staff.status_code == 200 and staff.json()["items"] == [] and staff.json()["total"] == 0
+
+    full = await _collection(client, admin_headers)
+    product = await _product_api(client, admin_headers)
+    await _add(client, admin_headers, full["id"], product["id"])
+    assert (await client.get(f"{P}/collections/{full['id']}/products")).status_code == 200
+    # Past the last page the collection still has products: an empty page, not a 404.
+    past = await client.get(f"{P}/collections/{full['id']}/products?page=5")
+    assert past.status_code == 200 and past.json()["items"] == [] and past.json()["total"] == 1
+
+    # Unknown ids read the same as empty ones.
+    unknown = await client.get(f"{P}/collections/00000000-0000-4000-8000-000000000000/products")
+    assert unknown.status_code == 404
 
 
 async def test_a_rule_driven_collection_counts_what_its_rule_matches(client, admin_headers):
