@@ -14,7 +14,7 @@ the older code reads both spellings the same way (exact names it never filtered 
 the extra key.
 
 Revision ID: b2c3d4e5f6a7
-Revises: a1b2c3d4e5f6
+Revises: a1c2e3g4i5k6
 Create Date: 2026-10-23 06:00:00.000000
 
 """
@@ -30,7 +30,7 @@ from shared.colour_family import colour_family
 
 
 revision: str = "b2c3d4e5f6a7"
-down_revision: str | Sequence[str] | None = "a1b2c3d4e5f6"
+down_revision: str | Sequence[str] | None = "a1c2e3g4i5k6"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
