@@ -50,6 +50,7 @@ from domains.catalog.models import (
     Variant,
     VariantPriceChange,
 )
+from domains.catalog.product_types import ProductType, ProductTypeSource, classify_blueprint
 from domains.catalog.schemas import (
     MAX_ATTRIBUTES_BYTES,
     CollectionCreate,
@@ -176,8 +177,23 @@ async def update(db: AsyncSession, product_id: UUID, data: ProductUpdate) -> Pro
             else:
                 merged[key] = value
         product.metafields = merged
+    if "product_type" in data.model_fields_set:
+        _set_product_type(product, data.product_type)
     await repository.save(db, product)
     return product
+
+
+def _set_product_type(product: Product, chosen: ProductType | None) -> None:
+    """A chosen type sticks through every later sync; null gives the type back to the sync and
+    reads it again from the blueprint title the last sync stored."""
+    if chosen is not None:
+        product.product_type = chosen.value
+        product.product_type_source = ProductTypeSource.MANUAL.value
+        return
+    title = ((product.metafields or {}).get("provider", {}) or {}).get("blueprint_title")
+    found = classify_blueprint(title if isinstance(title, str) else None)
+    product.product_type = found.value if found else None
+    product.product_type_source = ProductTypeSource.AUTO.value
 
 
 async def _readiness_reasons(db: AsyncSession, variants: list[Variant]) -> list[str]:
@@ -406,6 +422,14 @@ def _rule_clause(collection_id: UUID, rule: dict | None, dialect: str, now: date
     if clause is None:
         return None
     return and_(clause, repository.not_excluded(collection_id))
+
+
+async def collection_scope(db: AsyncSession, collection_id: UUID):
+    """The membership clause for searching within one collection. Raises CollectionNotFoundError."""
+    collection = await repository.get_collection(db, collection_id)
+    if collection is None:
+        raise CollectionNotFoundError(collection_id)
+    return membership_clause(collection, _dialect(db))
 
 
 def membership_clause(collection: Collection, dialect: str, now: datetime | None = None):

@@ -53,6 +53,8 @@ class Product(IdMixin, TimestampMixin, Base):
         ),
         # "At least N stars" over live products, and the rating sort.
         Index("ix_products_status_rating_avg", "status", "rating_avg"),
+        # The storefront's first filter (what kind of thing), always over live products.
+        Index("ix_products_status_product_type", "status", "product_type"),
     )
 
     # Words for people and search engines; free to change and not unique. The uid is the
@@ -69,6 +71,14 @@ class Product(IdMixin, TimestampMixin, Base):
         default=ProductStatus.DRAFT,
     )
     metafields: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default="{}")
+    # A `domains.catalog.product_types.ProductType` value, read from the supplier blueprint's
+    # title on sync. Null until a product has been synced with a blueprint (or for one made by
+    # hand). Stored as text, not a database enum, so a new type needs no migration.
+    product_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # "auto" (sync keeps it current) or "manual" (the owner chose it; sync leaves it alone).
+    product_type_source: Mapped[str] = mapped_column(
+        String(8), nullable=False, default="auto", server_default="auto"
+    )
 
     # Approved-review tallies, one counter per star. Only domains.reviews.repository.bump_rating
     # changes them (and the nightly reconcile repairs drift); `rating_count` and `rating_avg` are
