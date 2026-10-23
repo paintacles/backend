@@ -446,3 +446,31 @@ async def test_the_audit_period_follows_gift_audit_days(
     _h, order = await _gift_order(client, db, admin_headers)
     await fulfillment_service.forget_gift_email(db, UUID(order["id"]))
     assert _about_days_from_now((await _record(db, order["id"])).expires_at, 30)
+
+
+async def test_the_audit_record_accepts_only_the_known_reasons(client, db, admin_headers):
+    from sqlalchemy.exc import IntegrityError
+
+    from domains.orders.models import GIFT_RECORD_REASONS, GiftRecipientRecord, OrderStatus
+
+    # The order's own end states are written as their status value, so they must be allowed.
+    assert {OrderStatus.CANCELLED.value, OrderStatus.REFUNDED.value} <= set(GIFT_RECORD_REASONS)
+
+    h = await register(client)
+    order = await make_order(client, h, admin_headers, gift=GIFT)
+
+    def record(reason):
+        return GiftRecipientRecord(
+            order_id=UUID(order["id"]),
+            recipient_email="tolu@example.com",
+            reason=reason,
+            expires_at=datetime.now(UTC) + timedelta(days=90),
+        )
+
+    with pytest.raises(IntegrityError):
+        async with db.begin_nested():
+            db.add(record("lost"))
+            await db.flush()
+    async with db.begin_nested():
+        db.add(record("sent"))  # a known one still goes in
+        await db.flush()

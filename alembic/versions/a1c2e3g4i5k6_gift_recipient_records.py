@@ -31,6 +31,10 @@ def upgrade() -> None:
             'created_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False
         ),
         sa.Column('expires_at', sa.DateTime(timezone=True), nullable=False),
+        sa.CheckConstraint(
+            "reason IN ('sent', 'suppressed', 'cancelled', 'refunded', 'expired')",
+            name=op.f('ck_gift_recipient_records_reason_known'),
+        ),
         sa.ForeignKeyConstraint(['order_id'], ['orders.id'], ondelete='CASCADE'),
         sa.PrimaryKeyConstraint('id'),
         sa.UniqueConstraint('order_id'),

@@ -250,6 +250,98 @@ async def test_a_waiting_gift_reminds_every_active_owner_and_never_names_the_cus
     }
 
 
+async def _follow_ups(db, order_id):
+    return sorted(
+        (
+            r
+            for r in await _outbox(db, "gift.remind_owner")
+            if (r.dedupe_key or "").startswith(f"order:{order_id}:gift-reminder:")
+        ),
+        key=lambda r: r.payload["attempt"],
+    )
+
+
+async def test_a_gift_still_waiting_is_reminded_again_a_few_hours_later(
+    client, db, admin_headers, scripted
+):
+    import inspect
+
+    from workers import runner
+    from workers.tasks import relay
+    from workers.tasks.sync import run_gift_reminder
+
+    h = await register(client)
+    order = await _paid_gift(client, db, h, admin_headers)
+    await _past_hold(db, order["id"], minutes=7 * 60)
+    assert await _follow_ups(db, order["id"]) == []
+
+    assert await fulfillment_service.remind_owner_of_gift(db, UUID(order["id"])) == "sent"
+    (second,) = await _follow_ups(db, order["id"])
+    assert second.payload == {"order_id": order["id"], "attempt": 2}
+    assert second.dedupe_key == f"order:{order['id']}:gift-reminder:2"
+    assert (
+        abs((_aware(second.run_at) - (datetime.now(UTC) + timedelta(hours=6))).total_seconds()) < 10
+    )
+    # The row runs through the same wrappers as the first one.
+    assert second.task_name in runner._LOCAL and second.task_name in relay._TASKS
+    inspect.signature(run_gift_reminder).bind(**second.payload)
+
+    # The second reminder is its own email, not collapsed into the first.
+    first_keys = {m.dedupe_key for m in await _reminders(db, order["id"])}
+    assert (
+        await fulfillment_service.remind_owner_of_gift(db, UUID(order["id"]), attempt=2) == "sent"
+    )
+    all_keys = {m.dedupe_key for m in await _reminders(db, order["id"])}
+    assert first_keys < all_keys
+    assert all("reminder:2:" in key for key in all_keys - first_keys)
+    assert (await _follow_ups(db, order["id"]))[-1].payload["attempt"] == 3
+
+
+async def test_the_reminders_stop_at_the_limit_and_the_limit_is_configurable(
+    client, db, admin_headers, scripted, monkeypatch
+):
+    h = await register(client)
+    order = await _paid_gift(client, db, h, admin_headers)
+    await _past_hold(db, order["id"], minutes=7 * 60)
+    oid = UUID(order["id"])
+
+    for attempt in (1, 2, 3):
+        assert await fulfillment_service.remind_owner_of_gift(db, oid, attempt=attempt) == "sent"
+    assert [r.payload["attempt"] for r in await _follow_ups(db, order["id"])] == [2, 3, 4]
+    # The default is four reminders in all: the fourth sends but queues no fifth.
+    assert await fulfillment_service.remind_owner_of_gift(db, oid, attempt=4) == "sent"
+    assert [r.payload["attempt"] for r in await _follow_ups(db, order["id"])] == [2, 3, 4]
+
+    monkeypatch.setenv("GIFT_REMINDER_MAX", "1")
+    other = await _paid_gift(client, db, await register(client), admin_headers)
+    await _past_hold(db, other["id"], minutes=7 * 60)
+    assert await fulfillment_service.remind_owner_of_gift(db, UUID(other["id"])) == "sent"
+    assert await _follow_ups(db, other["id"]) == []
+
+
+async def test_a_reminder_nobody_received_is_still_followed_up_but_a_sent_order_is_not(
+    client, db, admin_headers, scripted
+):
+    from domains.admin.models import ACTIVE, Admin
+    from domains.notify.models import EmailSuppression, SuppressionReason
+
+    h = await register(client)
+    sent = await _paid_gift(client, db, h, admin_headers)
+    await _past_hold(db, sent["id"])
+    await client.post(f"{F}/orders/{sent['id']}/route", headers=admin_headers)
+    assert await fulfillment_service.remind_owner_of_gift(db, UUID(sent["id"])) == "noop"
+    assert await _follow_ups(db, sent["id"]) == [], "nothing waits, so nothing more is queued"
+
+    waiting = await _paid_gift(client, db, await register(client), admin_headers)
+    await _past_hold(db, waiting["id"], minutes=7 * 60)
+    for admin in (await db.execute(select(Admin).where(Admin.status == ACTIVE))).scalars():
+        db.add(EmailSuppression(email=admin.email, reason=SuppressionReason.HARD_BOUNCE))
+    await db.flush()
+    assert await fulfillment_service.remind_owner_of_gift(db, UUID(waiting["id"])) == "skipped"
+    (nxt,) = await _follow_ups(db, waiting["id"])
+    assert nxt.payload["attempt"] == 2, "an owner may be reachable by the next one"
+
+
 async def test_no_reminder_once_it_is_sent_or_cancelled_or_for_a_plain_order(
     client, db, admin_headers, scripted
 ):
