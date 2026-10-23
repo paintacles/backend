@@ -29,7 +29,8 @@ def test_hex_colors_present(raw):
 def test_variant_option_resolution(raw):
     norm = printify_sync.normalize_product(raw, None)
     first = norm["variants"][0]
-    assert first["options"] == {"Comfort Colors® Colors": "Orchid", "Clothing sizes": "3XL"}
+    # Option names are canonical whatever the blank calls them ("Comfort Colors® Colors").
+    assert first["options"] == {"Color": "Orchid", "Size": "3XL"}
     assert first["price_minor"] == 3630 and first["cost_minor"] == 2130
 
 

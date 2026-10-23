@@ -58,6 +58,7 @@ from domains.catalog.errors import (
     VariantOrderMismatchError,
 )
 from domains.catalog.models import ProductStatus
+from domains.catalog.product_types import ProductType, canonical_option_name
 from domains.catalog.schemas import (
     INT4_MAX,
     ArchiveRequest,
@@ -87,6 +88,7 @@ from domains.catalog.schemas import (
 )
 from domains.catalog.search_repository import InvalidFilterError, SearchFilters
 from shared import handles
+from shared.colour_family import FAMILIES as COLOUR_FAMILIES
 from shared.fx import FxRate
 from shared.storage import r2
 
@@ -200,6 +202,7 @@ async def list_products(
 
 MAX_SEARCH_TAGS = 4
 MAX_SEARCH_OPTIONS = 3
+MAX_SEARCH_COLOURS = 4
 
 
 def _search_filters(
@@ -211,6 +214,10 @@ def _search_filters(
     available: bool | None,
     status_filter: ProductStatus | None,
     min_rating: float | None = None,
+    product_type: ProductType | None = None,
+    colour: list[str] | None = None,
+    collection_id: UUID | None = None,
+    collection_clause=None,
 ) -> SearchFilters:
     def bad(message: str) -> AppError:
         return _error(status.HTTP_422_UNPROCESSABLE_CONTENT, "invalid_search_filter", message)
@@ -224,7 +231,14 @@ def _search_filters(
         name, sep, value = raw.partition(":")
         if not sep or not name.strip() or not value.strip():
             raise bad("option filters look like Size:Large")
-        pairs.append((name.strip(), value.strip()))
+        # Links made before names were canonical may say Colors:Red; they still filter.
+        pairs.append((canonical_option_name(name), value.strip()))
+    families = tuple(dict.fromkeys(c.strip().lower() for c in colour or []))
+    if len(families) > MAX_SEARCH_COLOURS:
+        raise bad(f"at most {MAX_SEARCH_COLOURS} colour filters")
+    unknown = [c for c in families if c not in COLOUR_FAMILIES]
+    if unknown:
+        raise bad(f"unknown colour {unknown[0]!r}; one of {', '.join(COLOUR_FAMILIES)}")
     if min_price is not None and max_price is not None and min_price > max_price:
         raise bad("min_price is above max_price")
     return SearchFilters(
@@ -236,6 +250,10 @@ def _search_filters(
         available=available,
         status=status_filter,
         min_rating=min_rating,
+        product_type=product_type.value if product_type else None,
+        colour_families=families,
+        collection_id=collection_id,
+        collection_clause=collection_clause,
     )
 
 
@@ -252,6 +270,9 @@ async def search_products(
     on_sale: bool | None = None,
     available: bool | None = None,
     min_rating: float | None = Query(None, ge=1, le=5),
+    product_type: ProductType | None = Query(None, alias="type"),
+    colour: list[str] = Query([]),
+    collection: UUID | None = None,
     sort: Literal["relevance", "newest", "price_asc", "price_desc", "rating"] = "relevance",
     facets: bool = False,
     product_status: ProductStatus | None = Query(None, alias="status"),
@@ -267,10 +288,20 @@ async def search_products(
     `currency` asked for, in minor units, on the cheapest buyable variant. `min_rating` keeps products
     whose average of approved reviews is at least that (only products with enough reviews count),
     and `sort=rating` ranks by that average. The public sees live products only; `status` is admin only.
+
+    `type` keeps one product type. `colour` (repeatable, up to 4) keeps products with a buyable
+    variant in any of those colour families. `collection` searches within one collection, in the
+    collection's own order when there are no words and `sort=relevance`.
     """
     is_admin = await _optional_admin(request, db) is not None
     if product_status is not None and not is_admin:
         raise _error(status.HTTP_403_FORBIDDEN, "admin_required", "status filter is admin only")
+    collection_clause = None
+    if collection is not None:
+        try:
+            collection_clause = await service.collection_scope(db, collection)
+        except CollectionNotFoundError as exc:
+            raise _error(status.HTTP_404_NOT_FOUND, "collection_not_found", str(exc)) from exc
     try:
         filters = _search_filters(
             tag,
@@ -281,6 +312,10 @@ async def search_products(
             available,
             product_status if is_admin else ProductStatus.ACTIVE,
             min_rating,
+            product_type,
+            colour,
+            collection,
+            collection_clause,
         )
         result = await search_service.search(
             db,
@@ -321,11 +356,13 @@ async def suggest_products(
     request: Request,
     q: str = Query("", max_length=200),
     db: AsyncSession = Depends(get_db),
+    fx: _Fx = Depends(storefront_currency),
 ):
-    """As-you-type suggestions: live products whose title or tags contain the text, and
-    popular searches that start with it. Nothing is counted or remembered."""
+    """As-you-type suggestions: live products whose title or tags contain the text, with their
+    first picture and "from" price in `currency`, and popular searches that start with it. With
+    no text, the most searched terms (and no products). Nothing is counted or remembered."""
     _ = request
-    return await search_service.suggest(db, q)
+    return await search_service.suggest(db, q, fx.currency, fx.rate)
 
 
 @router.get("/search/insights", response_model=SearchInsightsResponse)

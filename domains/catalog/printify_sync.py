@@ -31,6 +31,12 @@ from domains.catalog import image_service, rules
 from domains.catalog import repository as catalog_repo
 from domains.catalog.errors import ProviderPayloadError, SkuConflictError
 from domains.catalog.models import Product, ProductImage, Variant
+from domains.catalog.product_types import (
+    ProductTypeSource,
+    canonical_option_name,
+    classify_blueprint,
+)
+from shared.colour_family import colour_family
 from shared.fx import FxRate
 
 METAFIELDS_VERSION = 1
@@ -73,7 +79,7 @@ def normalize_options(raw_options: list[dict]) -> tuple[list[dict], dict[int, tu
     public: list[dict] = []
     by_value: dict[int, tuple[str, str]] = {}
     for option in raw_options or []:
-        name = str(option.get("name", ""))
+        name = canonical_option_name(str(option.get("name", "")), str(option.get("type", "")))
         values = []
         for value in option.get("values", []) or []:
             if not isinstance(value, dict) or value.get("id") is None:
@@ -156,9 +162,21 @@ def print_artwork(raw: dict) -> list[dict]:
     return [out[p] for p in sorted(out)]
 
 
-def normalize_product(raw: dict, size_guide: dict | None) -> dict:
-    """Pure: Printify product JSON → normalized plan (no DB touched)."""
+def normalize_product(
+    raw: dict, size_guide: dict | None, blueprint_title: str | None = None
+) -> dict:
+    """Pure: Printify product JSON → normalized plan (no DB touched).
+
+    `blueprint_title` is the supplier catalog's name for the blank ("Ceramic Mug 11oz"); the
+    product type is read from it. None when it could not be fetched."""
     options, by_value = normalize_options(raw.get("options", []) or [])
+    hex_of = {
+        val["title"]: val["hex"]
+        for o in options
+        if o["name"] == "Color"
+        for val in o["values"]
+        if val.get("hex")
+    }
     economy_eligible = bool(raw.get("is_economy_shipping_eligible", False))
     variants = []
     for v in raw.get("variants", []) or []:
@@ -183,6 +201,7 @@ def normalize_product(raw: dict, size_guide: dict | None) -> dict:
                 "express_eligible": bool(v.get("is_printify_express_eligible", False)),
                 "economy_eligible": economy_eligible,
                 "options": resolved,
+                "colour_family": colour_family(hex_of.get(resolved.get("Color", ""))),
             }
         )
     images = []
@@ -204,6 +223,8 @@ def normalize_product(raw: dict, size_guide: dict | None) -> dict:
         "title": str(raw.get("title", "")),
         "description_clean": description_clean(str(raw.get("description", "") or "")),
         "blueprint_id": raw.get("blueprint_id"),
+        "blueprint_title": blueprint_title,
+        "product_type": _type_value(blueprint_title),
         "print_provider_id": raw.get("print_provider_id"),
         "shop_id": raw.get("shop_id"),
         "handle": str(external.get("handle", "") or ""),
@@ -228,6 +249,17 @@ def normalize_product(raw: dict, size_guide: dict | None) -> dict:
     }
 
 
+def _type_value(blueprint_title: str | None) -> str | None:
+    found = classify_blueprint(blueprint_title)
+    return found.value if found else None
+
+
+def with_blueprint_title(norm: dict, title: str | None) -> dict:
+    """The plan read with this blueprint title. A refresh whose blueprint lookup failed passes
+    the title stored by the last good sync, so one failed call never clears a product's type."""
+    return {**norm, "blueprint_title": title, "product_type": _type_value(title)}
+
+
 def _hashable_norm(norm: dict) -> dict:
     # Everything a refresh may write or act on belongs here: a field missing
     # from the hash makes "unchanged" lie about it (a provider-side delete or a
@@ -242,6 +274,10 @@ def _hashable_norm(norm: dict) -> dict:
         # Bumped when image rows gained the variants they apply to: it makes the next refresh
         # of every product rewrite its images once, which is how existing products backfill.
         "image_links": 1,
+        # Bumped when the sync began storing the product type, canonical option names and
+        # colour families from the same payload: one full refresh per product backfills them.
+        "taxonomy": 1,
+        "product_type": norm["product_type"],
         "visible": norm["visible"],
         "is_deleted": norm["is_deleted"],
         "is_locked": norm["is_locked"],
@@ -305,6 +341,7 @@ def _metafields(norm: dict, previous: dict | None, now: str) -> dict:
         "provider": {
             "printify_product_id": norm["printify_product_id"],
             "blueprint_id": norm["blueprint_id"],
+            "blueprint_title": norm["blueprint_title"],
             "print_provider_id": norm["print_provider_id"],
             "shop_id": norm["shop_id"],
             "handle": norm["handle"],
@@ -443,6 +480,7 @@ def present_public(product: Product, rate: FxRate | None = None, currency: str =
         "title": product.title,
         "description": product.description,
         "status": product.status.value,
+        "product_type": product.product_type,
         "rating_avg": None if product.rating_avg is None else float(product.rating_avg),
         "rating_count": product.rating_count or 0,
         "options": options,
@@ -562,13 +600,14 @@ async def import_printify_product(
     raw: dict,
     size_guide: dict | None,
     *,
+    blueprint_title: str | None = None,
     mirror_images: bool = False,
     fetch_artwork: bool = False,
 ) -> tuple[Product, dict]:
     """Create a product from Printify JSON. Raises SkuConflictError."""
     from domains.catalog.errors import SkuConflictError
 
-    norm = normalize_product(raw, size_guide)
+    norm = normalize_product(raw, size_guide, blueprint_title)
     _assert_importable(norm)
     slug = slug_for(norm["title"])
     enabled = [v for v in norm["variants"] if v["is_enabled"]]
@@ -598,6 +637,8 @@ async def import_printify_product(
         title=norm["title"],
         description=norm["description_clean"],
         metafields=meta,
+        product_type=norm["product_type"],
+        product_type_source=ProductTypeSource.AUTO.value,
     )
     db.add(product)
     await db.flush()
@@ -617,6 +658,7 @@ async def import_printify_product(
                     "provider_price_minor": v["price_minor"],
                     "express_eligible": v["express_eligible"],
                     "economy_eligible": v["economy_eligible"],
+                    "colour_family": v["colour_family"],
                     "is_default": v["is_default"],
                     "provider_enabled": True,
                     "provider_available": v["is_available"],
@@ -821,11 +863,15 @@ async def apply_content_sync(
     raw: dict,
     size_guide: dict | None,
     *,
+    blueprint_title: str | None = None,
     mirror_images: bool = False,
     fetch_artwork: bool = False,
 ) -> dict:
     """Content sync: write ONLY changed rows. Returns a report dict."""
-    norm = normalize_product(raw, size_guide)
+    norm = normalize_product(raw, size_guide, blueprint_title)
+    if blueprint_title is None:
+        stored = ((product.metafields or {}).get("provider", {}) or {}).get("blueprint_title")
+        norm = with_blueprint_title(norm, stored if isinstance(stored, str) else None)
     prev_sync = (product.metafields or {}).get("sync", {}) or {}
     provider_deleted = norm["is_deleted"]
     hash_matches = prev_sync.get("last_content_hash") == content_hash(_hashable_norm(norm))
@@ -903,6 +949,7 @@ async def apply_content_sync(
                         "provider_price_minor": v["price_minor"],
                         "express_eligible": v["express_eligible"],
                         "economy_eligible": v["economy_eligible"],
+                        "colour_family": v["colour_family"],
                         "is_default": v["is_default"],
                         "provider_enabled": True,
                         "provider_available": v["is_available"],
@@ -924,14 +971,17 @@ async def apply_content_sync(
             "provider_price_minor": v["price_minor"],
             "express_eligible": v["express_eligible"],
             "economy_eligible": v["economy_eligible"],
+            "colour_family": v["colour_family"],
         }
         if manage_price:
             patch["price_minor"] = None  # marker: handled below, not stored
-        changed = any(attrs.get(k) != val for k, val in patch.items() if val is not None)
+        # None marks the price only; a colour that has no family is stored as None.
+        keep = {k: val for k, val in patch.items() if val is not None or k == "colour_family"}
+        changed = any(attrs.get(k) != val for k, val in keep.items())
         title_changed = existing.title != v["title"]
         price_changed = manage_price and existing.price_minor != v["price_minor"]
         if changed or title_changed or price_changed:
-            attrs.update({k: val for k, val in patch.items() if val is not None})
+            attrs.update(keep)
             existing.attributes = attrs
             if title_changed:
                 existing.title = v["title"]
@@ -960,6 +1010,8 @@ async def apply_content_sync(
     )
     meta["sync"] = sync
     product.metafields = meta
+    if product.product_type_source != ProductTypeSource.MANUAL.value:
+        product.product_type = norm["product_type"]
     await catalog_repo.save(db, product)
     await db.refresh(product, attribute_names=["variants", "images"])
     await _ensure_maps(db, product, norm)

@@ -313,6 +313,24 @@ async def cancel_after_route(
     return fulfillment
 
 
+async def _blueprint_enrichment(adapter, raw: dict) -> tuple[dict | None, str | None]:
+    """The size guide and the blueprint title for a supplier product, each None when its call
+    fails: both enrich the sync, and the product still syncs without them (a refresh then keeps
+    the blueprint title it stored last time, so the product type survives)."""
+    blueprint_id = raw.get("blueprint_id")
+    if not isinstance(blueprint_id, int):
+        return None, None
+    try:
+        size_guide = await adapter.get_size_guide(blueprint_id=blueprint_id)
+    except Exception:  # noqa: BLE001 (the guide is enrichment; the sync survives without it)
+        size_guide = None
+    try:
+        title = (await adapter.get_blueprint(blueprint_id=blueprint_id)).get("title")
+    except Exception:  # noqa: BLE001 (the type is enrichment too)
+        title = None
+    return size_guide, title if isinstance(title, str) and title.strip() else None
+
+
 async def printify_import(
     db: AsyncSession,
     printify_product_id: str,
@@ -336,14 +354,14 @@ async def printify_import(
     raw = await adapter.get_shop_product(printify_product_id=printify_product_id)
     if not raw.get("id"):
         raise ProductNotFoundError(printify_product_id)
-    size_guide: dict | None = None
-    if isinstance(raw.get("blueprint_id"), int):
-        try:
-            size_guide = await adapter.get_size_guide(blueprint_id=raw["blueprint_id"])
-        except Exception:  # noqa: BLE001 — guide is enrichment; sync survives without it
-            size_guide = None
+    size_guide, blueprint_title = await _blueprint_enrichment(adapter, raw)
     product, report = await printify_sync.import_printify_product(
-        db, raw, size_guide, mirror_images=mirror_images, fetch_artwork=fetch_artwork
+        db,
+        raw,
+        size_guide,
+        blueprint_title=blueprint_title,
+        mirror_images=mirror_images,
+        fetch_artwork=fetch_artwork,
     )
     await _availability_pass(db, product, raw)
     return product, report
@@ -373,17 +391,18 @@ async def printify_refresh(
         raise ValueError("product is not linked to Printify")
     adapter = registry.get("printify")
     raw = await adapter.get_shop_product(printify_product_id=str(pid))
-    size_guide: dict | None = None
-    if isinstance(raw.get("blueprint_id"), int):
-        try:
-            size_guide = await adapter.get_size_guide(blueprint_id=raw["blueprint_id"])
-        except Exception:  # noqa: BLE001
-            size_guide = None
+    size_guide, blueprint_title = await _blueprint_enrichment(adapter, raw)
     # Lock only after the provider answered: the row lock must not span HTTP calls.
     # (With mirror_images the image downloads still run under it, by design.)
     product = await catalog_service.get_by_id(db, product_id, for_update=True)
     report = await printify_sync.apply_content_sync(
-        db, product, raw, size_guide, mirror_images=mirror_images, fetch_artwork=fetch_artwork
+        db,
+        product,
+        raw,
+        size_guide,
+        blueprint_title=blueprint_title,
+        mirror_images=mirror_images,
+        fetch_artwork=fetch_artwork,
     )
     return product, report
 

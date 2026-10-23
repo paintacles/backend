@@ -179,19 +179,33 @@ async def search(
     return SearchResult(query, hits.products, hits.total, hits.fuzzy, suggestion, facets)
 
 
-async def suggest(db: AsyncSession, raw_query: str | None) -> dict:
+async def suggest(
+    db: AsyncSession, raw_query: str | None, currency: str = "USD", rate: FxRate | None = None
+) -> dict:
+    """Products and popular searches for the text typed so far. Each product carries its first
+    picture and its "from" price in `currency`, built by the same storefront view every product
+    read uses, so the price in a suggestion is the price on the product page."""
+    from domains.catalog.printify_sync import present_public
+
     query = search_query.normalize(raw_query)
     products = await search_repository.suggest_products(db, query, SUGGEST_LIMIT)
     since = search_repository.today() - timedelta(days=POPULAR_WINDOW_DAYS - 1)
     queries = await search_repository.popular_terms(db, query, since, 5)
-    return {
-        "query": query,
-        "queries": queries,
-        "products": [
-            {"title": title, "slug": slug, "handle": make_handle(slug, uid)}
-            for title, slug, uid in products
-        ],
-    }
+    shown = rate if _rate_usable(currency, rate) else None
+    rows = []
+    for product in products:
+        view = present_public(product, shown, currency)
+        rows.append(
+            {
+                "title": product.title,
+                "slug": product.slug,
+                "handle": make_handle(product.slug, product.uid),
+                "product_type": product.product_type,
+                "image": view["images"][0] if view["images"] else None,
+                "price_from_minor": view["price_from_minor"],
+            }
+        )
+    return {"query": query, "currency": currency, "queries": queries, "products": rows}
 
 
 async def insights(db: AsyncSession, days: int, limit: int, min_count: int) -> dict:

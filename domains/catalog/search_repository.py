@@ -6,7 +6,7 @@ compiler, so "tag = summer" means the same thing in a search filter and in a col
 """
 
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 
 import sqlalchemy as sa
@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.config import review_filter_min_count
 from domains.catalog import collection_rules, search_query, search_synonyms
-from domains.catalog.models import Product, ProductStatus, SearchTerm, Variant
+from domains.catalog.models import CollectionMember, Product, ProductStatus, SearchTerm, Variant
 from domains.catalog.repository import _DETAIL
 from domains.catalog.schemas import CollectionRule
 
@@ -44,6 +44,13 @@ class SearchFilters:
     # At least this average, counting only products with enough approved reviews for the average
     # to mean something (REVIEW_FILTER_MIN_COUNT): a lone five-star review does not qualify.
     min_rating: float | None = None
+    product_type: str | None = None  # one ProductType value
+    # Any of these families (OR among them): "red or navy", which option filters (AND) cannot say.
+    colour_families: tuple[str, ...] = ()
+    # Limit to one collection: its id (for the collection's own order) and the clause that says
+    # who is in it (`catalog.service.membership_clause`, the definition a collection read uses).
+    collection_id: uuid.UUID | None = None
+    collection_clause: sa.ColumnElement[bool] | None = field(default=None, compare=False)
 
     def rule(self) -> CollectionRule | None:
         conditions = [{"field": "tag", "op": "equals", "value": t} for t in self.tags]
@@ -83,6 +90,12 @@ def _where(
     clauses: list[sa.ColumnElement[bool]] = []
     if filters.status is not None:
         clauses.append(Product.status == filters.status)
+    if filters.product_type is not None:
+        clauses.append(Product.product_type == filters.product_type)
+    if filters.colour_families:
+        clauses.append(_has_colour_family(filters.colour_families))
+    if filters.collection_clause is not None:
+        clauses.append(filters.collection_clause)
     rule = filters.rule()
     if rule is not None:
         clauses.append(collection_rules.sql_clause(rule, dialect))
@@ -103,8 +116,36 @@ def _where(
     return clauses
 
 
-def _order(dialect: str, query: str, sort: str, *, fuzzy: bool) -> list[sa.ColumnElement]:
+def _colour_family() -> sa.ColumnElement[str]:
+    return Variant.attributes["colour_family"].as_string()
+
+
+def _has_colour_family(families: tuple[str, ...]) -> sa.ColumnElement[bool]:
+    """Some variant that can be bought now comes in one of these families; a sold-out colour
+    does not count, the same rule the option filters follow."""
+    return sa.exists().where(
+        Variant.product_id == Product.id,
+        collection_rules.sellable_flags(),
+        _colour_family().in_(families),
+    )
+
+
+def _order(
+    dialect: str, query: str, sort: str, *, fuzzy: bool, collection_id: uuid.UUID | None = None
+) -> list[sa.ColumnElement]:
     newest = [Product.created_at.desc(), Product.id.desc()]
+    if collection_id is not None and sort == "relevance" and not query:
+        # A collection browsed without words keeps the owner's order: pinned members by
+        # position, then what its rule adds, newest first (what the collection read shows).
+        pinned_at = (
+            select(CollectionMember.position)
+            .where(
+                CollectionMember.collection_id == collection_id,
+                CollectionMember.product_id == Product.id,
+            )
+            .scalar_subquery()
+        )
+        return [pinned_at.asc().nulls_last(), *newest]
     if sort == "price_asc":
         return [collection_rules.lowest_sellable_price().asc().nulls_last(), *newest]
     if sort == "price_desc":
@@ -162,14 +203,22 @@ async def search(
     dialect = _dialect(db)
     where = _where(dialect, query, filters, fuzzy=False)
     products, total = await _page(
-        db, where, _order(dialect, query, sort, fuzzy=False), limit, offset
+        db,
+        where,
+        _order(dialect, query, sort, fuzzy=False, collection_id=filters.collection_id),
+        limit,
+        offset,
     )
     if total or not query or dialect != "postgresql":
         return Hits(products, total, False)
     await db.execute(search_query.set_fuzzy_threshold())
     where = _where(dialect, query, filters, fuzzy=True)
     products, total = await _page(
-        db, where, _order(dialect, query, sort, fuzzy=True), limit, offset
+        db,
+        where,
+        _order(dialect, query, sort, fuzzy=True, collection_id=filters.collection_id),
+        limit,
+        offset,
     )
     return Hits(products, total, total > 0)
 
@@ -212,14 +261,51 @@ async def facets(db: AsyncSession, query: str, filters: SearchFilters, *, fuzzy:
     ).one()
     total = await db.scalar(select(func.count()).select_from(matched.subquery())) or 0
 
+    # Each of these is counted without its own filter, so the shopper sees what choosing another
+    # type or adding a colour would give, not only the one already picked.
+    any_type = select(Product.id).where(
+        *_where(dialect, query, replace(filters, product_type=None), fuzzy=fuzzy)
+    )
+    any_colour = select(Product.id).where(
+        *_where(dialect, query, replace(filters, colour_families=()), fuzzy=fuzzy)
+    )
     return {
         "total": total,
         "tags": await _tag_counts(db, dialect, matched),
         "options": await _option_counts(db, dialect, matched),
+        "types": await _type_counts(db, any_type),
+        "colour_families": await _colour_family_counts(db, any_colour),
         "price_minor": {"min": low, "max": high},
         "on_sale": int(on_sale),
         "available": int(available),
     }
+
+
+async def _type_counts(db: AsyncSession, matched) -> list[dict]:
+    products = func.count(Product.id)
+    rows = await db.execute(
+        select(Product.product_type, products)
+        .where(Product.id.in_(matched), Product.product_type.is_not(None))
+        .group_by(Product.product_type)
+        .order_by(products.desc(), Product.product_type)
+    )
+    return [{"value": value, "count": count} for value, count in rows]
+
+
+async def _colour_family_counts(db: AsyncSession, matched) -> list[dict]:
+    family = _colour_family()
+    products = func.count(sa.distinct(Variant.product_id))
+    rows = await db.execute(
+        select(family, products)
+        .where(
+            Variant.product_id.in_(matched),
+            collection_rules.sellable_flags(),
+            family.is_not(None),
+        )
+        .group_by(family)
+        .order_by(products.desc(), family)
+    )
+    return [{"value": value, "count": count} for value, count in rows]
 
 
 async def _tag_counts(db: AsyncSession, dialect: str, matched) -> list[dict]:
@@ -292,9 +378,10 @@ async def _option_counts(db: AsyncSession, dialect: str, matched) -> dict[str, l
 # --- suggestions ------------------------------------------------------------------------
 
 
-async def suggest_products(db: AsyncSession, query: str, limit: int) -> list[tuple[str, str]]:
+async def suggest_products(db: AsyncSession, query: str, limit: int) -> list[Product]:
     """Live products whose title or tags contain the text, best first: title starts with it,
-    then a word starts with it, then anywhere; shorter titles lead within each."""
+    then a word starts with it, then anywhere; shorter titles lead within each. Loaded with
+    variants and images, so a suggestion can show its picture and price."""
     needle = search_synonyms.fold(query)
     if len(needle) < 2:
         return []
@@ -312,27 +399,33 @@ async def suggest_products(db: AsyncSession, query: str, limit: int) -> list[tup
         clause = text.like(f"%{escaped}%", escape="\\")
         tier = sa.case((text.like(f"{escaped}%", escape="\\"), 0), else_=2)
     rows = await db.execute(
-        select(Product.title, Product.slug, Product.uid)
+        select(Product)
+        .options(*_DETAIL)
         .where(Product.status == ProductStatus.ACTIVE, clause)
         .order_by(tier, func.length(Product.title), Product.title)
         .limit(limit)
     )
-    return [(title, slug, uid) for title, slug, uid in rows]
+    return list(rows.scalars().unique())
 
 
 async def popular_terms(db: AsyncSession, prefix: str, since: date, limit: int) -> list[str]:
     """Terms people search for that start with `prefix`, that mostly find something, and that
-    enough searches back (so a rare, possibly personal, query is never offered to others)."""
+    enough searches back (so a rare, possibly personal, query is never offered to others).
+
+    An empty prefix gives the most searched terms overall (what a search box shows before the
+    shopper types); a single character gives nothing, since almost every term would match."""
     needle = search_synonyms.fold(prefix)
-    if len(needle) < 2:
+    if len(needle) == 1:
         return []
     searches = func.sum(SearchTerm.searches)
+    starts = (
+        SearchTerm.term.like(f"{search_query._like_escape(needle)}%", escape="\\")
+        if needle
+        else sa.true()
+    )
     rows = await db.execute(
         select(SearchTerm.term)
-        .where(
-            SearchTerm.day >= since,
-            SearchTerm.term.like(f"{search_query._like_escape(needle)}%", escape="\\"),
-        )
+        .where(SearchTerm.day >= since, starts)
         .group_by(SearchTerm.term)
         .having(searches >= SUGGEST_MIN_SEARCHES, func.sum(SearchTerm.zero_results) * 2 <= searches)
         .order_by(searches.desc(), SearchTerm.term)
