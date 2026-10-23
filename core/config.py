@@ -312,8 +312,14 @@ def order_hold_minutes() -> int:
 
 def gift_reminder_hours() -> int:
     """Hours a gift order may wait for the owner, after its refund hold, before the owner is
-    reminded."""
+    reminded, and the gap between one reminder and the next while it still waits."""
     return _env_int("GIFT_REMINDER_HOURS", 6, 1, 168)
+
+
+def gift_reminder_max() -> int:
+    """How many reminders one gift order gets in all. After the last the order waits in the
+    review queue without more email."""
+    return _env_int("GIFT_REMINDER_MAX", 4, 1, 20)
 
 
 def gift_recipient_delay_hours() -> int:

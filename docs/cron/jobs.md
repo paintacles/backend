@@ -112,7 +112,8 @@ For every job: the request is `POST /internal/sync/<id>` unless stated, with `X-
   It also runs the per-gift tasks, which have no schedule of their own:
   - `gift.remind_owner`: emails the owners about a gift order still waiting for them a few hours
     after its refund hold ended (outcome `sent`, `noop`, or `skipped` when no owner address could
-    be written to).
+    be written to). While the order still waits it queues the next reminder a few hours later, up
+    to 4 in all (`GIFT_REMINDER_MAX`), then stops.
   - `gift.recipient_check_in`: sends a gift's recipient their one email a day after delivery, then
     moves their address off the order into its 90-day audit record.
   - `gift.forget_recipient_email`: moves a recipient's address that was never used off the order

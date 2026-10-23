@@ -15,7 +15,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from core.config import gift_audit_days, gift_recipient_delay_hours
+from core.config import (
+    gift_audit_days,
+    gift_recipient_delay_hours,
+    gift_reminder_hours,
+    gift_reminder_max,
+)
 from core.crypto import decrypt_field
 from core.logging import get_logger
 from domains.fulfillment import repository
@@ -380,11 +385,15 @@ async def release_order(db: AsyncSession, order_id: UUID, now: datetime | None =
 
 
 async def remind_owner_of_gift(
-    db: AsyncSession, order_id: UUID, now: datetime | None = None
+    db: AsyncSession, order_id: UUID, now: datetime | None = None, attempt: int = 1
 ) -> str:
     """Email the owners that a gift order is still waiting for them. Returns `sent`, `noop`
     when there is nothing to remind about (cancelled, refunded, already sent to print), or
-    `skipped` when no owner could be written to (every address suppressed)."""
+    `skipped` when no owner could be written to (every address suppressed).
+
+    While the order still waits, the next reminder is queued `GIFT_REMINDER_HOURS` later, up to
+    `GIFT_REMINDER_MAX` in all (`attempt` counts from 1). A reminder nobody could receive still
+    counts: an owner may be reachable by the next one."""
     from workers import dispatch
 
     now = now or datetime.now(UTC)
@@ -398,10 +407,18 @@ async def remind_owner_of_gift(
     queued = await dispatch.enqueue_staff_alert(
         db,
         kind="gift_waiting",
-        dedupe=f"gift:{order.id}:reminder",
+        dedupe=f"gift:{order.id}:reminder" + (f":{attempt}" if attempt > 1 else ""),
         order_number=order.order_number,
         hours=hours,
     )
+    if attempt < gift_reminder_max():
+        await ops_service.enqueue_once(
+            db,
+            "gift.remind_owner",
+            {"order_id": str(order.id), "attempt": attempt + 1},
+            dedupe_key=f"order:{order.id}:gift-reminder:{attempt + 1}",
+            run_at=now + timedelta(hours=gift_reminder_hours()),
+        )
     return "sent" if queued else "skipped"
 
 

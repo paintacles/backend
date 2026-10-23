@@ -137,16 +137,16 @@ async def test_receipt_email_rides_the_existing_outbox_task_in_both_modes(
 
 
 @pytest.mark.parametrize(
-    ("wrapper", "service_fn", "task_name"),
+    ("wrapper", "service_fn", "task_name", "extra"),
     [
-        ("run_release_order", "release_order", "fulfillment.release_order"),
-        ("run_gift_reminder", "remind_owner_of_gift", "gift.remind_owner"),
-        ("run_gift_check_in", "send_gift_check_in", "gift.recipient_check_in"),
-        ("run_forget_gift_email", "forget_gift_email", "gift.forget_recipient_email"),
+        ("run_release_order", "release_order", "fulfillment.release_order", {}),
+        ("run_gift_reminder", "remind_owner_of_gift", "gift.remind_owner", {"attempt": 1}),
+        ("run_gift_check_in", "send_gift_check_in", "gift.recipient_check_in", {}),
+        ("run_forget_gift_email", "forget_gift_email", "gift.forget_recipient_email", {}),
     ],
 )
 async def test_every_per_order_task_commits_or_rolls_back_dead_letters_and_reraises(
-    monkeypatch, wrapper, service_fn, task_name
+    monkeypatch, wrapper, service_fn, task_name, extra
 ):
     from uuid import uuid4
 
@@ -176,7 +176,8 @@ async def test_every_per_order_task_commits_or_rolls_back_dead_letters_and_rerai
     monkeypatch.setattr(sync, "async_session_factory", lambda: FakeFactory())
     monkeypatch.setattr(sync.ops_service, "record_failure", record_failure)
 
-    async def works(db, oid):
+    async def works(db, oid, **kw):
+        assert kw == extra
         events.append(("ran", str(oid)))
         return "done"
 
@@ -186,7 +187,7 @@ async def test_every_per_order_task_commits_or_rolls_back_dead_letters_and_rerai
 
     events.clear()
 
-    async def breaks(db, oid):
+    async def breaks(db, oid, **kw):
         raise RuntimeError("boom")
 
     monkeypatch.setattr(fulfillment_service, service_fn, breaks)
@@ -194,6 +195,6 @@ async def test_every_per_order_task_commits_or_rolls_back_dead_letters_and_rerai
         await getattr(sync, wrapper)(order_id)
     assert events == [
         "rollback",
-        ("dead_letter", task_name, order_id, "RuntimeError: boom", {"order_id": order_id}),
+        ("dead_letter", task_name, order_id, "RuntimeError: boom", {"order_id": order_id, **extra}),
         "commit",
     ]

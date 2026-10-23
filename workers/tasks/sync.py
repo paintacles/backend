@@ -335,13 +335,17 @@ printify_shipping = broker.task(task_name="sync.printify_shipping")(run_shipping
 
 
 async def _run_order_task(
-    task_name: str, fn: Callable[[AsyncSession, UUID], Awaitable[str]], order_id: str
+    task_name: str,
+    fn: Callable[..., Awaitable[str]],
+    order_id: str,
+    **extra: int,
 ) -> dict:
     """Run one per-order task in its own session: commit on success; on failure roll back,
-    record a dead letter under `task_name` and re-raise so the outbox retries."""
+    record a dead letter under `task_name` and re-raise so the outbox retries. `extra` is a
+    task's own counters (a reminder's `attempt`): passed to `fn` and kept in the dead letter."""
     async with async_session_factory() as session:
         try:
-            outcome = await fn(session, UUID(order_id))
+            outcome = await fn(session, UUID(order_id), **extra)
             await session.commit()
             return {"order_id": order_id, "outcome": outcome}
         except Exception as exc:
@@ -351,7 +355,7 @@ async def _run_order_task(
                 task_name,
                 order_id,
                 f"{type(exc).__name__}: {exc}",
-                {"order_id": order_id},
+                {"order_id": order_id, **extra},
             )
             await session.commit()
             raise
@@ -368,10 +372,14 @@ async def run_release_order(order_id: str) -> dict:
 release_order = broker.task(task_name="fulfillment.release_order")(run_release_order)
 
 
-async def run_gift_reminder(order_id: str) -> dict:
-    """Remind the owners that one gift order is still waiting for them (own session)."""
+async def run_gift_reminder(order_id: str, attempt: int = 1) -> dict:
+    """Remind the owners that one gift order is still waiting for them (own session). While it
+    still waits, the service queues the next reminder; `attempt` says which one this is."""
     return await _run_order_task(
-        "gift.remind_owner", fulfillment_service.remind_owner_of_gift, order_id
+        "gift.remind_owner",
+        fulfillment_service.remind_owner_of_gift,
+        order_id,
+        attempt=attempt,
     )
 
 

@@ -1169,6 +1169,11 @@ Every route-specific code this domain returns, with the routes that can return i
 ### 2026-10-23 NON-BREAKING
 
 **Changed**
+- A gift order still waiting for the owner is reminded again every `GIFT_REMINDER_HOURS` (6), up to
+  `GIFT_REMINDER_MAX` (new, default 4) reminders in all, instead of once. The `gift.remind_owner`
+  payload gains an optional `attempt`.
+- `gift_recipient_records.reason` is constrained to `sent`, `suppressed`, `cancelled`, `refunded` or
+  `expired`.
 - `gift.forget_recipient_email` is queued when the order is placed (only for an order with a
   recipient email), not at payment, so an order that is never paid is covered too.
 - `POST /internal/sync/abandon-carts` also clears the gift details of idle carts with no items. The
@@ -1355,6 +1360,16 @@ and the wait, never the message or the customer). The run answers `sent`, `noop`
 about) or `skipped` when no owner could be written to (every address suppressed); a skipped alert is
 logged as `notify.staff_alert_lost`. It rides the same `/internal/tasks/pull`, so there is no separate
 schedule. A failed run is a dead letter `gift.remind_owner`.
+
+While the order is still waiting, each run (`sent` or `skipped`) queues the next reminder
+`GIFT_REMINDER_HOURS` later, as a new `gift.remind_owner` row with payload
+`{"order_id", "attempt"}` (the first row has no `attempt`, read as 1) and dedupe key
+`order:{id}:gift-reminder:{attempt}`. Each reminder is its own email (the first keeps the key
+`admin:gift:{id}:reminder:{admin}`, the later ones `admin:gift:{id}:reminder:{attempt}:{admin}`), so
+the sender does not collapse them into the first. There are at most
+`GIFT_REMINDER_MAX` reminders (default 4, so over a day with the defaults); after the last, the order
+waits in the review queue (`gift_awaiting_owner`) with no more email. A `noop` (sent, cancelled or
+refunded meanwhile) queues nothing.
 
 Two more per-gift tasks, both on the same `/internal/tasks/pull` with no schedule of their own, carry
 only the order id (the recipient's email address is never copied into an outbox row):
