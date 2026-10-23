@@ -1,0 +1,9 @@
+{% extends "layouts/message.html.j2" %}
+{% import "macros/ui.html.j2" as ui with context %}
+{% set eyebrow = "Admin console" %}
+{% set heading = "Authenticator switched on" %}
+{% block body %}
+{% call ui.paragraph() %}Hi {{ name }},{% endcall %}
+{% call ui.paragraph() %}The authenticator is now on for your admin account. Signing in asks for a code from your app as well as your password. Keep your backup codes somewhere safe.{% endcall %}
+{% call ui.paragraph() %}If this was not you, change your password and tell an owner right away.{% endcall %}
+{% endblock %}

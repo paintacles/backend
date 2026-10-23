@@ -207,7 +207,30 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 
 **Notes**
 
-Product events (`product:publish:*`) carry no order: `succeeded` queues a refresh of the linked product, other product topics are only recorded.
+Product events (`product:publish:*`) carry no order. `started` queues Printify's
+publish handshake and answers `202` at once (per Printify's channel contract,
+publishing locks the listing until the channel reports the outcome, and mirroring a
+new product can take longer than Printify waits for a webhook answer). One
+`sync.printify_publish` outbox row is queued per product, however many deliveries
+arrive; the task runner (`/internal/tasks/pull` every minute, or the worker relay)
+mirrors the product into the storefront — a product not present yet is imported
+(content + availability + artwork in one pass) — then activates it locally (through
+the catalog's own sellability gates) and confirms the publish to Printify with the
+storefront listing reference (`{id, handle}`), usually within a minute or two. A product that cannot be mirrored
+(import rejected, e.g. a bad or colliding payload) or is not sellable, or archived
+locally, is refused to Printify with `publishing_failed.json` and a reason, and a
+`publish_handshake` sync warning is raised for admin action. An unexpected error of
+ours during the handshake is treated the same way (logged with its traceback, partial
+writes rolled back, `publishing_failed.json` with `channel error: <ExceptionType>`, a
+warning). A Printify or network failure in the task decides nothing: the task is
+queued again after 1, 2, 4 and 8 minutes (or Printify's `Retry-After`) and
+dead-letters after the fifth attempt. `succeeded` queues a refresh of the linked
+product, other product topics are only recorded.
+
+A redelivery that arrives while the first delivery of the same event is still being
+processed answers `202` with `"note": "duplicate acknowledged"`, like any other
+duplicate (it used to collide with the first on the event's unique key and answer
+`500`; Printify blocks a webhook after three failed deliveries).
 
 ### POST /brevo/{token}
 
@@ -661,10 +684,28 @@ use the parsed event, not the stored copy). A request body over 256 KiB is refus
 Claims (`defect`/`lost`) open automatically on matching refunds and carry
 evidence refs for the provider ticket.
 
-Printify product events (`product:publish:*`) carry no order: `succeeded`
-enqueues a `sync.printify_refresh` outbox row for the linked local product
-(executed by the route pull / worker relay; no-op when the hash matches),
-all other product topics record-only.
+Printify product events (`product:publish:*`) carry no order. `started` closes
+Printify's publish handshake the way the channel contract requires: publish locks
+the listing until this channel reports the outcome. The webhook answers `202` at
+once and queues one `sync.printify_publish` outbox row per product (dedupe key
+`printify-publish:<printify product id>`); the task runner does the rest. Unknown
+product → mirrored (imported, content + availability + artwork), then activated through
+the storefront's sellability gates and confirmed with `publishing_succeeded.json`
+storefront `{id, handle}`. Known product → content-refreshed first (unchanged
+content hash short-circuits; the refresh also repairs store-side state an older
+import left behind, notably provider maps whose print files were never wired),
+then activated the same way. Not mirrorable (import rejected) / not refreshable
+(refresh rejected) / not sellable / archived locally →
+`publishing_failed.json` with a reason, plus a `publish_handshake` sync warning
+so an admin sees the refusal. An unexpected error of ours (a bug, a bad local state)
+is refused the same way with reason `channel error: <ExceptionType>`, after its
+partial writes are rolled back. A Printify/network failure decides nothing: the task
+re-queues itself with backoff (1, 2, 4, 8 minutes, or Printify's `Retry-After`) and
+dead-letters after five attempts. A redelivery that loses the race to record the
+event answers `202 duplicate acknowledged`, never `500`.
+`succeeded` enqueues a `sync.printify_refresh` outbox row for the linked local product
+(executed by the route pull / worker relay; no-op when the hash matches). All other
+product topics record-only.
 
 ### Flutterwave (payments)
 

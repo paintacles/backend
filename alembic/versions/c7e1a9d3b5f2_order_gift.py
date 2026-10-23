@@ -3,9 +3,9 @@
 Gift details on the cart and the order: a flag, the card message, the recipient's name and
 the recipient's email (encrypted, kept only until it has been used).
 
-Revision ID: z9b8c7d6e5f4
-Revises: y8a7b6c5d4e3
-Create Date: 2026-10-21 12:00:00.000000
+Revision ID: c7e1a9d3b5f2
+Revises: a1b2c3d4e5f6
+Create Date: 2026-10-22 11:00:00.000000
 
 """
 from collections.abc import Sequence
@@ -14,8 +14,8 @@ from alembic import op
 import sqlalchemy as sa
 
 
-revision: str = 'z9b8c7d6e5f4'
-down_revision: str | Sequence[str] | None = 'y8a7b6c5d4e3'
+revision: str = 'c7e1a9d3b5f2'
+down_revision: str | Sequence[str] | None = 'a1b2c3d4e5f6'
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

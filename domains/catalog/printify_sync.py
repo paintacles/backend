@@ -24,6 +24,7 @@ import re
 from datetime import UTC, datetime
 from uuid import UUID
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domains.catalog import image_service, rules
@@ -33,7 +34,6 @@ from domains.catalog.models import Product, ProductImage, Variant
 from shared.fx import FxRate
 
 METAFIELDS_VERSION = 1
-MAX_SYNC_IMAGES = 30
 POD_AVAILABLE_QTY = 999
 
 _SIZE_GUIDE_TABLE_RE = re.compile(
@@ -92,8 +92,12 @@ def print_positions_by_variant(raw: dict) -> dict[str, list[str]]:
     """variant id -> the print positions (front, back, ...) the product prints on.
 
     Printify groups variants per print area; a variant's positions are the
-    placeholder positions of the first group that lists it. Order is preserved
-    because an order maps its files onto these positions in sequence.
+    placeholder positions of the first group that lists it. Only positions that
+    actually carry a printable file count: a placeholder without an image is an
+    unused surface, and one whose layers are text only cannot be ordered at all
+    (order print areas take image URLs, and text has no file). Orders map their
+    files onto the positions in sequence, so a position whose file cannot be
+    sent would pair the next file with the wrong surface. Order is preserved.
     """
     out: dict[str, list[str]] = {}
     for area in raw.get("print_areas", []) or []:
@@ -102,7 +106,13 @@ def print_positions_by_variant(raw: dict) -> dict[str, list[str]]:
         positions: list[str] = []
         for placeholder in area.get("placeholders", []) or []:
             pos = placeholder.get("position") if isinstance(placeholder, dict) else None
-            if isinstance(pos, str) and pos and pos not in positions:
+            if not (isinstance(pos, str) and pos and pos not in positions):
+                continue
+            has_file = any(
+                isinstance(img, dict) and img.get("id") and str(img.get("src", "")).strip()
+                for img in placeholder.get("images") or []
+            )
+            if has_file:
                 positions.append(pos)
         for vid in area.get("variant_ids", []) or []:
             out.setdefault(str(vid), positions)
@@ -229,6 +239,9 @@ def _hashable_norm(norm: dict) -> dict:
         "size_guide": norm["size_guide"],
         "variants": norm["variants"],
         "images": norm["images"],
+        # Bumped when image rows gained the variants they apply to: it makes the next refresh
+        # of every product rewrite its images once, which is how existing products backfill.
+        "image_links": 1,
         "visible": norm["visible"],
         "is_deleted": norm["is_deleted"],
         "is_locked": norm["is_locked"],
@@ -281,7 +294,7 @@ def _pick_sync_images(images: list[dict]) -> list[dict]:
         pos = {"front": 0, "back": 1}.get(img["position"], 2)
         return (0 if img["is_default"] else 1, pos)
 
-    return sorted(images, key=rank)[:MAX_SYNC_IMAGES]
+    return sorted(images, key=rank)
 
 
 def _metafields(norm: dict, previous: dict | None, now: str) -> dict:
@@ -339,6 +352,40 @@ def _below_cost_count(product: Product) -> int:
 def _variant_options(variant: Variant) -> dict:
     opts = (variant.attributes or {}).get("options", {})
     return opts if isinstance(opts, dict) else {}
+
+
+def _public_images(product: Product, listed: list[Variant]) -> list[dict]:
+    """The storefront's pictures, each with the listed variants it is for.
+
+    A picture the supplier made for variants that are all unlisted is left out: with no
+    variant left it would read as shared and show on every colour. A picture the supplier
+    never tied to a variant (an owner upload) is shared and keeps an empty list."""
+    by_provider = {
+        str((v.attributes or {}).get("provider_variant_id")): v.id
+        for v in listed
+        if (v.attributes or {}).get("provider_variant_id")
+    }
+    listed_ids = {v.id for v in listed}
+    out = []
+    for i in product.images:
+        ids = [by_provider[p] for p in map(str, i.provider_variant_ids or []) if p in by_provider]
+        if i.variant_id in listed_ids and i.variant_id not in ids:
+            ids.append(i.variant_id)
+        if not ids and (i.provider_variant_ids or i.variant_id):
+            continue
+        out.append(
+            {
+                "url": i.url,
+                "alt": i.alt,
+                "position": i.position,
+                "width": i.width_px,
+                "height": i.height_px,
+                "renditions": list(i.renditions or []),
+                "thumbhash": i.thumbhash,
+                "variant_ids": [str(v) for v in ids],
+            }
+        )
+    return out
 
 
 def present_public(product: Product, rate: FxRate | None = None, currency: str = "USD") -> dict:
@@ -406,18 +453,7 @@ def present_public(product: Product, rate: FxRate | None = None, currency: str =
             (v["price_minor"] for v in variants if v["available"]), default=None
         ),
         "variants": sorted(variants, key=lambda v: v["position"]),
-        "images": [
-            {
-                "url": i.url,
-                "alt": i.alt,
-                "position": i.position,
-                "width": i.width_px,
-                "height": i.height_px,
-                "renditions": list(i.renditions or []),
-                "thumbhash": i.thumbhash,
-            }
-            for i in product.images
-        ],
+        "images": _public_images(product, listed),
     }
 
 
@@ -602,7 +638,13 @@ async def import_printify_product(
             except Exception:  # noqa: BLE001 — mirror is best-effort; source URL stays
                 url = img["src"]
         db.add(
-            ProductImage(product_id=product.id, url=url, alt=img["mockup_id"], position=position)
+            ProductImage(
+                product_id=product.id,
+                url=url,
+                alt=img["mockup_id"],
+                position=position,
+                provider_variant_ids=[str(i) for i in img["variant_ids"]],
+            )
         )
     await image_service.kick(db)
     meta = dict(product.metafields or {}) if isinstance(product.metafields, dict) else {}
@@ -632,6 +674,7 @@ async def import_printify_product(
     if fetch_artwork:
         report.update(await sync_artwork(db, product, norm))
         await db.refresh(product, attribute_names=["artwork_revisions"])
+    report["print_files_wired"] = await wire_print_files(db, product)
     return product, report
 
 
@@ -652,23 +695,99 @@ async def _ensure_maps(db: AsyncSession, product: Product, norm: dict) -> int:
     provider refs current. The artwork flow owns `print_files`: existing rows
     never have them overwritten, only `provider_refs` is refreshed."""
     from domains.fulfillment import repository as fulfillment_repo
+    from domains.fulfillment.models import ProviderVariantMap
 
-    created = 0
+    mapped: list[tuple[Variant, str]] = []
     for variant in product.variants:
         attrs = variant.attributes or {}
-        if attrs.get("provider") != "printify" or not attrs.get("provider_variant_id"):
-            continue
-        refs = _variant_refs(norm, attrs["provider_variant_id"])
-        existing = await fulfillment_repo.get_map(db, variant.id, "printify")
-        if existing is None:
-            await fulfillment_repo.upsert_map(
-                db, variant.id, "printify", attrs["provider_variant_id"], {"urls": []}, refs
+        if attrs.get("provider") == "printify" and attrs.get("provider_variant_id"):
+            mapped.append((variant, str(attrs["provider_variant_id"])))
+    # One read for every mapping and one flush for every write. A lookup, an insert and a
+    # refresh per variant made a 91-variant publish run past Printify's webhook timeout.
+    existing = {
+        row.variant_id: row
+        for row in await fulfillment_repo.list_maps(db, [variant.id for variant, _ in mapped])
+        if row.provider == "printify"
+    }
+    created = 0
+    for variant, provider_variant_id in mapped:
+        refs = _variant_refs(norm, provider_variant_id)
+        row = existing.get(variant.id)
+        if row is None:
+            db.add(
+                ProviderVariantMap(
+                    variant_id=variant.id,
+                    provider="printify",
+                    provider_variant_id=provider_variant_id,
+                    print_files={"urls": []},
+                    provider_refs=refs,
+                )
             )
             created += 1
-        else:
-            await fulfillment_repo.set_refs(db, existing, refs)
+        elif (row.provider_refs or {}) != refs:
+            row.provider_refs = refs
+    await db.flush()
     await _queue_shipping_sync(db, norm)
     return created
+
+
+async def wire_print_files(db: AsyncSession, product: Product) -> int:
+    """Fill the print files a product's printify maps still miss, from stored artwork.
+
+    Maps are created with no files (`_ensure_maps`), and nothing else ever wrote
+    them, so a freshly mirrored product could never pass the sellability gate
+    ("no provider mapping with print files") until an operator set them by hand.
+    For each still-empty map, the product's current file at each of the map's
+    print positions becomes the map's file list, in positions order — order
+    lines zip files onto positions in sequence. A position whose design has not
+    been fetched (or that carries only text layers, which hold no file) leaves
+    the whole map unwired: the readiness gate then refuses with its truthful
+    reason, and a later refresh wires it once the file arrives.
+
+    Never overwrites: an operator-written mapping is not the sync's to change.
+    """
+    from domains.catalog import artwork_service
+    from domains.fulfillment import repository as fulfillment_repo
+    from shared.storage import r2
+    from shared.storage.errors import StorageUnavailableError
+
+    # Variant ids come from a query, not the relationship: the caller may have
+    # refreshed the product, which expires relationships and a lazy load here
+    # would run outside greenlet context.
+    result = await db.execute(select(Variant.id).where(Variant.product_id == product.id))
+    maps = await fulfillment_repo.list_maps(db, list(result.scalars()))
+    # Every variant prints on the same few positions: look each one's file up once.
+    current: dict[str, object] = {}
+    wired = 0
+    for map_row in maps:
+        if map_row.provider != "printify" or (map_row.print_files or {}).get("urls"):
+            continue
+        positions = (map_row.provider_refs or {}).get("print_positions") or []
+        if not positions:
+            continue
+        urls: list[str] = []
+        for position in positions:
+            placement = _placement_name(position)
+            if placement not in current:
+                current[placement] = await artwork_service.latest_for_placement(
+                    db, product.id, placement
+                )
+            asset = current[placement]
+            if asset is None:
+                urls = []  # cannot order a surface whose file we do not hold
+                break
+            try:
+                urls.append(r2.public_url(asset.storage_key))
+            except StorageUnavailableError:
+                urls = []  # storage unpublished: leave the gate to speak for it
+                break
+        if not urls:
+            continue
+        map_row.print_files = {"urls": urls}
+        wired += 1
+    if wired:
+        await db.flush()
+    return wired
 
 
 async def _queue_shipping_sync(db: AsyncSession, norm: dict) -> None:
@@ -734,6 +853,7 @@ async def apply_content_sync(
             "images_reconciled": 0,
             "below_cost": below_cost,
             "warnings": [],
+            "print_files_wired": await wire_print_files(db, product),
         }
     manage_price = bool(prev_sync.get("manage_price", False))
     by_pid = _variant_by_provider_id(product)
@@ -855,6 +975,7 @@ async def apply_content_sync(
     if fetch_artwork and not provider_deleted:
         report.update(await sync_artwork(db, product, norm))
         await db.refresh(product, attribute_names=["artwork_revisions"])
+    report["print_files_wired"] = await wire_print_files(db, product)
     from domains.catalog import highlight_service
 
     # A sync can retire every variant (or the provider can delete the product): a highlighted
@@ -885,6 +1006,7 @@ async def _reconcile_images(
     touched = 0
     for position, img in enumerate(picked):
         row = by_mock.get(img["mockup_id"])
+        linked = [str(i) for i in img["variant_ids"]]
         if row is None:
             url = img["src"]
             if mirror_images:
@@ -895,7 +1017,11 @@ async def _reconcile_images(
                     url = img["src"]
             db.add(
                 ProductImage(
-                    product_id=product.id, url=url, alt=img["mockup_id"], position=position
+                    product_id=product.id,
+                    url=url,
+                    alt=img["mockup_id"],
+                    position=position,
+                    provider_variant_ids=linked,
                 )
             )
             touched += 1
@@ -913,9 +1039,14 @@ async def _reconcile_images(
         if row.position != position:
             row.position = position
             touched += 1
+        if list(row.provider_variant_ids or []) != linked:
+            row.provider_variant_ids = linked
+            touched += 1
     for row in managed:
         if (row.alt or "") not in set(wanted):
-            await db.delete(row)
+            # Through the collection (delete-orphan), not db.delete(): a deleted row left in
+            # `product.images` makes the product's next save cascade onto it and fail.
+            product.images.remove(row)
             touched += 1
     if touched:
         await db.flush()

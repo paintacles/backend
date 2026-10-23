@@ -1,11 +1,9 @@
 {% extends "layouts/message.html.j2" %}
 {% import "macros/ui.html.j2" as ui with context %}
 {% set eyebrow = "Admin console" %}
-{% set heading = "Authenticator reset" %}
-{% set action_label = "Set up authenticator" %}
-{% set action_url = link|safe_url %}
+{% set heading = "Authenticator switched off" %}
 {% block body %}
 {% call ui.paragraph() %}Hi {{ name }},{% endcall %}
-{% call ui.paragraph() %}An owner reset your authenticator and signed you out. Open the link, confirm your password and add the new secret to your app. The link works for {{ valid_hours }} hours and only once.{% endcall %}
+{% call ui.paragraph() %}An owner switched off your authenticator and signed you out. Sign in with your email and password; you can set the authenticator up again from your profile.{% endcall %}
 {% call ui.paragraph() %}If you did not expect this, tell an owner.{% endcall %}
 {% endblock %}

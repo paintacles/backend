@@ -27,8 +27,8 @@ from domains.notify.samples import SAMPLE_CONTEXTS
 # -- the registry ---------------------------------------------------------------------------------
 
 
-def test_there_are_thirty_seven_templates_and_each_is_described():
-    assert len(TEMPLATES) == 37
+def test_there_are_thirty_nine_templates_and_each_is_described():
+    assert len(TEMPLATES) == 39
     assert set(TEMPLATES) == set(TEMPLATE_META) == set(SAMPLE_CONTEXTS)
 
 
@@ -136,7 +136,9 @@ SUBJECTS = {
     "account_data_exported": "Your data was downloaded",
     "account_deleted": "Your Paintacles account was deleted",
     "admin_invite": "You are invited to the Paintacles admin console",
-    "admin_mfa_reset": "Set up your authenticator again",
+    "admin_mfa_reset": "An owner switched off your authenticator",
+    "admin_mfa_enabled": "Your authenticator is on",
+    "admin_mfa_disabled": "Your authenticator was switched off",
     "admin_password_reset": "Reset your admin password",
     "admin_password_changed": "Your admin password was changed",
     "admin_new_signin": "New sign-in to the admin console",

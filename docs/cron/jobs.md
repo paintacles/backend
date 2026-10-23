@@ -55,9 +55,9 @@ only a clock: it knows when each route is due and calls it. All the real work ha
 - **Sweep:** a job that looks for work that is due or needs repair and does a bounded amount of it per call.
 - **Backstop:** a sweep that repeats something the system already does another way, in case that
   other way failed (for example a lost webhook). Backstops are the safety net.
-- **Outbox:** a table of work waiting to be done, mostly emails and "release this order" tasks. Things
-  that happen in the API (a payment confirmed, an account created) write a row here instead of doing
-  the slow work right then. **`/internal/tasks/pull` is what actually runs those rows.**
+- **Outbox:** a table of work waiting to be done, mostly emails, "release this order" and "answer this
+  publish request" tasks. Things that happen in the API (a payment confirmed, an account created)
+  write a row here instead of doing the slow work right then. **`/internal/tasks/pull` is what actually runs those rows.**
 - **Webhook:** a message another service (the payment provider, the print supplier) sends us when
   something happened. They can be lost or late, so there are sweeps that ask instead.
 - **Production hold:** a paid order waits a set time (`ORDER_HOLD_MINUTES`, 60 by default) before it
@@ -73,7 +73,7 @@ only a clock: it knows when each route is due and calls it. All the real work ha
 
 | Job id | Group | Schedule (UTC) | Importance | If it stops |
 |---|---|---|---|---|
-| `tasks-pull` | Core | every minute | **Critical** | No queued email is sent; paid orders are not released to print on time; owners are not reminded of waiting gifts; gift recipients' addresses stay on orders past their keep period. |
+| `tasks-pull` | Core | every minute | **Critical** | No queued email is sent; paid orders are not released to print on time; products published from the print supplier's dashboard stay locked there; owners are not reminded of waiting gifts; gift recipients' addresses stay on orders past their keep period. |
 | `health` | Health | every 5 min | Monitoring | Nothing breaks; you lose the "is the API up" signal. |
 | `ready` | Health | every 5 min | Monitoring | Nothing breaks; you lose the "can it reach its database" signal. |
 | `release-held-orders` | Orders and fulfilment | every 15 min | **Critical** (backstop) | A lost release task leaves a paid order unprinted. |
@@ -106,7 +106,9 @@ For every job: the request is `POST /internal/sync/<id>` unless stated, with `X-
 #### `tasks-pull`: run due background tasks
 - **Request:** `POST /internal/tasks/pull`. Every minute.
 - **What it does:** takes up to 10 due rows from the outbox and runs them right there: sends queued
-  emails, releases paid orders whose hold has ended, kicks off syncs. Rows that are not yet due wait.
+  emails, releases paid orders whose hold has ended, answers publish requests from the print
+  supplier's dashboard (importing the product and confirming the listing), kicks off syncs. Rows that
+  are not yet due wait.
   It also runs the per-gift tasks, which have no schedule of their own:
   - `gift.remind_owner`: emails the owners about a gift order still waiting for them a few hours
     after its refund hold ended (outcome `sent`, `noop`, or `skipped` when no owner address could

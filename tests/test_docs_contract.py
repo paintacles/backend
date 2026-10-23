@@ -20,6 +20,10 @@ ROUTE_PARTS = ["**Access:**", "**Request**", "**Response", "**Status Codes**", "
 METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
 
 
+def operation_success_codes(operation: dict) -> list[str]:
+    return [code for code in operation["responses"] if code.startswith("2")]
+
+
 def _norm(path: str) -> str:
     return re.sub(r"\{[^}]*\}", "{}", path)
 
@@ -57,6 +61,10 @@ def test_every_route_has_a_complete_section() -> None:
             for part in ROUTE_PARTS:
                 if part not in section:
                     problems.append(f"{head}: missing {part}")
+            status_table = section.split("**Status Codes**", 1)[-1].split("**Error Codes**", 1)[0]
+            for code in operation_success_codes(methods[method]):
+                if f"| `{code}` |" not in status_table:
+                    problems.append(f"{head}: Status Codes does not list the {code} it returns")
     problems += [f"documented but not a route: {key}" for key in documented]
     assert not problems, "\n".join(problems)
 

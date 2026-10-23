@@ -25,7 +25,9 @@ from domains.admin.auth_schemas import (
     ChangePassword,
     Enrolment,
     ForgotPassword,
-    MfaSetup,
+    MfaBegin,
+    MfaConfirm,
+    MfaDisable,
     ResetPassword,
 )
 from domains.admin.deps import current_admin
@@ -33,6 +35,10 @@ from domains.admin.errors import (
     AdminExistsError,
     AdminInvalidCredentialsError,
     AdminLockedError,
+    AdminMfaAlreadyEnabledError,
+    AdminMfaNotEnabledError,
+    AdminMfaNotStartedError,
+    AdminMfaRequiredError,
     InvalidAdminRefreshError,
     InvalidAdminTokenError,
 )
@@ -75,6 +81,10 @@ def _locked(exc: AdminLockedError) -> AppError:
     )
 
 
+def _mfa_state(code: str, message: str) -> AppError:
+    return AppError(status.HTTP_409_CONFLICT, code, message)
+
+
 def _enrolment(e: auth_service.Enrolment) -> Enrolment:
     return Enrolment(email=e.email, totp_secret=e.totp_secret, otpauth_uri=e.otpauth_uri)
 
@@ -84,11 +94,19 @@ def _enrolment(e: auth_service.Enrolment) -> Enrolment:
 async def login(
     request: Request, body: AdminLogin, db: AsyncSession = Depends(get_db)
 ) -> AdminAuthResponse:
-    """Password plus the current authenticator code (or an unused backup code), in one call."""
+    """Password, plus the current authenticator code (or an unused backup code) when the
+    authenticator is on. Sent without a code for such an admin, a right password answers
+    `401 mfa_required` so the console can ask for the code as a second step."""
     try:
         result = await auth_service.login(
             db, body.email, body.password, body.code, _client(request)
         )
+    except AdminMfaRequiredError:
+        raise AppError(
+            status.HTTP_401_UNAUTHORIZED,
+            "mfa_required",
+            "Enter the code from your authenticator app, or a backup code",
+        ) from None
     except AdminInvalidCredentialsError:
         raise _bad_credentials() from None
     return AdminAuthResponse(
@@ -96,7 +114,6 @@ async def login(
         refresh_token=result.tokens.refresh_token,
         expires_in=result.tokens.expires_in,
         admin=AdminProfile.model_validate(result.admin),
-        backup_codes=result.backup_codes,
         backup_codes_remaining=result.backup_codes_remaining,
     )
 
@@ -146,16 +163,16 @@ async def logout_all(
     await auth_service.end_all_sessions(db, UUID(payload.sub))
 
 
-@router.post("/accept-invite", response_model=Enrolment, status_code=201)
+@router.post("/accept-invite", response_model=AdminProfile, status_code=201)
 @limit("auth")
 async def accept_invite(
     request: Request, body: AcceptInvite, db: AsyncSession = Depends(get_db)
-) -> Enrolment:
-    """Spend an invitation: choose a name and password. The response carries the authenticator
-    secret (shown once); sign in with the first code to finish."""
+) -> AdminProfile:
+    """Spend an invitation: choose a name and password, then sign in with them. The
+    authenticator is optional, switched on later from the profile."""
     _ = request
     try:
-        return _enrolment(
+        return AdminProfile.model_validate(
             await auth_service.accept_invite(db, body.token, body.name, body.password)
         )
     except InvalidAdminTokenError:
@@ -164,24 +181,6 @@ async def accept_invite(
         raise AppError(
             status.HTTP_409_CONFLICT, "admin_exists", "That email already has an admin account"
         ) from None
-
-
-@router.post("/mfa-setup", response_model=Enrolment)
-@limit("auth")
-async def mfa_setup(
-    request: Request, body: MfaSetup, db: AsyncSession = Depends(get_db)
-) -> Enrolment:
-    """After an owner reset the authenticator: the emailed link plus the password give a new
-    secret (shown once)."""
-    _ = request
-    try:
-        return _enrolment(await auth_service.mfa_setup(db, body.token, body.password))
-    except InvalidAdminTokenError:
-        raise _invalid_link() from None
-    except AdminInvalidCredentialsError:
-        raise _bad_credentials() from None
-    except AdminLockedError as exc:
-        raise _locked(exc) from None
 
 
 @router.post("/password/forgot", status_code=204)
@@ -245,11 +244,92 @@ async def backup_codes(
     _ = request
     try:
         codes = await auth_service.regenerate_backup_codes(db, admin, body.password, body.code)
+    except AdminMfaNotEnabledError:
+        raise _mfa_state(
+            "mfa_not_enabled", "The authenticator is off: there are no backup codes"
+        ) from None
     except AdminInvalidCredentialsError:
         raise _bad_credentials() from None
     except AdminLockedError as exc:
         raise _locked(exc) from None
     return BackupCodes(backup_codes=codes)
+
+
+@router.post("/mfa/enrol", response_model=Enrolment)
+@limit("auth")
+async def begin_mfa(
+    request: Request,
+    body: MfaBegin,
+    admin: Admin = Depends(current_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Enrolment:
+    """Start switching the authenticator on. The secret is shown once and is not asked for at
+    sign-in until `/mfa/confirm` proves a code from it."""
+    _ = request
+    try:
+        return _enrolment(await auth_service.begin_mfa(db, admin, body.password))
+    except AdminMfaAlreadyEnabledError:
+        raise _mfa_state(
+            "mfa_already_enabled", "The authenticator is already on: switch it off first"
+        ) from None
+    except AdminInvalidCredentialsError:
+        raise _bad_credentials() from None
+    except AdminLockedError as exc:
+        raise _locked(exc) from None
+
+
+@router.post("/mfa/confirm", response_model=BackupCodes)
+@limit("auth")
+async def confirm_mfa(
+    request: Request,
+    body: MfaConfirm,
+    admin: Admin = Depends(current_admin),
+    db: AsyncSession = Depends(get_db),
+) -> BackupCodes:
+    """Prove a code from the new authenticator: it is on from now, and sign-in asks for a code.
+    Returns the backup codes (shown once)."""
+    _ = request
+    try:
+        codes = await auth_service.confirm_mfa(db, admin, body.code)
+    except AdminMfaAlreadyEnabledError:
+        raise _mfa_state("mfa_already_enabled", "The authenticator is already on") from None
+    except AdminMfaNotStartedError:
+        raise _mfa_state(
+            "mfa_not_started", "Start the authenticator setup before confirming it"
+        ) from None
+    except AdminInvalidCredentialsError:
+        raise _bad_credentials() from None
+    except AdminLockedError as exc:
+        raise _locked(exc) from None
+    return BackupCodes(backup_codes=codes)
+
+
+@router.post("/mfa/disable", status_code=204)
+@limit("auth")
+async def disable_mfa(
+    request: Request,
+    body: MfaDisable,
+    payload: TokenPayload = Depends(require_admin),
+    admin: Admin = Depends(current_admin),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    """Switch the authenticator off (password plus a code or backup code). Backup codes are
+    deleted and your other sessions end; this one stays."""
+    _ = request
+    try:
+        await auth_service.disable_mfa(
+            db,
+            admin,
+            body.password,
+            body.code,
+            UUID(payload.sid) if payload.sid else None,
+        )
+    except AdminMfaNotEnabledError:
+        raise _mfa_state("mfa_not_enabled", "The authenticator is already off") from None
+    except AdminInvalidCredentialsError:
+        raise _bad_credentials() from None
+    except AdminLockedError as exc:
+        raise _locked(exc) from None
 
 
 @router.get("/sessions", response_model=list[AdminSessionResponse])

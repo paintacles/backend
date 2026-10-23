@@ -1,11 +1,7 @@
-{% set subject = "Set up your authenticator again" %}
-{% set preheader = "An owner reset your authenticator. Set it up again to sign in." %}
+{% set subject = "An owner switched off your authenticator" %}
+{% set preheader = "An owner switched off your authenticator. Sign in with your password." %}
 Hi {{ name }},
 
-An owner reset your authenticator and signed you out. Open the link, confirm your password and add the new secret to your app. The link works for {{ valid_hours }} hours and only once.
+An owner switched off your authenticator and signed you out. Sign in with your email and password; you can set the authenticator up again from your profile.
 
 If you did not expect this, tell an owner.
-{% if link|safe_url %}
-
-{{ link|safe_url }}
-{% endif %}
