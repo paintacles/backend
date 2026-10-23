@@ -10,6 +10,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from domains.ops import service as ops_service
 from workers.tasks.notify import run_send_email
 from workers.tasks.sync import (
+    run_forget_gift_email,
+    run_gift_check_in,
+    run_gift_reminder,
     run_image_renditions,
     run_printify_availability_sweep,
     run_printify_publish,
@@ -26,6 +29,9 @@ _LOCAL = {
     "sync.printify_publish",
     "sync.printify_shipping",
     "fulfillment.release_order",
+    "gift.remind_owner",
+    "gift.recipient_check_in",
+    "gift.forget_recipient_email",
     "catalog.image_renditions",
 }
 
@@ -67,6 +73,12 @@ async def run_pulled(db: AsyncSession, worker_id: str, limit: int = 10) -> dict:
                 await run_printify_shipping_sync(db)
             elif row.task_name == "fulfillment.release_order":
                 await run_release_order(**row.payload)
+            elif row.task_name == "gift.remind_owner":
+                await run_gift_reminder(**row.payload)
+            elif row.task_name == "gift.recipient_check_in":
+                await run_gift_check_in(**row.payload)
+            elif row.task_name == "gift.forget_recipient_email":
+                await run_forget_gift_email(**row.payload)
             elif row.task_name == "catalog.image_renditions":
                 await run_image_renditions(db)
             elif row.task_name == "sync.printify_publish":

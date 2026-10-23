@@ -35,6 +35,7 @@ SAMPLE_CONTEXTS: dict[str, dict[str, Any]] = {
         "total": "$99.50",
         "hold_minutes": 60,
         "release_at": "2026-10-17 15:00 UTC",
+        "is_gift": False,
     },
     "order_shipped": {
         "order_number": "PT-10042",
@@ -195,4 +196,11 @@ SAMPLE_CONTEXTS: dict[str, dict[str, Any]] = {
     "admin_password_changed": {"name": "Sam"},
     "admin_new_signin": {"name": "Sam", "device": "Chrome on Windows", "network": "203.0.113.7"},
     "admin_backup_code_used": {"name": "Sam", "remaining": 7},
+    "gift_check_in": {"name": "Tolu"},
+    "admin_gift_paid": {
+        "name": "Sam",
+        "order_number": "PT-10042",
+        "release_at": "2026-10-17 15:00 UTC",
+    },
+    "admin_gift_waiting": {"name": "Sam", "order_number": "PT-10042", "hours": 6},
 }

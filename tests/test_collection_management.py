@@ -16,6 +16,10 @@ P = "/api/v1/catalog"
 
 async def _ids(client, collection_id, headers=None, query=""):
     r = await client.get(f"{P}/collections/{collection_id}/products{query}", headers=headers)
+    if r.status_code == 404 and headers is None:
+        # To the public a collection with nothing to show does not exist (see test_empty_collections).
+        assert r.json()["error"]["code"] == "collection_not_found"
+        return []
     assert r.status_code == 200, r.text[:300]
     return [item["id"] for item in r.json()["items"]]
 
@@ -35,7 +39,7 @@ async def test_title_and_slug_can_change_and_the_uid_stays(client, admin_headers
     assert r.json()["uid"] == coll["uid"]  # the uid never changes
     assert r.json()["handle"] == f"new-name-{coll['uid']}"
     for handle in (r.json()["handle"], coll["handle"]):  # the link shared before still works
-        got = await client.get(f"{P}/collections/handle/{handle}")
+        got = await client.get(f"{P}/collections/handle/{handle}", headers=admin_headers)
         assert got.status_code == 200 and got.json()["id"] == coll["id"]
         assert got.json()["handle"] == f"new-name-{coll['uid']}"  # the canonical form
     gone = await client.get(f"{P}/collections/handle/old-name")
@@ -240,7 +244,8 @@ async def test_unpinning_returns_a_hybrid_to_smart(client, admin_headers):
     await client.delete(
         f"{P}/collections/{coll['id']}/products/{extra['id']}", headers=admin_headers
     )
-    assert (await client.get(f"{P}/collections/{coll['id']}")).json()["kind"] == "smart"
+    got = await client.get(f"{P}/collections/{coll['id']}", headers=admin_headers)
+    assert got.json()["kind"] == "smart"
     assert await _ids(client, coll["id"]) == []
 
 
@@ -248,8 +253,8 @@ async def test_pinned_drafts_stay_hidden_from_the_public_in_a_hybrid(client, adm
     coll = await _collection(client, admin_headers, _rule(_c("tag", "equals", "summer")))
     draft = await _product_api(client, admin_headers, "Draft", live=False)
     await _add(client, admin_headers, coll["id"], draft["id"])
-    public = (await client.get(f"{P}/collections/{coll['id']}/products")).json()
-    assert public["total"] == 0 and public["items"] == []
+    public = await client.get(f"{P}/collections/{coll['id']}/products")
+    assert public.status_code == 404  # only a draft: nothing for the public to see
     assert await _ids(client, coll["id"], admin_headers) == [draft["id"]]
 
 
@@ -417,8 +422,9 @@ async def test_a_stored_rule_that_no_longer_parses_selects_nothing(client, admin
     broken = Collection(slug="broken-rule", title="Broken", rule={"junk": True})
     db.add(broken)
     await db.flush()
-    listing = (await client.get(f"{P}/collections/{broken.id}/products")).json()
-    assert listing["total"] == 0 and listing["items"] == []
+    assert (await client.get(f"{P}/collections/{broken.id}/products")).status_code == 404
+    staff = await client.get(f"{P}/collections/{broken.id}/products", headers=admin_headers)
+    assert staff.json()["total"] == 0 and staff.json()["items"] == []
     fixed = await _patch(client, admin_headers, str(broken.id), rule=None)
     assert fixed.status_code == 200  # nothing was showing, so nothing is lost by clearing it
     assert fixed.json()["kind"] == "manual"

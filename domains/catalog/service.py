@@ -338,15 +338,31 @@ async def _with_images(db: AsyncSession, *collections: Collection) -> None:
         collection.card, collection.banner = card_view, banner_view
 
 
-async def _with_counts(db: AsyncSession, *collections: Collection) -> None:
+async def _product_counts(
+    db: AsyncSession, collections: list[Collection], status: ProductStatus | None
+) -> dict[UUID, int]:
+    """Real product counts, rule matches included: the collection's own membership clause,
+    the one every read uses, summed in a single query."""
+    dialect, now = _dialect(db), datetime.now(UTC)
+    return await repository.product_counts(
+        db, {c.id: membership_clause(c, dialect, now) for c in collections}, status
+    )
+
+
+async def _with_counts(
+    db: AsyncSession, *collections: Collection, status: ProductStatus | None = None
+) -> None:
     """Stamp each collection with its pinned-member count (which also decides its kind), its
-    exclusion count and the pictures to show."""
+    exclusion count, its real product count (of products in `status`; every status when None)
+    and the pictures to show."""
     ids = [c.id for c in collections]
     pinned = await repository.member_counts(db, ids)
     excluded = await repository.exclusion_counts(db, ids)
+    shown = await _product_counts(db, list(collections), status)
     for collection in collections:
         collection.member_count = pinned.get(collection.id, 0)
         collection.exclusion_count = excluded.get(collection.id, 0)
+        collection.product_count = shown.get(collection.id, 0)
     await _with_images(db, *collections)
 
 
@@ -355,7 +371,7 @@ async def set_collection_image(
 ) -> CollectionImage:
     """Set (or replace) one slot. A replaced picture starts over: its resized copies are
     cleared and rebuilt from the new source."""
-    collection = await _locked_collection(db, collection_id)
+    collection = await _locked_collection(db, collection_id, counts=False)
     row = await repository.get_collection_image(db, collection.id, slot)
     if row is None:
         row = CollectionImage(collection_id=collection.id, slot=slot, url=data.url, alt=data.alt)
@@ -373,7 +389,7 @@ async def set_collection_image(
 
 async def remove_collection_image(db: AsyncSession, collection_id: UUID, slot: str) -> bool:
     """Clear one slot (the fallback applies again). False when there was nothing to clear."""
-    collection = await _locked_collection(db, collection_id)
+    collection = await _locked_collection(db, collection_id, counts=False)
     row = await repository.get_collection_image(db, collection.id, slot)
     if row is None:
         return False
@@ -411,42 +427,81 @@ async def create_collection(db: AsyncSession, data: CollectionCreate) -> Collect
     await repository.save(db, collection)
     collection.member_count = 0
     collection.exclusion_count = 0
+    collection.product_count = 0
     return collection
 
 
 async def list_collections(
-    db: AsyncSession, page: int, page_size: int
+    db: AsyncSession, page: int, page_size: int, *, public: bool = False
 ) -> tuple[list[Collection], int]:
-    items, total = await repository.list_collections(db, page_size, (page - 1) * page_size)
-    await _with_counts(db, *items)
-    return items, total
+    """The collections, newest first. Staff see all of them. The public sees only those with at
+    least one active product, so the total and the pages count what the public can see. Which
+    are empty is decided over all of them in one query before paging (an existence check, not
+    a count); only the page's collections are then counted in full."""
+    if not public:
+        items, total = await repository.list_collections(db, page_size, (page - 1) * page_size)
+        await _with_counts(db, *items)
+        return items, total
+    everything = await repository.all_collections(db)
+    dialect, now = _dialect(db), datetime.now(UTC)
+    shown = await repository.nonempty_collections(
+        db, {c.id: membership_clause(c, dialect, now) for c in everything}, ProductStatus.ACTIVE
+    )
+    visible = [c for c in everything if c.id in shown]
+    start = (page - 1) * page_size
+    items = visible[start : start + page_size]
+    await _with_counts(db, *items, status=ProductStatus.ACTIVE)
+    return items, len(visible)
 
 
-async def get_collection(db: AsyncSession, collection_id: UUID) -> Collection:
-    collection = await repository.get_collection(db, collection_id)
-    if collection is None:
-        raise CollectionNotFoundError(collection_id)
-    await _with_counts(db, collection)
+async def _visible(db: AsyncSession, collection: Collection, public: bool) -> Collection:
+    """Stamp the counts; to the public a collection with no active product does not exist."""
+    status = ProductStatus.ACTIVE if public else None
+    await _with_counts(db, collection, status=status)
+    if public and collection.product_count == 0:
+        raise CollectionNotFoundError(collection.id)
     return collection
 
 
-async def get_collection_by_handle(db: AsyncSession, handle: str) -> Collection:
+async def get_collection(
+    db: AsyncSession, collection_id: UUID, *, public: bool = False
+) -> Collection:
+    collection = await repository.get_collection(db, collection_id)
+    if collection is None:
+        raise CollectionNotFoundError(collection_id)
+    return await _visible(db, collection, public)
+
+
+async def get_collection_by_handle(
+    db: AsyncSession, handle: str, *, public: bool = False
+) -> Collection:
     uid = handles.parse_uid(handle)
     collection = await repository.get_collection_by_uid(db, uid) if uid else None
     if collection is None:
         raise CollectionNotFoundError(handle)
-    await _with_counts(db, collection)
+    return await _visible(db, collection, public)
+
+
+async def require_collection(db: AsyncSession, collection_id: UUID) -> Collection:
+    """The collection, without its counts: for callers that only need to know it exists."""
+    collection = await repository.get_collection(db, collection_id)
+    if collection is None:
+        raise CollectionNotFoundError(collection_id)
     return collection
 
 
-async def _locked_collection(db: AsyncSession, collection_id: UUID) -> Collection:
+async def _locked_collection(
+    db: AsyncSession, collection_id: UUID, *, counts: bool = True
+) -> Collection:
     """The collection under a row lock, with its pinned members freshly loaded. Rule, slug and
-    member-order changes all start here, so they serialize per collection."""
+    member-order changes all start here, so they serialize per collection. `counts=False`
+    skips the counts for callers that never read them."""
     collection = await repository.get_collection(db, collection_id, for_update=True)
     if collection is None:
         raise CollectionNotFoundError(collection_id)
     await db.refresh(collection, attribute_names=["members"])
-    await _with_counts(db, collection)
+    if counts:
+        await _with_counts(db, collection)
     return collection
 
 
@@ -466,13 +521,14 @@ async def update_collection(
     refusal leaves the collection as it was. Removing a rule with `pin_current_matches` turns
     today's matches into pinned members, so no product disappears.
     """
-    collection = await _locked_collection(db, collection_id)
+    collection = await _locked_collection(db, collection_id, counts=False)
     sent = data.model_fields_set
 
     new_rule = data.rule.model_dump(mode="json") if data.rule is not None else None
     pin_ids: list[UUID] = []
     if "rule" in sent and new_rule != collection.rule:
         dialect, now = _dialect(db), datetime.now(UTC)
+        pinned = (await repository.member_counts(db, [collection.id])).get(collection.id, 0)
         old = _rule_clause(collection.id, collection.rule, dialect, now)
         new = _rule_clause(collection.id, new_rule, dialect, now)
         added = removed = 0
@@ -491,8 +547,8 @@ async def update_collection(
                 )
         if (added or removed) and not data.confirm:
             raise CollectionChangeUnconfirmedError(
-                _kind(collection.rule, collection.member_count),
-                _kind(new_rule, collection.member_count),
+                _kind(collection.rule, pinned),
+                _kind(new_rule, pinned),
                 added,
                 removed,
             )
@@ -518,7 +574,7 @@ async def update_collection(
 async def delete_collection(db: AsyncSession, collection_id: UUID) -> str:
     """Delete a collection with its pins and exclusions; returns its slug. The products
     themselves are untouched."""
-    collection = await _locked_collection(db, collection_id)
+    collection = await _locked_collection(db, collection_id, counts=False)
     slug = collection.slug
     await repository.delete_collection(db, collection)
     return slug
@@ -556,7 +612,7 @@ async def add_member(
 async def remove_member(db: AsyncSession, collection_id: UUID, product_id: UUID) -> None:
     """Unpin a product. On a rule-driven collection it still shows if the rule matches it;
     exclude it to hide it."""
-    collection = await get_collection(db, collection_id)
+    collection = await require_collection(db, collection_id)
     if not await repository.delete_member(db, collection.id, product_id):
         raise MemberNotFoundError(collection.id, product_id)
 
@@ -592,7 +648,7 @@ async def exclude_product(
 
 async def remove_exclusion(db: AsyncSession, collection_id: UUID, product_id: UUID) -> None:
     """Let a rule show this product again (if it matches)."""
-    collection = await get_collection(db, collection_id)
+    collection = await require_collection(db, collection_id)
     if not await repository.delete_exclusion(db, collection.id, product_id):
         raise ExclusionNotFoundError(collection.id, product_id)
 
@@ -600,7 +656,7 @@ async def remove_exclusion(db: AsyncSession, collection_id: UUID, product_id: UU
 async def list_exclusions(
     db: AsyncSession, collection_id: UUID, page: int, page_size: int
 ) -> tuple[list[tuple[CollectionExclusion, Product]], int]:
-    collection = await get_collection(db, collection_id)
+    collection = await require_collection(db, collection_id)
     return await repository.list_exclusions(db, collection.id, page_size, (page - 1) * page_size)
 
 
@@ -608,7 +664,7 @@ async def reorder_members(
     db: AsyncSession, collection_id: UUID, product_ids: list[UUID]
 ) -> list[CollectionMember]:
     """Set the complete order of the pinned members (rule matches are not part of it)."""
-    collection = await _locked_collection(db, collection_id)
+    collection = await _locked_collection(db, collection_id, counts=False)
     by_product = {m.product_id: m for m in collection.members}
     if len(product_ids) != len(by_product) or set(product_ids) != set(by_product):
         raise MemberOrderMismatchError()

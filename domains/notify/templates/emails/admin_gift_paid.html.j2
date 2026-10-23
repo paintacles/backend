@@ -1,0 +1,9 @@
+{% extends "layouts/message.html.j2" %}
+{% import "macros/ui.html.j2" as ui with context %}
+{% set eyebrow = "Admin console" %}
+{% set heading = "A gift order was paid" %}
+{% block body %}
+{% call ui.paragraph() %}Hi {{ name }},{% endcall %}
+{% call ui.paragraph() %}Gift order {{ order_number }} was just paid.{% endcall %}
+{% call ui.paragraph() %}Its gift message is in the admin console. The customer can cancel for an automatic refund until {{ release_at }}; after that you can type the message into Printify and send the order to print.{% endcall %}
+{% endblock %}

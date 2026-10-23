@@ -20,6 +20,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.config import (
     SUPPORTED_CURRENCIES,
+    gift_audit_days,
+    gift_email_keep_days,
+    gift_reminder_hours,
     order_hold_minutes,
     require_verified_email,
     shipping_markup_percent,
@@ -55,6 +58,7 @@ from domains.orders.models import (
     Cart,
     CartItem,
     CartStatus,
+    GiftRecipientRecord,
     Order,
     OrderEventKind,
     OrderItem,
@@ -70,6 +74,8 @@ from domains.orders.schemas import (
     CartPreviewResponse,
     CartResponse,
     CheckoutRequest,
+    Gift,
+    GiftUpdate,
 )
 from domains.promotions import repository as promotions_repo
 from domains.promotions import rewards
@@ -92,6 +98,9 @@ _TRANSITIONS: dict[OrderStatus, set[OrderStatus]] = {
 }
 
 _ORDER_NUMBER_ATTEMPTS = 5
+
+# One gift message per order, so a gift cart is one gift in one parcel to one address.
+GIFT_CART_NOTICE = "Everything in this cart is sent together as one gift, to one address."
 
 
 async def _generate_order_number(db: AsyncSession) -> str:
@@ -491,9 +500,43 @@ async def cart_view(db: AsyncSession, cart: Cart, currency: str) -> CartResponse
         promotion=applied,
         discount_minor=evaluation.discount.total_minor if evaluation else 0,
         changes=changes,
+        gift=Gift(**cart.gift),
+        gift_notice=GIFT_CART_NOTICE if cart.is_gift else None,
         created_at=cart.created_at,
         updated_at=cart.updated_at,
     )
+
+
+async def set_gift(db: AsyncSession, customer_id: UUID, cart_id: UUID, data: GiftUpdate) -> Cart:
+    """Replace the cart's gift details. Turning gifting off clears all of them."""
+    cart = await get_cart(db, customer_id, cart_id)
+    if cart.status != CartStatus.ACTIVE:
+        raise CartConvertedError(cart.id)
+    cart.is_gift = data.is_gift
+    cart.gift_message = data.message
+    cart.gift_recipient_name = data.recipient_name
+    cart.gift_recipient_email = data.recipient_email
+    _touch(cart)
+    await repository.save(db, cart)
+    return cart
+
+
+async def forget_recipient_email(db: AsyncSession, order: Order, reason: str) -> None:
+    """The recipient's email is kept on the order only until it has been used. Called once the
+    recipient has been written to, and when the order can no longer reach that point. The
+    address moves to the order's audit record (`reason` says why it left), which the daily
+    purge deletes after GIFT_AUDIT_DAYS."""
+    if order.gift_recipient_email is not None:
+        db.add(
+            GiftRecipientRecord(
+                order_id=order.id,
+                recipient_email=order.gift_recipient_email,
+                reason=reason,
+                expires_at=datetime.now(UTC) + timedelta(days=gift_audit_days()),
+            )
+        )
+        order.gift_recipient_email = None
+        await repository.save(db, order)
 
 
 async def apply_promotion(
@@ -888,6 +931,10 @@ async def checkout(
         provider=breakdown.provider,
         shipping_address=dest.snapshot(),
         price_breakdown=breakdown.model_dump(),
+        is_gift=cart.is_gift,
+        gift_message=cart.gift_message,
+        gift_recipient_name=cart.gift_recipient_name,
+        gift_recipient_email=cart.gift_recipient_email,
         items=[
             OrderItem(
                 variant_id=vid,
@@ -903,8 +950,19 @@ async def checkout(
         ],
     )
     cart.status = CartStatus.CONVERTED
+    cart.gift_recipient_email = None  # the order holds the only copy now
     await repository.save(db, order, cart)
     await repository.record_event(db, order, OrderEventKind.CREATED, actor)
+    if order.gift_recipient_email:
+        # Started here, not at payment: an order that is never paid is never cancelled by a
+        # sweep, and would otherwise keep a stranger's address for good.
+        await ops_service.enqueue_once(
+            db,
+            "gift.forget_recipient_email",
+            {"order_id": str(order.id)},
+            dedupe_key=f"order:{order.id}:gift-email-expiry",
+            run_at=datetime.now(UTC) + timedelta(days=gift_email_keep_days()),
+        )
     if quote.evaluation is not None:
         await promotions_service.hold(db, quote.evaluation, customer_id, order.id, currency)
         await repository.record_event(
@@ -966,6 +1024,8 @@ async def _transition(
     if to not in _TRANSITIONS[order.status]:
         raise IllegalOrderTransitionError(order.status.value, to.value)
     order.status = to
+    if to in (OrderStatus.CANCELLED, OrderStatus.REFUNDED):
+        await forget_recipient_email(db, order, to.value)  # nothing will be sent to them now
     await repository.save(db, order)
     await repository.record_event(db, order, OrderEventKind[to.name], actor, amount_minor=amount)
     # Explicit, not identity-map luck: response serialization needs these loaded.
@@ -1000,12 +1060,33 @@ async def mark_paid(db: AsyncSession, order_id: UUID, actor: str, amount: int) -
         actor,
         meta={"production_hold_until": release_at.isoformat()},
     )
-    await ops_service.enqueue_once(
-        db,
-        "fulfillment.release_order",
-        {"order_id": str(order.id)},
-        dedupe_key=f"order:{order.id}:release",
-    )
+    if order.is_gift:
+        from workers import dispatch
+
+        # The owner hears at once; the message itself stays in the admin console.
+        await dispatch.enqueue_staff_alert(
+            db,
+            kind="gift_paid",
+            dedupe=f"gift:{order.id}:paid",
+            order_number=order.order_number,
+            release_at=release_at.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC"),
+        )
+        # No automatic release: the owner sends a gift order by hand after typing its message.
+        # If it is still waiting a few hours after the refund hold, the owner is reminded.
+        await ops_service.enqueue_once(
+            db,
+            "gift.remind_owner",
+            {"order_id": str(order.id)},
+            dedupe_key=f"order:{order.id}:gift-reminder",
+            run_at=release_at + timedelta(hours=gift_reminder_hours()),
+        )
+    else:
+        await ops_service.enqueue_once(
+            db,
+            "fulfillment.release_order",
+            {"order_id": str(order.id)},
+            dedupe_key=f"order:{order.id}:release",
+        )
     contact = await customer_contact(db, order.customer_id)
     if contact is not None:
         from workers import dispatch
@@ -1018,6 +1099,7 @@ async def mark_paid(db: AsyncSession, order_id: UUID, actor: str, amount: int) -
             currency=order.currency,
             release_at=release_at,
             hold_minutes=order_hold_minutes(),
+            is_gift=order.is_gift,
             to_email=contact[0],
             to_name=contact[1],
         )

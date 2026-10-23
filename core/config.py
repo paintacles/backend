@@ -310,6 +310,37 @@ def order_hold_minutes() -> int:
     return _env_int("ORDER_HOLD_MINUTES", 60, 0, 1440)
 
 
+def gift_reminder_hours() -> int:
+    """Hours a gift order may wait for the owner, after its refund hold, before the owner is
+    reminded, and the gap between one reminder and the next while it still waits."""
+    return _env_int("GIFT_REMINDER_HOURS", 6, 1, 168)
+
+
+def gift_reminder_max() -> int:
+    """How many reminders one gift order gets in all. After the last the order waits in the
+    review queue without more email."""
+    return _env_int("GIFT_REMINDER_MAX", 4, 1, 20)
+
+
+def gift_recipient_delay_hours() -> int:
+    """Hours after a gift is delivered before its recipient gets the one "have you received
+    it?" email."""
+    return _env_int("GIFT_RECIPIENT_DELAY_HOURS", 24, 0, 168)
+
+
+def gift_email_keep_days() -> int:
+    """Days after the order is placed at which a gift recipient's email address is dropped if it
+    was never used (the order was never paid, the gift was never delivered, or the email never
+    went out)."""
+    return _env_int("GIFT_EMAIL_KEEP_DAYS", 90, 7, 365)
+
+
+def gift_audit_days() -> int:
+    """Days a gift recipient's email address is kept in its audit record after it leaves the
+    order (used, suppressed, cancelled, refunded or expired). The daily purge deletes it then."""
+    return _env_int("GIFT_AUDIT_DAYS", 90, 1, 3650)
+
+
 def cart_abandon_days() -> int:
     """Days of no activity after which an active cart with items is marked abandoned. Its items
     are kept and the cart comes back when the customer next asks for a cart."""
