@@ -56,8 +56,11 @@ async def _orders_due(
 async def _unreviewed_titles(
     db: AsyncSession, order: Order, requests: list[ReviewRequest], now: datetime
 ) -> tuple[list[dict], datetime | None]:
-    """(titles of the products still open for review, when the last window closes)."""
+    """(titles of the products still open for review, when the last window closes). Each product is
+    listed once, however many lines of the order held it: the email says reviews are one per
+    product."""
     items: list[dict] = []
+    listed: set[UUID] = set()
     closes: datetime | None = None
     for request in requests:
         if service.rules.aware(request.expires_at) <= now:
@@ -67,9 +70,11 @@ async def _unreviewed_titles(
         product = await db.get(Product, request.product_id)
         if product is None:
             continue
-        items.append({"title": product.title})
         expiry = service.rules.aware(request.expires_at)
         closes = expiry if closes is None or expiry > closes else closes
+        if request.product_id not in listed:
+            listed.add(request.product_id)
+            items.append({"title": product.title})
     return items, closes
 
 

@@ -168,6 +168,14 @@ Every route-specific code this domain returns, with the routes that can return i
   transient provider failure lost the email. Receipts, credit notes and refund and charge notices now
   also skip deleted accounts, like every other email.
 
+### 2026-10-23 NON-BREAKING
+
+**Fixed**
+- `review_request` and `review_reminder`: `items` now lists each product once. An order that held two sizes of one product used to list its title twice, in an email that says reviews are one per product. No template or field changed.
+
+**Frontend Migration**
+- None required.
+
 ## Behavior Notes
 
 Rules and background that sit behind the routes above. The route sections are the contract; these notes explain why it behaves that way.
