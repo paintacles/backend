@@ -1035,6 +1035,7 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 
 | Code | HTTP | `field` | `meta` | When |
 |---|---|---|---|---|
+| `category_not_found` | 404 | No category with this id or handle exists. | `DELETE /categories/{category_id}`; `DELETE /categories/{category_id}/images/{slot}`; `GET /categories/handle/{handle}`; `GET /categories/{category_id}`; `PATCH /categories/{category_id}`; `PATCH /products/{product_id}`; `POST /categories/{category_id}/products/publish`; `PUT /categories/{category_id}/images/{slot}` |
 | `collection_not_found` | 404 | null | - | No collection with this id or handle exists. |
 | `product_not_found` | 404 | null | - | No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one). |
 | `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
@@ -1682,7 +1683,7 @@ Query parameters:
 | `q` | string \| null | No | Max length 200 | The words to search for (up to 200 characters, cleaned and cut at 100). Supports `"phrases"`, `-exclusions`, `or`, prefixes and synonyms. Omit to list products newest first. |
 | `tag` | array of string | No | Default `[]` | Repeat the parameter (up to 4); the product must have every tag given. |
 | `option` | array of string | No | Default `[]` | Repeat the parameter (up to 3) as `Name:Value`, e.g. `Size:Large`; a buyable variant must have that option value. Names are canonical (`Color`, `Size`); an older spelling such as `Colors:Red` is read as `Color:Red`. |
-| `type` | enum string \| null | No | One of: `hoodies`, `sweatshirts`, `t_shirts`, `mugs`, `blankets`, `wall_art`, `ornaments`, `other` | Keeps one product type (read from the supplier blueprint, or set by the owner). |
+| `type` | string \| null | No | Max length 120 | Keeps one category: its `handle` (the uid decides, so an old slug works) or its slug; `t_shirts` style slugs from the old product types still work. A value that names no category matches nothing, it is not an error. Categories are listed by `GET /categories`. |
 | `colour` | array of string | No | Default `[]`; up to 4; each one of `black`, `white`, `grey`, `navy`, `blue`, `purple`, `pink`, `red`, `orange`, `yellow`, `green`, `brown`, `natural` | Repeat the parameter; keeps products with a buyable variant in **any** of these colour families. |
 | `collection` | UUID \| null | No | - | Search within one collection (pinned members and rule matches, less exclusions). With no `q` and `sort=relevance`, results keep the collection's own order. An unknown id is `404 collection_not_found`. |
 | `min_price` | integer \| null | No | Min 0; Max 2147483647 | Lowest price in the asked `currency`, in minor units, judged on the cheapest buyable variant. |
@@ -1807,10 +1808,10 @@ This route returns a page of results. Send `page` (1-indexed) and `page_size` (d
 | `fuzzy` | boolean | True when nothing matched exactly and these are the close matches (typo tolerance). |
 | `suggestion` | string \| null | The corrected query when it is clear what was meant; null otherwise. |
 | `facets` | object \| null | `true` adds `facets` counted over everything matched, not just this page. |
-| `facets.types` | array of `{value, count}` | Products per type. Counted **without** the `type` filter, so every type shows what choosing it would give. Products with no type yet are not listed. |
+| `facets.categories` | array of `{handle, name, count, size_label}` | Products per category, busiest first. Counted **without** the `type` filter, so every category shows what choosing it would give. Only categories customers may browse are listed: not hidden ones and not "Others". Pass `handle` as `type`; `size_label` is what to call the size filter once that category is picked. |
 | `facets.colour_families` | array of `{value, count}` | Products with a buyable variant per colour family. Counted **without** the `colour` filter. |
 | `facets.options` | object | Option name to its values with product counts, counted **with** every filter, so after `type=mugs` it lists mug sizes only. |
-| `items[].product_type` | string \| null | The product's type; null until it has been synced with a blueprint. |
+| `items[].category` | object \| null | The product's category (`id`, `uid`, `slug`, `handle`, `name`) in the storefront view; null when its category is hidden or is "Others". The admin view always names the category and adds `category_source`. |
 
 **Status Codes**
 
@@ -1832,6 +1833,8 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 | `admin_required` | 403 | null | - | The filter is only available to admins. |
 | `collection_not_found` | 404 | null | - | `collection` names no collection. |
 | `currency_unavailable` | 422 | null | - | The requested currency has no fresh exchange rate, so prices cannot be shown in it. |
+| `invalid_category_words` | 422 | An entry in `words` is not one word of letters and digits, or there are more than 60. | `PATCH /categories/{category_id}`; `POST /categories` |
+| `invalid_order` | 422 | `category_ids` must list every category except "Others" exactly once; nothing changed. `meta` has `missing`, `unexpected` and `repeated`. | `PUT /categories/order` |
 | `invalid_search_filter` | 422 | null | - | The search filters are not valid: too many tags, options or colours, an `option` that is not `Name:Value`, an unknown colour family, a blank tag, or `min_price` above `max_price`. |
 | `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
 | `rate_limited` | 429 | null | `limit` | Too many requests |
@@ -1872,7 +1875,13 @@ Query parameters:
       "title": "Sunset over hills",
       "slug": "sunset-over-hills",
       "handle": "sunset-over-hills-k3x9q2m7",
-      "product_type": "wall_art",
+      "category": {
+        "id": "550e8400-e29b-41d4-a716-446655440000",
+        "uid": "k3x9q2m7",
+        "slug": "wall-art",
+        "handle": "wall-art-k3x9q2m7",
+        "name": "Wall Art"
+      },
       "image": {
         "url": "https://cdn.example.com/products/sunset-front.jpg",
         "alt": "Poster showing a sunset over rolling hills",
@@ -1904,7 +1913,7 @@ Query parameters:
 | `products[].title` | string | Product name. |
 | `products[].slug` | string | Plain words for the URL. |
 | `products[].handle` | string | Canonical public path segment. |
-| `products[].product_type` | string \| null | The product's type. |
+| `products[].category` | object \| null | The product's category (`id`, `uid`, `slug`, `handle`, `name`); null when it is hidden or "Others". |
 | `products[].image` | object \| null | The first storefront picture (same shape as a product's `images[]`); null when it has none. |
 | `products[].price_from_minor` | integer \| null | The cheapest buyable price in `currency`, as on the product page; null when nothing can be bought or the currency has no fresh rate. |
 
@@ -2408,7 +2417,8 @@ Body: `application/json`
 | `title` | string \| null | No | Min length 1; Max length 255 | New name. |
 | `description` | string \| null | No | Max length 20000 | Send `null` to clear it; omit to leave it. |
 | `metafields` | object \| null | No | - | Top-level merge: keys sent are set, a key sent as `null` is deleted, keys omitted are kept. |
-| `product_type` | enum string \| null | No | One of: `hoodies`, `sweatshirts`, `t_shirts`, `mugs`, `blankets`, `wall_art`, `ornaments`, `other` | The owner's correction when the blueprint title misleads. A value sticks through every later sync (`product_type_source: "manual"`); an explicit `null` hands the type back to the sync, which reads it again from the stored blueprint title (`"auto"`). Omit to leave it. |
+| `category_id` | UUID string \| null | No | - | Place the product in this category by hand. A hand-placed product stays where the owner put it through every sync and every change to the words (`category_source: "manual"`); an explicit `null` hands it back to the word lists (`"auto"`). Omit to leave it. An unknown id is `404 category_not_found`. |
+| `owner_tags` | array of string \| null | No | Up to 20; each 1 to 40 characters | The owner's own tags, kept apart from the supplier's `tags` (which every sync rewrites). They are read as clues together with the blueprint title, so tagging a product `mug` puts it in the category that lists the word `mug`. They never create a category. Replaces the whole list; `[]` clears it. |
 
 **Example**
 
@@ -2514,6 +2524,8 @@ Body: `application/json`
 | `handle` | string | `<slug>-<uid>`, the canonical public path segment |
 | `title` | string | Product name. |
 | `description` | string \| null | Description; null when none. |
+| `category` | object \| null | The product's category (`id`, `uid`, `slug`, `handle`, `name`): "Others" when nothing else claims it. |
+| `category_source` | enum string | `auto` (placed by the category word lists) or `manual` (placed by the owner). |
 | `status` | string | `draft`, `active` or `archived`. |
 | `metafields` | object | Free-form object, including `tags`, `options` and the size guide for imported products. Admins see all of it. |
 | `variants` | array of object | The product's variants. |
@@ -2568,7 +2580,7 @@ Body: `application/json`
 | `200` | Success |
 | `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
 | `403` | Token is not an admin token, or the admin lacks the role or network access |
-| `404` | No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one) |
+| `404` | No product with this id or handle exists, or `category_id` names no category |
 | `422` | Request validation failed (`validation_error`) |
 | `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
 | `500` | Unexpected server error; the body may not use the error envelope |
@@ -2580,6 +2592,7 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 | Code | HTTP | `field` | `meta` | When |
 |---|---|---|---|---|
 | `product_not_found` | 404 | null | - | No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one). |
+| `category_not_found` | 404 | null | - | `category_id` names no category. |
 | `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
 | `rate_limited` | 429 | null | `limit` | Too many requests |
 
@@ -4832,6 +4845,8 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 | Code | HTTP | `field` | `meta` | When |
 |---|---|---|---|---|
 | `collection_not_found` | 404 | null | - | No collection with this id or handle exists. |
+| `category_in_use` | 409 | Products still belong to the category and `confirm` was not `true`; `meta.product_count` is how many. | `DELETE /categories/{category_id}` |
+| `category_protected` | 409 | The change breaks a rule of the fallback category "Others": it cannot be deleted, shown to customers or given words. | `DELETE /categories/{category_id}`; `PATCH /categories/{category_id}` |
 | `collection_change_unconfirmed` | 409 | null | - | A rule change would add or drop live products and was not confirmed. |
 | `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
 | `rate_limited` | 429 | null | `limit` | Too many requests |
@@ -5047,6 +5062,1266 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 | Code | HTTP | `field` | `meta` | When |
 |---|---|---|---|---|
 | `collection_not_found` | 404 | null | - | No collection with this id or handle exists. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### GET /categories
+
+The categories in the owner's order. Customers get the visible ones that hold at least one live product; an admin gets every category, hidden ones and "Others" included, with every product counted.
+
+**Access:** Public (no token). An admin token returns the owner's view.  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Query parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `page` | integer | No | Min 1; Default `1` | 1-indexed page number. |
+| `page_size` | integer | No | Min 1; Max 100; Default `20` | Items per page. |
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "items": [
+    {
+      "id": "550e8400-e29b-41d4-a716-446655440000",
+      "uid": "k3x9q2m7",
+      "slug": "mugs",
+      "handle": "mugs-k3x9q2m7",
+      "name": "Mugs",
+      "size_label": "Capacity",
+      "available": true,
+      "product_count": 12,
+      "banner": null,
+      "card": null
+    }
+  ],
+  "total": 1,
+  "page": 1,
+  "page_size": 20,
+  "pages": 1
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `items` | array of object | The records on this page. |
+| `total` | integer | Count of all matching records, not just this page. |
+| `page` | integer | 1-indexed page number. |
+| `page_size` | integer | Items per page. |
+| `pages` | integer | Total number of pages. Use this value, do not compute it. |
+| `items[]` | object | A customer sees the public shape (`available`, `product_count` of live products, no `words`); an admin sees the owner's shape (`words`, `position`, `visible`, `is_fallback`, every product counted). See `GET /categories/handle/{handle}` and `GET /categories/{category_id}` for the fields. |
+
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### GET /categories/page
+
+The banner and card of the "all categories" page itself.
+
+**Access:** Public (no token)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+No parameters.
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "banner": null,
+  "card": null
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `banner` | object \| null | The wide picture for the category's page, or null when there is nothing to show. |
+| `banner.slot` | enum string | `banner` or `card`. |
+| `banner.url` | string | The original image. |
+| `banner.alt` | string \| null | Alternative text; null when none. |
+| `banner.width` | integer \| null | Pixel width; null if unknown. |
+| `banner.height` | integer \| null | Pixel height; null if unknown. |
+| `banner.renditions` | array of object | Resized copies, filled in shortly after the image is set; show `url` until then. |
+| `banner.renditions[].width` | integer | Pixel width. |
+| `banner.renditions[].height` | integer | Pixel height. |
+| `banner.renditions[].url` | string | Address of this size. |
+| `banner.thumbhash` | string \| null | Base64 ThumbHash: a tiny blurred preview of the picture, to show while the real image loads. `null` until the image is resized. See "Placeholder (`thumbhash`)". |
+| `banner.source` | enum string | `own` (set for this slot), `card` (a banner that falls back to the card picture) or `product` (a card that falls back to a live product's picture). |
+| `card` | object \| null | The tile picture, or null when there is nothing to show. |
+| `card.slot` | enum string | `banner` or `card`. |
+| `card.url` | string | The original image. |
+| `card.alt` | string \| null | Alternative text; null when none. |
+| `card.width` | integer \| null | Pixel width; null if unknown. |
+| `card.height` | integer \| null | Pixel height; null if unknown. |
+| `card.renditions` | array of object | Resized copies, filled in shortly after the image is set; show `url` until then. |
+| `card.renditions[].width` | integer | Pixel width. |
+| `card.renditions[].height` | integer | Pixel height. |
+| `card.renditions[].url` | string | Address of this size. |
+| `card.thumbhash` | string \| null | Base64 ThumbHash: a tiny blurred preview of the picture, to show while the real image loads. `null` until the image is resized. See "Placeholder (`thumbhash`)". |
+| `card.source` | enum string | `own` (set for this slot), `card` (a banner that falls back to the card picture) or `product` (a card that falls back to a live product's picture). |
+
+The banner falls back to the card; with neither, both are `null` (the page has no product to borrow a picture from) and the page shows a plain heading.
+
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### PUT /categories/page/images/{slot}
+
+Set or replace the `banner` (top of the all-categories page) or `card` (its tile, for example on the home page).
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Path parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `slot` | enum string | Yes | One of: `banner`, `card` | `banner` (the wide picture at the top of the page) or `card` (the tile). |
+
+Body: `application/json`
+
+| Field | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `url` | string | Yes | Min length 1; Max length 2048 | https URL on the image host allowlist (same rule as product images). |
+| `alt` | string | Yes | Min length 1; Max length 255 | Required alternative text, 1 to 255 characters, not blank. |
+
+**Example**
+
+```json
+{
+  "url": "https://cdn.example.com/categories/mugs-card.jpg",
+  "alt": "A row of ceramic mugs"
+}
+```
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "banner": null,
+  "card": null
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `banner` | object \| null | The wide picture for the category's page, or null when there is nothing to show. |
+| `banner.slot` | enum string | `banner` or `card`. |
+| `banner.url` | string | The original image. |
+| `banner.alt` | string \| null | Alternative text; null when none. |
+| `banner.width` | integer \| null | Pixel width; null if unknown. |
+| `banner.height` | integer \| null | Pixel height; null if unknown. |
+| `banner.renditions` | array of object | Resized copies, filled in shortly after the image is set; show `url` until then. |
+| `banner.renditions[].width` | integer | Pixel width. |
+| `banner.renditions[].height` | integer | Pixel height. |
+| `banner.renditions[].url` | string | Address of this size. |
+| `banner.thumbhash` | string \| null | Base64 ThumbHash: a tiny blurred preview of the picture, to show while the real image loads. `null` until the image is resized. See "Placeholder (`thumbhash`)". |
+| `banner.source` | enum string | `own` (set for this slot), `card` (a banner that falls back to the card picture) or `product` (a card that falls back to a live product's picture). |
+| `card` | object \| null | The tile picture, or null when there is nothing to show. |
+| `card.slot` | enum string | `banner` or `card`. |
+| `card.url` | string | The original image. |
+| `card.alt` | string \| null | Alternative text; null when none. |
+| `card.width` | integer \| null | Pixel width; null if unknown. |
+| `card.height` | integer \| null | Pixel height; null if unknown. |
+| `card.renditions` | array of object | Resized copies, filled in shortly after the image is set; show `url` until then. |
+| `card.renditions[].width` | integer | Pixel width. |
+| `card.renditions[].height` | integer | Pixel height. |
+| `card.renditions[].url` | string | Address of this size. |
+| `card.thumbhash` | string \| null | Base64 ThumbHash: a tiny blurred preview of the picture, to show while the real image loads. `null` until the image is resized. See "Placeholder (`thumbhash`)". |
+| `card.source` | enum string | `own` (set for this slot), `card` (a banner that falls back to the card picture) or `product` (a card that falls back to a live product's picture). |
+
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### DELETE /categories/page/images/{slot}
+
+Clear a slot of the all-categories page. Clearing an empty slot is fine.
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Path parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `slot` | enum string | Yes | One of: `banner`, `card` | `banner` (the wide picture at the top of the page) or `card` (the tile). |
+
+**Response**
+
+`204` with no body.
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `204` | Success, no body |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### PUT /categories/order
+
+Set the order of the categories. Send every category except "Others" (which always stays last) exactly once. Where a product could belong to two categories the first wins, so automatically placed products are matched again.
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Body: `application/json`
+
+| Field | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `category_ids` | array of UUID string | Yes | Max 200 items | The complete new order, first to last. |
+
+**Example**
+
+```json
+{
+  "category_ids": ["550e8400-e29b-41d4-a716-446655440000", "6ba7b810-9dad-11d1-80b4-00c04fd430c8"]
+}
+```
+
+**Response**
+
+`200` `application/json`
+
+```json
+[
+  {
+    "id": "550e8400-e29b-41d4-a716-446655440000",
+    "uid": "k3x9q2m7",
+    "slug": "mugs",
+    "handle": "mugs-k3x9q2m7",
+    "name": "Mugs",
+    "words": ["mug", "tumbler"],
+    "position": 3,
+    "visible": true,
+    "is_fallback": false,
+    "size_label": "Capacity",
+    "product_count": 12,
+    "banner": null,
+    "card": null,
+    "created_at": "2026-10-24T12:00:00Z",
+    "updated_at": "2026-10-24T12:00:00Z"
+  }
+]
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `[]` | array of object | Every category in the new order, "Others" last. Each has the fields of `GET /categories/{category_id}`. |
+
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `invalid_order` | 422 | null | `missing`, `unexpected`, `repeated` | `category_ids` must list every category except "Others" exactly once; nothing changed. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### GET /categories/words
+
+The words found in the catalog's blueprint titles and tags, most common first, each with the category that already holds it: the list to pick a category's words from.
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+No parameters.
+
+**Response**
+
+`200` `application/json`
+
+```json
+[
+  {
+    "word": "ceramic",
+    "product_count": 14,
+    "category_id": null,
+    "category_name": null
+  },
+  {
+    "word": "mug",
+    "product_count": 12,
+    "category_id": "550e8400-e29b-41d4-a716-446655440000",
+    "category_name": "Mugs"
+  }
+]
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `[].word` | string | A word, lowercase. |
+| `[].product_count` | integer | Products whose blueprint title or tags contain it. |
+| `[].category_id` | UUID string \| null | The category that already holds the word (the first in the order); null when none does. |
+| `[].category_name` | string \| null | Its name. |
+
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### GET /categories/explain
+
+Where a blueprint title (and tags) would land, and why: a test box for the word lists.
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Query parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `title` | string | No | Max length 300; Default `""` | A supplier blueprint title, such as `Ceramic Mug 11oz`. |
+| `tag` | array of string | No | Up to 20; Default `[]` | Repeat the parameter for each tag. |
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "category": {
+    "id": "550e8400-e29b-41d4-a716-446655440000",
+    "uid": "k3x9q2m7",
+    "slug": "mugs",
+    "handle": "mugs-k3x9q2m7",
+    "name": "Mugs"
+  },
+  "is_fallback": false,
+  "matches": [
+    {
+      "category": {
+        "id": "550e8400-e29b-41d4-a716-446655440000",
+        "uid": "k3x9q2m7",
+        "slug": "mugs",
+        "handle": "mugs-k3x9q2m7",
+        "name": "Mugs"
+      },
+      "words": ["mug"]
+    }
+  ]
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `category` | object | The category chosen: the first match, or "Others" when nothing matched. `id`, `uid`, `slug`, `handle`, `name`. |
+| `is_fallback` | boolean | True when nothing matched and "Others" was chosen. |
+| `matches` | array of object | Every category with a word among the clues, in the owner's order; the first is the one chosen. |
+| `matches[].category` | object | The category. |
+| `matches[].words` | array of string | Which of its words matched. |
+
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### POST /categories/reclassify
+
+Match every automatically placed product again with the current words and order. With `dry_run` nothing is written and the report says what would move. Products the owner placed by hand are never read or moved.
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Query parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `dry_run` | boolean | No | Default `false` | Report only; write nothing. |
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "dry_run": true,
+  "moved": 14,
+  "unchanged": 90,
+  "to_fallback": 2,
+  "from_fallback": 9
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `dry_run` | boolean | Whether this was only a preview. |
+| `moved` | integer | Products that changed (or would change) category. |
+| `unchanged` | integer | Products already in the right place. |
+| `to_fallback` | integer | Of the moved: products that now sit in "Others". |
+| `from_fallback` | integer | Of the moved: products that found a category out of "Others". |
+
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### GET /categories/handle/{handle}
+
+A category by its public handle. Only the uid at the end of the handle decides, so a link with an old slug still opens the category, and `handle` in the answer is the current one (redirect to it). A hidden category, or one with no live product, answers `available: false` with its name and pictures so the page can show the "unavailable" card.
+
+**Access:** Public (no token). An admin token returns the owner's view, "Others" included.  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Path parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `handle` | string | Yes | - | `<slug>-<uid>`; the uid decides. |
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "id": "550e8400-e29b-41d4-a716-446655440000",
+  "uid": "k3x9q2m7",
+  "slug": "mugs",
+  "handle": "mugs-k3x9q2m7",
+  "name": "Mugs",
+  "size_label": "Capacity",
+  "available": true,
+  "product_count": 12,
+  "banner": null,
+  "card": null
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | UUID string | Stable identifier. |
+| `uid` | string | Eight-character id minted once. |
+| `slug` | string | Plain words for the URL. |
+| `handle` | string | `<slug>-<uid>`, the canonical public path segment. |
+| `name` | string | Category name. |
+| `size_label` | string | What the shop's size filter is called for this category. |
+| `available` | boolean | False when the owner hid the category or it has no live product: show the "unavailable" card, not a product list. |
+| `product_count` | integer | Live products in it; 0 when `available` is false. |
+| `banner` | object \| null | The wide picture for the category's page, or null when there is nothing to show. |
+| `banner.slot` | enum string | `banner` or `card`. |
+| `banner.url` | string | The original image. |
+| `banner.alt` | string \| null | Alternative text; null when none. |
+| `banner.width` | integer \| null | Pixel width; null if unknown. |
+| `banner.height` | integer \| null | Pixel height; null if unknown. |
+| `banner.renditions` | array of object | Resized copies, filled in shortly after the image is set; show `url` until then. |
+| `banner.renditions[].width` | integer | Pixel width. |
+| `banner.renditions[].height` | integer | Pixel height. |
+| `banner.renditions[].url` | string | Address of this size. |
+| `banner.thumbhash` | string \| null | Base64 ThumbHash: a tiny blurred preview of the picture, to show while the real image loads. `null` until the image is resized. See "Placeholder (`thumbhash`)". |
+| `banner.source` | enum string | `own` (set for this slot), `card` (a banner that falls back to the card picture) or `product` (a card that falls back to a live product's picture). |
+| `card` | object \| null | The tile picture, or null when there is nothing to show. |
+| `card.slot` | enum string | `banner` or `card`. |
+| `card.url` | string | The original image. |
+| `card.alt` | string \| null | Alternative text; null when none. |
+| `card.width` | integer \| null | Pixel width; null if unknown. |
+| `card.height` | integer \| null | Pixel height; null if unknown. |
+| `card.renditions` | array of object | Resized copies, filled in shortly after the image is set; show `url` until then. |
+| `card.renditions[].width` | integer | Pixel width. |
+| `card.renditions[].height` | integer | Pixel height. |
+| `card.renditions[].url` | string | Address of this size. |
+| `card.thumbhash` | string \| null | Base64 ThumbHash: a tiny blurred preview of the picture, to show while the real image loads. `null` until the image is resized. See "Placeholder (`thumbhash`)". |
+| `card.source` | enum string | `own` (set for this slot), `card` (a banner that falls back to the card picture) or `product` (a card that falls back to a live product's picture). |
+
+To list the category's products use `GET /search?type=<handle>`. When `available` is false do not list products: show the card and send the visitor to the all-categories page. An admin gets the owner's shape (see `GET /categories/{category_id}`).
+
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `404` | No category with this handle exists ("Others" does not exist for customers); `meta` carries `search_query` and `related` products as for unknown product handles |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `category_not_found` | 404 | null | - | No category with this id or handle exists. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### POST /categories
+
+Create a category. It goes after the existing ones, and automatically placed products that match its words move into it.
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Body: `application/json`
+
+| Field | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `name` | string | Yes | Min length 1; Max length 80 | Shown to customers. |
+| `slug` | string \| null | No | Min length 1; Max length 255; Pattern `^[a-z0-9]+(?:-[a-z0-9]+)*$` | Words in the URL. Taken from the name when absent. Not unique: the uid identifies the category. |
+| `words` | array of string | No | Up to 60; Default `[]` | One word per entry, normalized to lowercase letters and digits (`T-Shirt` is stored as `tshirt`). A word also matches its plain plural (`mug` matches `mugs`) but never a longer word (`smug`, `muggler`). |
+| `size_label` | string | No | Min length 1; Max length 32; Default `"Size"` | What the shop's size filter is called here. |
+| `visible` | boolean | No | Default `true` | False hides the category page from customers. |
+
+**Example**
+
+```json
+{
+  "name": "Mugs",
+  "words": ["mug", "tumbler"],
+  "size_label": "Capacity"
+}
+```
+
+**Response**
+
+`201` `application/json`
+
+```json
+{
+  "id": "550e8400-e29b-41d4-a716-446655440000",
+  "uid": "k3x9q2m7",
+  "slug": "mugs",
+  "handle": "mugs-k3x9q2m7",
+  "name": "Mugs",
+  "words": ["mug", "tumbler"],
+  "position": 3,
+  "visible": true,
+  "is_fallback": false,
+  "size_label": "Capacity",
+  "product_count": 12,
+  "banner": null,
+  "card": null,
+  "created_at": "2026-10-24T12:00:00Z",
+  "updated_at": "2026-10-24T12:00:00Z"
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | UUID string | Stable identifier. |
+| `uid` | string | Eight-character id minted once and never edited; it is what identifies the category in a link. |
+| `slug` | string | Plain words for the URL; free to change. |
+| `handle` | string | `<slug>-<uid>`, the canonical public path segment. |
+| `name` | string | Category name. |
+| `words` | array of string | The words that put a product here (lowercase, one word each). Empty for "Others". |
+| `position` | integer | Place in the owner's order; where two categories could both claim a product, the lower one wins. "Others" is always last. |
+| `visible` | boolean | False: customers get the "unavailable" card instead of the category page, and it is not offered as a filter. The products in it are not affected. Always false for "Others". |
+| `is_fallback` | boolean | True for the one category named "Others", which holds every product nothing else claims. |
+| `size_label` | string | What the shop's size filter is called for this category (`Size`, or `Capacity` for mugs). |
+| `product_count` | integer | Products in it, every status. |
+| `banner` | object \| null | The wide picture for the category's page, or null when there is nothing to show. |
+| `banner.slot` | enum string | `banner` or `card`. |
+| `banner.url` | string | The original image. |
+| `banner.alt` | string \| null | Alternative text; null when none. |
+| `banner.width` | integer \| null | Pixel width; null if unknown. |
+| `banner.height` | integer \| null | Pixel height; null if unknown. |
+| `banner.renditions` | array of object | Resized copies, filled in shortly after the image is set; show `url` until then. |
+| `banner.renditions[].width` | integer | Pixel width. |
+| `banner.renditions[].height` | integer | Pixel height. |
+| `banner.renditions[].url` | string | Address of this size. |
+| `banner.thumbhash` | string \| null | Base64 ThumbHash: a tiny blurred preview of the picture, to show while the real image loads. `null` until the image is resized. See "Placeholder (`thumbhash`)". |
+| `banner.source` | enum string | `own` (set for this slot), `card` (a banner that falls back to the card picture) or `product` (a card that falls back to a live product's picture). |
+| `card` | object \| null | The tile picture, or null when there is nothing to show. |
+| `card.slot` | enum string | `banner` or `card`. |
+| `card.url` | string | The original image. |
+| `card.alt` | string \| null | Alternative text; null when none. |
+| `card.width` | integer \| null | Pixel width; null if unknown. |
+| `card.height` | integer \| null | Pixel height; null if unknown. |
+| `card.renditions` | array of object | Resized copies, filled in shortly after the image is set; show `url` until then. |
+| `card.renditions[].width` | integer | Pixel width. |
+| `card.renditions[].height` | integer | Pixel height. |
+| `card.renditions[].url` | string | Address of this size. |
+| `card.thumbhash` | string \| null | Base64 ThumbHash: a tiny blurred preview of the picture, to show while the real image loads. `null` until the image is resized. See "Placeholder (`thumbhash`)". |
+| `card.source` | enum string | `own` (set for this slot), `card` (a banner that falls back to the card picture) or `product` (a card that falls back to a live product's picture). |
+| `created_at` | ISO 8601 UTC string | UTC timestamp. |
+| `updated_at` | ISO 8601 UTC string | UTC timestamp. |
+
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `201` | Created |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `invalid_category_words` | 422 | `words` | - | An entry is not one word of letters and digits (empty, several words, too long), or there are more than 60. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### GET /categories/{category_id}
+
+One category in the owner's view, whatever its visibility.
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Path parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `category_id` | UUID string | Yes | - | Identifier of the category. |
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "id": "550e8400-e29b-41d4-a716-446655440000",
+  "uid": "k3x9q2m7",
+  "slug": "mugs",
+  "handle": "mugs-k3x9q2m7",
+  "name": "Mugs",
+  "words": ["mug", "tumbler"],
+  "position": 3,
+  "visible": true,
+  "is_fallback": false,
+  "size_label": "Capacity",
+  "product_count": 12,
+  "banner": null,
+  "card": null,
+  "created_at": "2026-10-24T12:00:00Z",
+  "updated_at": "2026-10-24T12:00:00Z"
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | UUID string | Stable identifier. |
+| `uid` | string | Eight-character id minted once and never edited; it is what identifies the category in a link. |
+| `slug` | string | Plain words for the URL; free to change. |
+| `handle` | string | `<slug>-<uid>`, the canonical public path segment. |
+| `name` | string | Category name. |
+| `words` | array of string | The words that put a product here (lowercase, one word each). Empty for "Others". |
+| `position` | integer | Place in the owner's order; where two categories could both claim a product, the lower one wins. "Others" is always last. |
+| `visible` | boolean | False: customers get the "unavailable" card instead of the category page, and it is not offered as a filter. The products in it are not affected. Always false for "Others". |
+| `is_fallback` | boolean | True for the one category named "Others", which holds every product nothing else claims. |
+| `size_label` | string | What the shop's size filter is called for this category (`Size`, or `Capacity` for mugs). |
+| `product_count` | integer | Products in it, every status. |
+| `banner` | object \| null | The wide picture for the category's page, or null when there is nothing to show. |
+| `banner.slot` | enum string | `banner` or `card`. |
+| `banner.url` | string | The original image. |
+| `banner.alt` | string \| null | Alternative text; null when none. |
+| `banner.width` | integer \| null | Pixel width; null if unknown. |
+| `banner.height` | integer \| null | Pixel height; null if unknown. |
+| `banner.renditions` | array of object | Resized copies, filled in shortly after the image is set; show `url` until then. |
+| `banner.renditions[].width` | integer | Pixel width. |
+| `banner.renditions[].height` | integer | Pixel height. |
+| `banner.renditions[].url` | string | Address of this size. |
+| `banner.thumbhash` | string \| null | Base64 ThumbHash: a tiny blurred preview of the picture, to show while the real image loads. `null` until the image is resized. See "Placeholder (`thumbhash`)". |
+| `banner.source` | enum string | `own` (set for this slot), `card` (a banner that falls back to the card picture) or `product` (a card that falls back to a live product's picture). |
+| `card` | object \| null | The tile picture, or null when there is nothing to show. |
+| `card.slot` | enum string | `banner` or `card`. |
+| `card.url` | string | The original image. |
+| `card.alt` | string \| null | Alternative text; null when none. |
+| `card.width` | integer \| null | Pixel width; null if unknown. |
+| `card.height` | integer \| null | Pixel height; null if unknown. |
+| `card.renditions` | array of object | Resized copies, filled in shortly after the image is set; show `url` until then. |
+| `card.renditions[].width` | integer | Pixel width. |
+| `card.renditions[].height` | integer | Pixel height. |
+| `card.renditions[].url` | string | Address of this size. |
+| `card.thumbhash` | string \| null | Base64 ThumbHash: a tiny blurred preview of the picture, to show while the real image loads. `null` until the image is resized. See "Placeholder (`thumbhash`)". |
+| `card.source` | enum string | `own` (set for this slot), `card` (a banner that falls back to the card picture) or `product` (a card that falls back to a live product's picture). |
+| `created_at` | ISO 8601 UTC string | UTC timestamp. |
+| `updated_at` | ISO 8601 UTC string | UTC timestamp. |
+
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `404` | No category with this id or handle exists |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `category_not_found` | 404 | null | - | No category with this id or handle exists. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### PATCH /categories/{category_id}
+
+Rename, re-slug, change the words or size label, or show or hide the category. Only the fields sent change. A new slug never breaks old links (the uid decides). Hiding a category changes nothing about its products or its pictures. Changing `words` matches the automatically placed products again; hand-placed products stay where they are.
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Path parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `category_id` | UUID string | Yes | - | Identifier of the category. |
+
+Body: `application/json`. Send at least one field; none may be null.
+
+| Field | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `name` | string | No | Min length 1; Max length 80 | New name. |
+| `slug` | string | No | Min length 1; Max length 255; Pattern `^[a-z0-9]+(?:-[a-z0-9]+)*$` | New words for the URL. |
+| `words` | array of string | No | Up to 60 | The complete new list of words (see `POST /categories`). "Others" must stay empty. |
+| `size_label` | string | No | Min length 1; Max length 32 | New label for the size filter. |
+| `visible` | boolean | No | - | False shows customers the "unavailable" card instead of the page. "Others" cannot be made visible. |
+
+**Example**
+
+```json
+{
+  "visible": false
+}
+```
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "id": "550e8400-e29b-41d4-a716-446655440000",
+  "uid": "k3x9q2m7",
+  "slug": "mugs",
+  "handle": "mugs-k3x9q2m7",
+  "name": "Mugs",
+  "words": ["mug", "tumbler"],
+  "position": 3,
+  "visible": true,
+  "is_fallback": false,
+  "size_label": "Capacity",
+  "product_count": 12,
+  "banner": null,
+  "card": null,
+  "created_at": "2026-10-24T12:00:00Z",
+  "updated_at": "2026-10-24T12:00:00Z"
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | UUID string | Stable identifier. |
+| `uid` | string | Eight-character id minted once and never edited; it is what identifies the category in a link. |
+| `slug` | string | Plain words for the URL; free to change. |
+| `handle` | string | `<slug>-<uid>`, the canonical public path segment. |
+| `name` | string | Category name. |
+| `words` | array of string | The words that put a product here (lowercase, one word each). Empty for "Others". |
+| `position` | integer | Place in the owner's order; where two categories could both claim a product, the lower one wins. "Others" is always last. |
+| `visible` | boolean | False: customers get the "unavailable" card instead of the category page, and it is not offered as a filter. The products in it are not affected. Always false for "Others". |
+| `is_fallback` | boolean | True for the one category named "Others", which holds every product nothing else claims. |
+| `size_label` | string | What the shop's size filter is called for this category (`Size`, or `Capacity` for mugs). |
+| `product_count` | integer | Products in it, every status. |
+| `banner` | object \| null | The wide picture for the category's page, or null when there is nothing to show. |
+| `banner.slot` | enum string | `banner` or `card`. |
+| `banner.url` | string | The original image. |
+| `banner.alt` | string \| null | Alternative text; null when none. |
+| `banner.width` | integer \| null | Pixel width; null if unknown. |
+| `banner.height` | integer \| null | Pixel height; null if unknown. |
+| `banner.renditions` | array of object | Resized copies, filled in shortly after the image is set; show `url` until then. |
+| `banner.renditions[].width` | integer | Pixel width. |
+| `banner.renditions[].height` | integer | Pixel height. |
+| `banner.renditions[].url` | string | Address of this size. |
+| `banner.thumbhash` | string \| null | Base64 ThumbHash: a tiny blurred preview of the picture, to show while the real image loads. `null` until the image is resized. See "Placeholder (`thumbhash`)". |
+| `banner.source` | enum string | `own` (set for this slot), `card` (a banner that falls back to the card picture) or `product` (a card that falls back to a live product's picture). |
+| `card` | object \| null | The tile picture, or null when there is nothing to show. |
+| `card.slot` | enum string | `banner` or `card`. |
+| `card.url` | string | The original image. |
+| `card.alt` | string \| null | Alternative text; null when none. |
+| `card.width` | integer \| null | Pixel width; null if unknown. |
+| `card.height` | integer \| null | Pixel height; null if unknown. |
+| `card.renditions` | array of object | Resized copies, filled in shortly after the image is set; show `url` until then. |
+| `card.renditions[].width` | integer | Pixel width. |
+| `card.renditions[].height` | integer | Pixel height. |
+| `card.renditions[].url` | string | Address of this size. |
+| `card.thumbhash` | string \| null | Base64 ThumbHash: a tiny blurred preview of the picture, to show while the real image loads. `null` until the image is resized. See "Placeholder (`thumbhash`)". |
+| `card.source` | enum string | `own` (set for this slot), `card` (a banner that falls back to the card picture) or `product` (a card that falls back to a live product's picture). |
+| `created_at` | ISO 8601 UTC string | UTC timestamp. |
+| `updated_at` | ISO 8601 UTC string | UTC timestamp. |
+
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `404` | No category with this id or handle exists |
+| `409` | The change breaks a rule of "Others" (`category_protected`) |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `category_not_found` | 404 | null | - | No category with this id or handle exists. |
+| `category_protected` | 409 | null | - | The change breaks a rule of the fallback category "Others": it cannot be deleted, shown to customers or given words. |
+| `invalid_category_words` | 422 | `words` | - | An entry is not one word of letters and digits (empty, several words, too long), or there are more than 60. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### DELETE /categories/{category_id}
+
+Delete a category and its pictures. If products belong to it the answer is `409 category_in_use` with their number until the request is repeated with `confirm=true`. They then go to `move_to`, or are matched again against the remaining categories (a hand-placed product too, since the place the owner chose is gone); whatever matches nothing lands in "Others". "Others" itself cannot be deleted.
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Path parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `category_id` | UUID string | Yes | - | Identifier of the category. |
+
+Query parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `confirm` | boolean | No | Default `false` | Required when products belong to the category. |
+| `move_to` | UUID string \| null | No | - | Move the products to this category instead of matching them again. They stay as they were placed there. An unknown id is `404 category_not_found`. |
+
+**Response**
+
+`204` with no body.
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `204` | Success, no body |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `404` | No category with this id or handle exists |
+| `409` | "Others" cannot be deleted (`category_protected`), or products still belong to the category (`category_in_use`) |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `category_not_found` | 404 | null | - | No category with this id or handle exists. |
+| `category_protected` | 409 | null | - | The change breaks a rule of the fallback category "Others": it cannot be deleted, shown to customers or given words. |
+| `category_in_use` | 409 | null | `product_count` | Products still belong to the category and `confirm` was not `true`. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### PUT /categories/{category_id}/images/{slot}
+
+Set or replace the category's `banner` (its own page) or `card` (its tile). Works the same while the category is hidden, and hiding never removes a picture. Answers with the whole category.
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Path parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `category_id` | UUID string | Yes | - | Identifier of the category. |
+| `slot` | enum string | Yes | One of: `banner`, `card` | `banner` (the wide picture at the top of the page) or `card` (the tile). |
+
+Body: `application/json`
+
+| Field | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `url` | string | Yes | Min length 1; Max length 2048 | https URL on the image host allowlist (same rule as product images). |
+| `alt` | string | Yes | Min length 1; Max length 255 | Required alternative text, 1 to 255 characters, not blank. |
+
+**Example**
+
+```json
+{
+  "url": "https://cdn.example.com/categories/mugs-card.jpg",
+  "alt": "A row of ceramic mugs"
+}
+```
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "id": "550e8400-e29b-41d4-a716-446655440000",
+  "uid": "k3x9q2m7",
+  "slug": "mugs",
+  "handle": "mugs-k3x9q2m7",
+  "name": "Mugs",
+  "words": ["mug", "tumbler"],
+  "position": 3,
+  "visible": true,
+  "is_fallback": false,
+  "size_label": "Capacity",
+  "product_count": 12,
+  "banner": null,
+  "card": null,
+  "created_at": "2026-10-24T12:00:00Z",
+  "updated_at": "2026-10-24T12:00:00Z"
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | UUID string | Stable identifier. |
+| `uid` | string | Eight-character id minted once and never edited; it is what identifies the category in a link. |
+| `slug` | string | Plain words for the URL; free to change. |
+| `handle` | string | `<slug>-<uid>`, the canonical public path segment. |
+| `name` | string | Category name. |
+| `words` | array of string | The words that put a product here (lowercase, one word each). Empty for "Others". |
+| `position` | integer | Place in the owner's order; where two categories could both claim a product, the lower one wins. "Others" is always last. |
+| `visible` | boolean | False: customers get the "unavailable" card instead of the category page, and it is not offered as a filter. The products in it are not affected. Always false for "Others". |
+| `is_fallback` | boolean | True for the one category named "Others", which holds every product nothing else claims. |
+| `size_label` | string | What the shop's size filter is called for this category (`Size`, or `Capacity` for mugs). |
+| `product_count` | integer | Products in it, every status. |
+| `banner` | object \| null | The wide picture for the category's page, or null when there is nothing to show. |
+| `banner.slot` | enum string | `banner` or `card`. |
+| `banner.url` | string | The original image. |
+| `banner.alt` | string \| null | Alternative text; null when none. |
+| `banner.width` | integer \| null | Pixel width; null if unknown. |
+| `banner.height` | integer \| null | Pixel height; null if unknown. |
+| `banner.renditions` | array of object | Resized copies, filled in shortly after the image is set; show `url` until then. |
+| `banner.renditions[].width` | integer | Pixel width. |
+| `banner.renditions[].height` | integer | Pixel height. |
+| `banner.renditions[].url` | string | Address of this size. |
+| `banner.thumbhash` | string \| null | Base64 ThumbHash: a tiny blurred preview of the picture, to show while the real image loads. `null` until the image is resized. See "Placeholder (`thumbhash`)". |
+| `banner.source` | enum string | `own` (set for this slot), `card` (a banner that falls back to the card picture) or `product` (a card that falls back to a live product's picture). |
+| `card` | object \| null | The tile picture, or null when there is nothing to show. |
+| `card.slot` | enum string | `banner` or `card`. |
+| `card.url` | string | The original image. |
+| `card.alt` | string \| null | Alternative text; null when none. |
+| `card.width` | integer \| null | Pixel width; null if unknown. |
+| `card.height` | integer \| null | Pixel height; null if unknown. |
+| `card.renditions` | array of object | Resized copies, filled in shortly after the image is set; show `url` until then. |
+| `card.renditions[].width` | integer | Pixel width. |
+| `card.renditions[].height` | integer | Pixel height. |
+| `card.renditions[].url` | string | Address of this size. |
+| `card.thumbhash` | string \| null | Base64 ThumbHash: a tiny blurred preview of the picture, to show while the real image loads. `null` until the image is resized. See "Placeholder (`thumbhash`)". |
+| `card.source` | enum string | `own` (set for this slot), `card` (a banner that falls back to the card picture) or `product` (a card that falls back to a live product's picture). |
+| `created_at` | ISO 8601 UTC string | UTC timestamp. |
+| `updated_at` | ISO 8601 UTC string | UTC timestamp. |
+
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `404` | No category with this id or handle exists |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `category_not_found` | 404 | null | - | No category with this id or handle exists. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### DELETE /categories/{category_id}/images/{slot}
+
+Clear a slot, so its fallback applies again (card: a live product's picture; banner: the card). Clearing an empty slot is fine.
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Path parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `category_id` | UUID string | Yes | - | Identifier of the category. |
+| `slot` | enum string | Yes | One of: `banner`, `card` | `banner` (the wide picture at the top of the page) or `card` (the tile). |
+
+**Response**
+
+`204` with no body.
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `204` | Success, no body |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `404` | No category with this id or handle exists |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `category_not_found` | 404 | null | - | No category with this id or handle exists. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### POST /categories/{category_id}/products/publish
+
+Take the category's draft products live, each through the same checks as publishing one product (`POST /products/{product_id}/publish`). A product that fails them is skipped, with its reasons, and the rest are published. With `dry_run` nothing is written. This is separate from whether the category itself is visible. There is no matching "hide all": a live product can only be archived, and archiving is final.
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Path parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `category_id` | UUID string | Yes | - | Identifier of the category. |
+
+Body: `application/json`
+
+| Field | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `dry_run` | boolean | No | Default `false` | Report what would be published; write nothing. |
+
+**Example**
+
+```json
+{
+  "dry_run": true
+}
+```
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "dry_run": true,
+  "published": 3,
+  "skipped": [
+    {
+      "id": "6ba7b810-9dad-11d1-80b4-00c04fd430c8",
+      "title": "Unmapped Mug",
+      "reasons": ["no provider mapping with print files for: SKU-1"]
+    }
+  ]
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `dry_run` | boolean | Whether this was only a preview. |
+| `published` | integer | Products published (or that would be). |
+| `skipped` | array of object | Drafts that failed the publish checks. |
+| `skipped[].id` | UUID string | The product. |
+| `skipped[].title` | string | Its title. |
+| `skipped[].reasons` | array of string | What is missing, as in `product_not_sellable`. |
+
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `404` | No category with this id or handle exists |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `category_not_found` | 404 | null | - | No category with this id or handle exists. |
 | `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
 | `rate_limited` | 429 | null | `limit` | Too many requests |
 
@@ -5301,6 +6576,24 @@ Every route-specific code this domain returns, with the routes that can return i
 | `storage_unavailable` | 503 | Object storage could not be reached. Nothing was saved; retry shortly. | `POST /media/upload-grant`; `POST /media/upload-grant/{grant_id}/finalize`; `POST /products/{product_id}/artwork` |
 
 ## Changelog
+
+### 2026-10-24 (categories replace product types) BREAKING
+
+**Added**
+- Categories: groups the owner manages (name, slug, the words that put a product there, an order, a visible switch, a banner and a card picture), plus the same two pictures for the all-categories page. Products belong to one automatically; the owner can place a product by hand. Routes: `GET /categories`, `GET /categories/page`, `GET /categories/handle/{handle}`, and for the admin `POST /categories`, `GET`/`PATCH`/`DELETE /categories/{category_id}`, `PUT /categories/order`, `PUT`/`DELETE /categories/{category_id}/images/{slot}`, `PUT`/`DELETE /categories/page/images/{slot}`, `GET /categories/words`, `GET /categories/explain`, `POST /categories/reclassify` and `POST /categories/{category_id}/products/publish`.
+- One category, "Others", always exists. It holds every product nothing else claims, is never shown to customers and cannot be deleted.
+- `PATCH /products/{product_id}` takes `category_id` (place by hand, or `null` to hand it back) and `owner_tags` (the owner's own tags, read as clues).
+- Products carry `category` (and the admin view `category_source`).
+
+**Changed**
+- `product_type` and `product_type_source` are gone from every product view, `GET /search` items and `GET /suggest`; use `category` and `category_source`. `PATCH /products/{product_id}` no longer takes `product_type`.
+- `GET /search?type=` takes a category `handle` (or a slug; the old `t_shirts` and `wall_art` spellings still resolve) instead of the fixed list of types. A value that names no category matches nothing. `facets.types` is now `facets.categories` (`{handle, name, count}`, visible categories only).
+- The types the code knew became the first categories (Hoodies, Sweatshirts, T-Shirts, Mugs, Blankets, Wall Art, Ornaments). Products of the old type `other`, and products that matched nothing, are in "Others".
+
+**Frontend Migration**
+- Regenerate the client. Replace the fixed list of types with `GET /categories`. Build links with `handle` and let the uid decide: if the handle you opened differs from the one returned, redirect to the returned one.
+- When `GET /categories/handle/{handle}` answers `available: false`, show the "unavailable" card with a countdown to the all-categories page, not an error page. The category's products are still on sale elsewhere.
+- Read the shop's size filter title from `size_label`, not from the type.
 
 ### 2026-10-23 (product types, colour families, collection search) NON-BREAKING
 
@@ -5793,6 +7086,38 @@ mean what they did.
 The database evaluates the rule and pages the result, so reading a smart collection costs
 the same however large the catalog is, and membership is always current (nothing is stored).
 A stored rule that no longer validates matches nothing.
+
+### Categories
+
+Collections are curated by hand; a category is filled automatically. It is a way to browse by kind of
+product ("Mugs", "Hoodies") and **never** decides whether a product can be seen or bought.
+
+- **Words.** The owner picks the words that mean a category (`GET /categories/words` lists the words found in
+  the catalog). A product belongs to the first category, in the owner's order, with a word among its clues.
+  Clues are the words of the supplier's blueprint title, the supplier's tags and the owner's own tags
+  (`owner_tags`). The product's own title is not a clue: it names the design, not the blank.
+- **Whole words only.** `mug` matches `mug` and `mugs` (a word and its plain plural are the same word) but not
+  `smug` or `muggler`. Hyphens are kept both ways: "T-shirt" gives `t`, `shirt` and `tshirt`.
+- **"Others".** A product nothing claims sits in "Others", which only the admin can see. It is still for sale
+  everywhere; the admin finds the products in it (`GET /search?type=<its handle>&status=...`), then tags them or
+  places them by hand.
+- **Order.** Where two categories could both claim a product the first wins ("Hooded Sweatshirt" is a hoodie
+  when Hoodies comes before Sweatshirts). Reordering, editing words, adding a category and deleting one place
+  the automatic products again. A product placed by hand (`category_source: "manual"`) is never moved by any
+  of that, nor by a sync.
+- **Visibility.** `visible: false` only means customers cannot open the category's page: they get
+  `available: false` (see `GET /categories/handle/{handle}`) and the category is not offered as a filter.
+  Its products, its pictures and what the owner can do with it do not change.
+- **Handles.** A category's public path is `<slug>-<uid>`. Only the uid decides, so renaming the slug never
+  breaks a saved link: the old handle still answers, with the current `handle` in the body.
+- **Pictures.** Like a collection, a category has a `banner` and a `card`; the all-categories page has its own
+  pair (`GET /categories/page`). Same fallbacks (card: a live product's picture; banner: the card), same
+  resizing and `thumbhash`. Only deleting a category deletes its pictures.
+- **Deleting.** A category that still holds products is deleted only with `confirm=true`; its products then go
+  to `move_to` or are matched again, and land in "Others" if nothing claims them. "Others" cannot be deleted.
+- **Publishing a category's drafts.** `POST /categories/{id}/products/publish` publishes the draft products of
+  a category one by one through the normal publish checks and reports the ones it skipped. There is no
+  "hide all" because a live product can only be archived, which is final.
 
 ### Store highlights
 

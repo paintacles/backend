@@ -27,15 +27,12 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domains.catalog import image_service, rules
+from domains.catalog import category_service, image_service, rules
 from domains.catalog import repository as catalog_repo
+from domains.catalog.category_matching import CategorySource
 from domains.catalog.errors import ProviderPayloadError, SkuConflictError
 from domains.catalog.models import Product, ProductImage, Variant
-from domains.catalog.product_types import (
-    ProductTypeSource,
-    canonical_option_name,
-    classify_blueprint,
-)
+from domains.catalog.product_types import canonical_option_name
 from shared.colour_family import colour_family
 from shared.fx import FxRate
 
@@ -224,7 +221,6 @@ def normalize_product(
         "description_clean": description_clean(str(raw.get("description", "") or "")),
         "blueprint_id": raw.get("blueprint_id"),
         "blueprint_title": blueprint_title,
-        "product_type": _type_value(blueprint_title),
         "print_provider_id": raw.get("print_provider_id"),
         "shop_id": raw.get("shop_id"),
         "handle": str(external.get("handle", "") or ""),
@@ -249,15 +245,10 @@ def normalize_product(
     }
 
 
-def _type_value(blueprint_title: str | None) -> str | None:
-    found = classify_blueprint(blueprint_title)
-    return found.value if found else None
-
-
 def with_blueprint_title(norm: dict, title: str | None) -> dict:
     """The plan read with this blueprint title. A refresh whose blueprint lookup failed passes
-    the title stored by the last good sync, so one failed call never clears a product's type."""
-    return {**norm, "blueprint_title": title, "product_type": _type_value(title)}
+    the title stored by the last good sync, so one failed call never clears a product's clues."""
+    return {**norm, "blueprint_title": title}
 
 
 def _hashable_norm(norm: dict) -> dict:
@@ -274,10 +265,10 @@ def _hashable_norm(norm: dict) -> dict:
         # Bumped when image rows gained the variants they apply to: it makes the next refresh
         # of every product rewrite its images once, which is how existing products backfill.
         "image_links": 1,
-        # Bumped when the sync began storing the product type, canonical option names and
-        # colour families from the same payload: one full refresh per product backfills them.
+        # Bumped when the sync began storing canonical option names and colour families from
+        # the same payload: one full refresh per product backfills them. (The category is not
+        # part of the payload: it depends on the owner's word lists, see category_service.)
         "taxonomy": 1,
-        "product_type": norm["product_type"],
         "visible": norm["visible"],
         "is_deleted": norm["is_deleted"],
         "is_locked": norm["is_locked"],
@@ -425,6 +416,21 @@ def _public_images(product: Product, listed: list[Variant]) -> list[dict]:
     return out
 
 
+def _public_category(product: Product) -> dict | None:
+    """The product's category as customers may see it: not the fallback, and not one the owner
+    hid (its page is unavailable, so there is nothing to link to)."""
+    category = product.category
+    if category is None or category.is_fallback or not category.visible:
+        return None
+    return {
+        "id": category.id,
+        "uid": category.uid,
+        "slug": category.slug,
+        "handle": category.handle,
+        "name": category.name,
+    }
+
+
 def present_public(product: Product, rate: FxRate | None = None, currency: str = "USD") -> dict:
     """Storefront view: no provider ids, cost, sync internals, or safety raw.
 
@@ -480,7 +486,7 @@ def present_public(product: Product, rate: FxRate | None = None, currency: str =
         "title": product.title,
         "description": product.description,
         "status": product.status.value,
-        "product_type": product.product_type,
+        "category": _public_category(product),
         "rating_avg": None if product.rating_avg is None else float(product.rating_avg),
         "rating_count": product.rating_count or 0,
         "options": options,
@@ -637,9 +643,9 @@ async def import_printify_product(
         title=norm["title"],
         description=norm["description_clean"],
         metafields=meta,
-        product_type=norm["product_type"],
-        product_type_source=ProductTypeSource.AUTO.value,
+        category_source=CategorySource.AUTO.value,
     )
+    await category_service.assign_auto(db, product)
     db.add(product)
     await db.flush()
     for position, v in enumerate(ordered):
@@ -1010,8 +1016,8 @@ async def apply_content_sync(
     )
     meta["sync"] = sync
     product.metafields = meta
-    if product.product_type_source != ProductTypeSource.MANUAL.value:
-        product.product_type = norm["product_type"]
+    # A hand-placed product stays where the owner put it.
+    await category_service.assign_auto(db, product)
     await catalog_repo.save(db, product)
     await db.refresh(product, attribute_names=["variants", "images"])
     await _ensure_maps(db, product, norm)
