@@ -143,8 +143,9 @@ async def test_phone_columns_hold_ciphertext(db):
     [
         ("+1 (415) 555-0100", "+14155550100"),
         ("+234 803 123 4567", "+2348031234567"),
-        ("+12345678", "+12345678"),
-        ("+123456789012345", "+123456789012345"),
+        ("+44 7911 123456", "+447911123456"),
+        ("+49 151 23456789", "+4915123456789"),
+        ("  +1.415.555.0100  ", "+14155550100"),
     ],
 )
 def test_phone_accepts_and_canonicalizes(raw, canonical):
@@ -153,7 +154,27 @@ def test_phone_accepts_and_canonicalizes(raw, canonical):
 
 @pytest.mark.parametrize(
     "raw",
-    ["", "0123456789", "+1234567", "+1234567890123456", "+abc", "415-555-0100", "+0123456789"],
+    [
+        "",
+        "0123456789",
+        "+1234567",
+        "+1234567890123456",
+        "+abc",
+        "415-555-0100",
+        "+0123456789",
+        # Right length, but not a number any country's plan has.
+        "+12345678",
+        "+123456789012345",
+        "+999 1234 5678",
+        "+1 123 456 7890",
+        # Letters and extensions are not part of a number we dial.
+        "+1 800 FLOWERS",
+        "+1 415 555 0100 ext. 12",
+        # Too many digits, whatever the country.
+        "+234 803 123 4567 8901",
+        # No country code: nothing to read it against.
+        "07911 123456",
+    ],
 )
 def test_phone_rejects(raw):
     with pytest.raises(ValueError, match="invalid_phone"):

@@ -49,8 +49,10 @@ class RegisterRequest(BaseModel):
     email: str = Field(..., min_length=3, max_length=320, pattern=EMAIL_PATTERN)
     password: str = Field(..., min_length=12, max_length=128)
     phone: str = Field(..., max_length=40)
-    first_name: str | None = Field(None, max_length=120)
-    last_name: str | None = Field(None, max_length=120)
+    # Required at sign-up (a delivery needs a recipient, and the welcome email and reviews
+    # use them). The profile response keeps them nullable for accounts that predate this.
+    first_name: str = Field(..., min_length=1, max_length=120)
+    last_name: str = Field(..., min_length=1, max_length=120)
     preferred_currency: str = Field("USD", min_length=3, max_length=3)
     marketing_emails: bool = False
 
