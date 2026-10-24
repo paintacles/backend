@@ -117,7 +117,7 @@ app.add_middleware(UnhandledErrorMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=origins,  # empty allowlist = no cross-origin access
-    allow_origin_regex=origin_regex,  # preview deploys only; never set in production
+    allow_origin_regex=origin_regex,  # frontend preview deploys; on in production only by choice
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
     allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "X-Request-ID"],

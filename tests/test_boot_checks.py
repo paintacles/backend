@@ -270,11 +270,21 @@ def test_an_emptied_design_file_allowlist_is_advised_but_unset_is_fine():
     assert not any("ARTWORK_HOST_ALLOWLIST" in w for w in run_boot_checks(PRODUCTION))
 
 
-def test_the_preview_origin_pattern_blocks_a_production_boot():
+def test_a_tight_preview_origin_pattern_boots_in_production_with_a_warning():
     env = {
         **PRODUCTION,
         "CORS_ALLOW_REGEX": "true",
         "CORS_ORIGIN_REGEX": r"https://[a-z0-9-]+\.shop\.example",
     }
-    assert "CORS_ALLOW_REGEX" in refusal(env)
-    run_boot_checks({**env, "CORS_ALLOW_REGEX": "false"})
+    warnings = run_boot_checks(env)
+    assert any("CORS_ALLOW_REGEX is on in production" in w for w in warnings)
+    assert not any(
+        "CORS_ALLOW_REGEX" in w for w in run_boot_checks({**env, "CORS_ALLOW_REGEX": "false"})
+    )
+
+
+def test_a_loose_preview_origin_pattern_blocks_a_production_boot():
+    for pattern in (r"https://[a-z0-9-]+\.pages\.dev", ".*", r"http://[a-z0-9-]+\.shop\.example"):
+        env = {**PRODUCTION, "CORS_ALLOW_REGEX": "true", "CORS_ORIGIN_REGEX": pattern}
+        assert "CORS_ORIGIN_REGEX" in refusal(env)
+    assert "CORS_ORIGIN_REGEX is required" in refusal({**PRODUCTION, "CORS_ALLOW_REGEX": "true"})
