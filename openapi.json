@@ -24492,6 +24492,10 @@
             "type": "integer",
             "title": "Position"
           },
+          "is_default": {
+            "type": "boolean",
+            "title": "Is Default"
+          },
           "available": {
             "type": "boolean",
             "title": "Available"
@@ -24517,6 +24521,7 @@
           "compare_at_minor",
           "options",
           "position",
+          "is_default",
           "available",
           "unavailable_reason"
         ],
