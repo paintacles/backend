@@ -38,6 +38,7 @@ async def _signup(client, **over) -> dict:
         "password": PASSWORD,
         "phone": "+14155550100",
         "first_name": "Ada",
+        "last_name": "Lovelace",
         **over,
     }
     r = await client.post(f"{C}/register", json=body)
@@ -423,7 +424,14 @@ async def test_deletion_strips_the_account_but_keeps_the_books(client, db, admin
     assert any("deleted" in m["subject"] for m in await _mails(db, me["email"]))
     # The address is free again.
     again = await client.post(
-        f"{C}/register", json={"email": me["email"], "password": PASSWORD, "phone": "+14155550100"}
+        f"{C}/register",
+        json={
+            "email": me["email"],
+            "password": PASSWORD,
+            "phone": "+14155550100",
+            "first_name": "Ada",
+            "last_name": "Lovelace",
+        },
     )
     assert again.status_code == 201
 

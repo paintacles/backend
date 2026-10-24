@@ -149,7 +149,13 @@ async def test_unlock_a_locked_customer(client, db, admin_headers):
     email = f"lock-{uuid.uuid4().hex[:6]}@example.com"
     await client.post(
         f"{C}/register",
-        json={"email": email, "password": "correct-horse-12", "phone": "+14155550100"},
+        json={
+            "email": email,
+            "password": "correct-horse-12",
+            "phone": "+14155550100",
+            "first_name": "Ada",
+            "last_name": "Lovelace",
+        },
     )
     for _ in range(5):
         await client.post(f"{C}/login", json={"email": email, "password": "wrong-wrong-wrong"})
