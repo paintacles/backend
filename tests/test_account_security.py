@@ -28,7 +28,13 @@ async def _signup(client, email: str | None = None) -> dict:
     email = email or f"acct-{uuid.uuid4().hex[:8]}@example.com"
     r = await client.post(
         f"{C}/register",
-        json={"email": email, "password": PASSWORD, "phone": "+14155550100", "first_name": "Ada"},
+        json={
+            "email": email,
+            "password": PASSWORD,
+            "phone": "+14155550100",
+            "first_name": "Ada",
+            "last_name": "Lovelace",
+        },
     )
     assert r.status_code == 201, r.text[:300]
     return r.json()

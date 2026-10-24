@@ -32,6 +32,8 @@ async def _signup(client, agent: str = CHROME_WIN) -> dict:
         "email": f"dev-{uuid.uuid4().hex[:8]}@example.com",
         "password": PASSWORD,
         "phone": "+14155550100",
+        "first_name": "Ada",
+        "last_name": "Lovelace",
     }
     r = await client.post(f"{C}/register", json=body, headers={"User-Agent": agent})
     assert r.status_code == 201, r.text[:300]
