@@ -60,6 +60,11 @@ class SearchFilters:
     collection_id: uuid.UUID | None = None
     collection_clause: sa.ColumnElement[bool] | None = field(default=None, compare=False)
 
+    def words_only(self) -> SearchFilters:
+        """The same visibility (`status`) with every refinement removed: what the words alone
+        find. A refinement that empties a search says nothing about whether the words are wanted."""
+        return SearchFilters(status=self.status)
+
     def rule(self) -> CollectionRule | None:
         conditions = [{"field": "tag", "op": "equals", "value": t} for t in self.tags]
         conditions += [
@@ -229,6 +234,13 @@ async def search(
         offset,
     )
     return Hits(products, total, total > 0)
+
+
+async def any_buyable(db: AsyncSession, query: str, filters: SearchFilters) -> bool:
+    """Does some product the words match (exactly) have a variant that can be bought now?"""
+    dialect = _dialect(db)
+    where = _where(dialect, query, replace(filters, available=True), fuzzy=False)
+    return (await db.scalar(select(Product.id).where(*where).limit(1))) is not None
 
 
 # --- facets -----------------------------------------------------------------------------
@@ -473,15 +485,29 @@ def today() -> date:
     return datetime.now(UTC).date()
 
 
-async def record_term(db: AsyncSession, term: str, *, found_nothing: bool) -> None:
-    """Count one search of `term` today. Only the term and the day are stored."""
+async def record_term(
+    db: AsyncSession,
+    term: str,
+    *,
+    found_nothing: bool,
+    near_miss: bool = False,
+    unavailable: bool = False,
+) -> None:
+    """Count one search of `term` today, in the one bucket that says how it went (or none, when
+    it found what was asked for). Only the term and the day are stored."""
     if _dialect(db) == "postgresql":
         from sqlalchemy.dialects.postgresql import insert
     else:
         from sqlalchemy.dialects.sqlite import insert
-    zero = 1 if found_nothing else 0
+    zero, near, out = int(found_nothing), int(near_miss), int(unavailable)
     statement = insert(SearchTerm).values(
-        id=uuid.uuid4(), day=today(), term=term, searches=1, zero_results=zero
+        id=uuid.uuid4(),
+        day=today(),
+        term=term,
+        searches=1,
+        zero_results=zero,
+        near_misses=near,
+        unavailable=out,
     )
     await db.execute(
         statement.on_conflict_do_update(
@@ -489,47 +515,89 @@ async def record_term(db: AsyncSession, term: str, *, found_nothing: bool) -> No
             set_={
                 "searches": SearchTerm.searches + 1,
                 "zero_results": SearchTerm.zero_results + zero,
+                "near_misses": SearchTerm.near_misses + near,
+                "unavailable": SearchTerm.unavailable + out,
             },
         )
     )
 
 
 async def insights(db: AsyncSession, days: int, limit: int, min_count: int) -> dict:
-    """What shoppers searched for over the last `days`, and what found nothing. Terms searched
-    fewer than `min_count` times are left out, so one-off (possibly personal) queries are never
-    shown to an admin."""
+    """What shoppers searched for over the last `days`, and what did not give them what they
+    asked for. Terms searched fewer than `min_count` times are left out, so one-off (possibly
+    personal) queries are never shown to an admin."""
     since = today() - timedelta(days=days - 1)
     searches = func.sum(SearchTerm.searches)
     zero = func.sum(SearchTerm.zero_results)
+    near = func.sum(SearchTerm.near_misses)
+    out = func.sum(SearchTerm.unavailable)
 
     async def ranked(measure, floor: int) -> list[dict]:
         rows = await db.execute(
-            select(SearchTerm.term, searches, zero)
+            select(SearchTerm.term, searches, zero, near, out)
             .where(SearchTerm.day >= since)
             .group_by(SearchTerm.term)
             .having(measure >= floor)
             .order_by(measure.desc(), SearchTerm.term)
             .limit(limit)
         )
-        return [{"term": term, "searches": int(s), "zero_results": int(z)} for term, s, z in rows]
+        return [
+            {
+                "term": term,
+                "searches": int(s),
+                "zero_results": int(z),
+                "near_misses": int(n),
+                "unavailable": int(u),
+            }
+            for term, s, z, n, u in rows
+        ]
 
     totals = (
         await db.execute(
             select(
                 func.coalesce(searches, 0),
                 func.coalesce(zero, 0),
+                func.coalesce(near, 0),
+                func.coalesce(out, 0),
                 func.count(sa.distinct(SearchTerm.term)),
             ).where(SearchTerm.day >= since)
         )
     ).one()
+
+    # Whole-day totals over every term (one-offs included, as in the totals above): no term is
+    # named, so nothing hidden by `min_count` can be read from them.
+    by_day = {
+        row[0]: row[1:]
+        for row in (
+            await db.execute(
+                select(SearchTerm.day, searches, zero, near, out)
+                .where(SearchTerm.day >= since)
+                .group_by(SearchTerm.day)
+            )
+        ).all()
+    }
+    daily = []
+    for offset in range(days):
+        day = since + timedelta(days=offset)
+        s, z, n, u = (int(v) for v in by_day.get(day, (0, 0, 0, 0)))
+        daily.append(
+            {"day": day, "searches": s, "zero_results": z, "near_misses": n, "unavailable": u}
+        )
+
+    floor = max(min_count, 1)
     return {
         "days": days,
         "min_count": min_count,
         "searches": int(totals[0]),
         "zero_result_searches": int(totals[1]),
-        "distinct_terms": int(totals[2]),
+        "near_miss_searches": int(totals[2]),
+        "unavailable_searches": int(totals[3]),
+        "distinct_terms": int(totals[4]),
         "top": await ranked(searches, min_count),
-        "zero_results": await ranked(zero, max(min_count, 1)),
+        "zero_results": await ranked(zero, floor),
+        "near_misses": await ranked(near, floor),
+        "unavailable": await ranked(out, floor),
+        "daily": daily,
     }
 
 
