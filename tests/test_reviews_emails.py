@@ -13,6 +13,7 @@ from domains.reviews.models import Review, ReviewRequest, ReviewStatus
 from tests.reviews_support import (
     R,
     delivered_order,
+    product_in_sizes,
     products,
     rating_of,
     review_body,
@@ -98,6 +99,18 @@ async def test_only_unreviewed_products_are_listed(client, admin_headers, db):
     await sweep(db)
     (mail,) = await sent(db, "review_request", email)
     assert "Already Reviewed Mug" not in mail["text"]
+
+
+async def test_a_product_in_two_sizes_is_listed_once(client, admin_headers, db):
+    pid, (small, large) = await product_in_sizes(client, admin_headers)
+    h, cid = await shopper(client)
+    email = await email_of(client, h)
+    await delivered_order(db, cid, [small, large], days_ago=8)
+    await db.execute(update(Product).where(Product.id == UUID(pid)).values(title="Twin Size Tee"))
+    await db.flush()
+    await sweep(db)
+    (mail,) = await sent(db, "review_request", email)
+    assert mail["text"].count("Twin Size Tee") == 1
 
 
 async def test_a_fully_reviewed_order_gets_no_request_and_is_not_asked_again(

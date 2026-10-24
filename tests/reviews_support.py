@@ -37,6 +37,11 @@ async def products(client, admin, n: int = 1) -> list[tuple[str, str]]:
     return out
 
 
+async def product_in_sizes(client, admin, n: int = 2) -> tuple[str, list[str]]:
+    """One live product with n variants (sizes): (product_id, variant_ids)."""
+    return await _product(client, admin, variants=n)
+
+
 async def delivered_order(
     db,
     customer_id: UUID,

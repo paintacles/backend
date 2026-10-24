@@ -5,12 +5,13 @@ from uuid import UUID
 
 from sqlalchemy import select, update
 
-from domains.reviews.models import Review, ReviewEvent, ReviewStatus
+from domains.reviews.models import Review, ReviewEvent, ReviewRequest, ReviewStatus
 from tests.reviews_support import (
     GOOD,
     R,
     delivered_order,
     name_customer,
+    product_in_sizes,
     products,
     rating_of,
     review_body,
@@ -120,6 +121,63 @@ async def test_the_requests_list_shows_only_what_can_still_be_reviewed(client, a
     (order,) = body["items"]
     assert [i["product_id"] for i in order["items"]] == [a[0]]
     assert 49 <= order["items"][0]["days_left"] <= 50
+
+
+async def test_two_sizes_of_one_product_are_listed_once_in_an_order(client, admin_headers, db):
+    pid, (small, large) = await product_in_sizes(client, admin_headers)
+    h, cid = await shopper(client)
+    await delivered_order(db, cid, [small, large], days_ago=3)
+    body = (await client.get(f"{R}/requests", headers=h)).json()
+    assert body["total"] == 1
+    (order,) = body["items"]
+    assert [i["product_id"] for i in order["items"]] == [pid]
+    assert order["bulk_checkout"] is False  # one product, however many lines it took
+
+
+async def test_the_requests_pages_and_total_count_products(client, admin_headers, db):
+    pid_a, (a_small, a_large) = await product_in_sizes(client, admin_headers)
+    ((pid_b, vid_b),) = await products(client, admin_headers)
+    h, cid = await shopper(client)
+    await delivered_order(db, cid, [a_small, a_large, vid_b], days_ago=3)
+    seen = []
+    for page in (1, 2):
+        body = (
+            await client.get(f"{R}/requests", params={"page": page, "page_size": 1}, headers=h)
+        ).json()
+        assert body["total"] == 2 and body["pages"] == 2
+        seen += [i["product_id"] for o in body["items"] for i in o["items"]]
+    assert sorted(seen) == sorted([pid_a, pid_b])
+    empty = (
+        await client.get(f"{R}/requests", params={"page": 3, "page_size": 1}, headers=h)
+    ).json()
+    assert empty["items"] == []
+
+
+async def test_the_listed_request_is_the_one_that_closes_last(client, admin_headers, db):
+    _pid, (small, large) = await product_in_sizes(client, admin_headers)
+    h, cid = await shopper(client)
+    await delivered_order(db, cid, [small, large], days_ago=1)
+    soon, later = (await db.execute(select(ReviewRequest))).scalars().all()
+    soon.expires_at = datetime.now(UTC) + timedelta(days=5)
+    later.expires_at = datetime.now(UTC) + timedelta(days=40)
+    await db.flush()
+    (order,) = (await client.get(f"{R}/requests", headers=h)).json()["items"]
+    (item,) = order["items"]
+    assert 39 <= item["days_left"] <= 40
+
+
+async def test_a_product_bought_twice_is_listed_in_each_order_until_it_is_reviewed(
+    client, admin_headers, db
+):
+    pid, (small, large) = await product_in_sizes(client, admin_headers)
+    h, cid = await shopper(client)
+    await delivered_order(db, cid, [small], days_ago=5)
+    await delivered_order(db, cid, [large], days_ago=2)
+    body = (await client.get(f"{R}/requests", headers=h)).json()
+    assert body["total"] == 2 and len(body["items"]) == 2
+    assert (await write(client, h, pid)).status_code == 201
+    body = (await client.get(f"{R}/requests", headers=h)).json()
+    assert body["total"] == 0 and body["items"] == []
 
 
 # -- what is stored -------------------------------------------------------------------------------
