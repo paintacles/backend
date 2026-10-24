@@ -80,6 +80,14 @@ reset links travel by email, so a silent test sink would lock every new customer
 upload (a variant's or a product's) 12 MiB (a 10 MiB file plus framing; bigger files use the upload grant,
 which sends them straight to storage). A body that lies about its length, or streams with none, is stopped when it crosses the limit.
 
+**Unhandled errors.** An exception the code did not handle is answered with `500` and the usual
+envelope, `error.code: "internal_error"`, and `Cache-Control: no-store`. It passes through the same layers
+as every other reply, so it carries the CORS headers and `X-Request-ID` (quote that id when reporting
+it). Before this, such a failure was a plain-text `500` without CORS headers, which a browser cannot
+read and reports as a lost connection (`fetch` rejects), so a client could not tell a crash from being
+offline. Do not retry automatically. A failure of the platform itself (a function timeout or running out
+of memory) happens outside the app and can still arrive without the envelope.
+
 **Admin console.** `ADMIN_BASE_URL` is where invitation, authenticator and password-reset links point
 (default `{FRONTEND_BASE_URL}/admin`). `ADMIN_ACCESS_MINUTES` (15), `ADMIN_SESSION_HOURS` (12) and
 `ADMIN_INVITE_HOURS` (72) set the lifetimes. Create the first owner once with

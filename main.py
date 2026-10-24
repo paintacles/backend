@@ -24,7 +24,7 @@ from core.headers import SecureHeadersMiddleware
 from core.landing import landing_html
 from core.logging import configure as configure_logging
 from core.logging import get_logger
-from core.middleware import BodyLimitMiddleware, RequestIDMiddleware
+from core.middleware import BodyLimitMiddleware, RequestIDMiddleware, UnhandledErrorMiddleware
 from core.rate_limit import STORAGE_SOURCE, limiter, rate_limit_handler, shared_limiter
 from core.sentry import scrub_event
 from domains.account.router import router as account_router
@@ -111,6 +111,9 @@ except ConfigError:
 # Added first, so it is the innermost user middleware: its 413 still gets CORS, security
 # headers and the request id from the layers added after it.
 app.add_middleware(BodyLimitMiddleware)
+# Just outside the body limit and inside CORS, so the 500 for an unhandled error carries the CORS
+# headers; without them a browser cannot read it and reports a lost connection.
+app.add_middleware(UnhandledErrorMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=origins,  # empty allowlist = no cross-origin access
