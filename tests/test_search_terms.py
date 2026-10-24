@@ -41,6 +41,18 @@ async def test_only_the_first_page_counts_and_admins_do_not(client, db, admin_he
     assert await terms(db) == {"mug": (1, 0)}
 
 
+async def test_count_false_skips_the_count_and_the_search_still_answers(client, db):
+    await product(db, "Mug")
+    again = await client.get(
+        f"{P}/search", params={"q": "mug", "sort": "price_asc", "count": False}
+    )
+    assert again.status_code == 200 and again.json()["total"] == 1
+    assert await terms(db) == {}
+    await client.get(f"{P}/search", params={"q": "mug", "count": True})
+    await client.get(f"{P}/search", params={"q": "mug"})  # the default counts
+    assert await terms(db) == {"mug": (2, 0)}
+
+
 async def test_no_query_and_personal_looking_queries_are_not_counted(client, db):
     await product(db, "Mug")
     for q in [
