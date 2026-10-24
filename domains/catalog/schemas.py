@@ -4,7 +4,7 @@ read-only fields (ids, timestamps) appear only on responses.
 
 import json
 import os
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Literal
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -489,7 +489,17 @@ class SuggestResponse(BaseModel):
 class SearchTermCount(BaseModel):
     term: str
     searches: int
+    zero_results: int  # the words matched nothing
+    near_misses: int  # only close matches (typos or words the catalog does not use)
+    unavailable: int  # products matched, none can be bought now
+
+
+class SearchDayCount(BaseModel):
+    day: date
+    searches: int
     zero_results: int
+    near_misses: int
+    unavailable: int
 
 
 class SearchInsightsResponse(BaseModel):
@@ -497,9 +507,15 @@ class SearchInsightsResponse(BaseModel):
     min_count: int
     searches: int
     zero_result_searches: int
+    near_miss_searches: int
+    unavailable_searches: int
     distinct_terms: int
     top: list[SearchTermCount]
     zero_results: list[SearchTermCount]
+    near_misses: list[SearchTermCount]
+    unavailable: list[SearchTermCount]
+    # One entry per day of the window, oldest first, days with no searches included.
+    daily: list[SearchDayCount]
 
 
 _TEXT_FIELD_OPS = {

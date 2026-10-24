@@ -25997,6 +25997,40 @@
         ],
         "title": "SavedCardResponse"
       },
+      "SearchDayCount": {
+        "properties": {
+          "day": {
+            "type": "string",
+            "format": "date",
+            "title": "Day"
+          },
+          "searches": {
+            "type": "integer",
+            "title": "Searches"
+          },
+          "zero_results": {
+            "type": "integer",
+            "title": "Zero Results"
+          },
+          "near_misses": {
+            "type": "integer",
+            "title": "Near Misses"
+          },
+          "unavailable": {
+            "type": "integer",
+            "title": "Unavailable"
+          }
+        },
+        "type": "object",
+        "required": [
+          "day",
+          "searches",
+          "zero_results",
+          "near_misses",
+          "unavailable"
+        ],
+        "title": "SearchDayCount"
+      },
       "SearchFacets": {
         "properties": {
           "total": {
@@ -26075,6 +26109,14 @@
             "type": "integer",
             "title": "Zero Result Searches"
           },
+          "near_miss_searches": {
+            "type": "integer",
+            "title": "Near Miss Searches"
+          },
+          "unavailable_searches": {
+            "type": "integer",
+            "title": "Unavailable Searches"
+          },
           "distinct_terms": {
             "type": "integer",
             "title": "Distinct Terms"
@@ -26092,6 +26134,27 @@
             },
             "type": "array",
             "title": "Zero Results"
+          },
+          "near_misses": {
+            "items": {
+              "$ref": "#/components/schemas/SearchTermCount"
+            },
+            "type": "array",
+            "title": "Near Misses"
+          },
+          "unavailable": {
+            "items": {
+              "$ref": "#/components/schemas/SearchTermCount"
+            },
+            "type": "array",
+            "title": "Unavailable"
+          },
+          "daily": {
+            "items": {
+              "$ref": "#/components/schemas/SearchDayCount"
+            },
+            "type": "array",
+            "title": "Daily"
           }
         },
         "type": "object",
@@ -26100,9 +26163,14 @@
           "min_count",
           "searches",
           "zero_result_searches",
+          "near_miss_searches",
+          "unavailable_searches",
           "distinct_terms",
           "top",
-          "zero_results"
+          "zero_results",
+          "near_misses",
+          "unavailable",
+          "daily"
         ],
         "title": "SearchInsightsResponse"
       },
@@ -26199,13 +26267,23 @@
           "zero_results": {
             "type": "integer",
             "title": "Zero Results"
+          },
+          "near_misses": {
+            "type": "integer",
+            "title": "Near Misses"
+          },
+          "unavailable": {
+            "type": "integer",
+            "title": "Unavailable"
           }
         },
         "type": "object",
         "required": [
           "term",
           "searches",
-          "zero_results"
+          "zero_results",
+          "near_misses",
+          "unavailable"
         ],
         "title": "SearchTermCount"
       },

@@ -1942,7 +1942,7 @@ Nothing is counted or remembered. A past search is offered only after 5 or more 
 
 ### GET /search/insights
 
-What shoppers search for and what finds nothing, over the last `days` (admin).
+What shoppers search for and what does not give them what they asked for, over the last `days` (admin): words that match nothing, words that match only sold-out designs, words that match only by a typo, and a total per day.
 
 **Access:** Admin Bearer token (any role)  
 **Rate limit:** `200/minute`
@@ -1967,19 +1967,52 @@ Query parameters:
   "min_count": 2,
   "searches": 420,
   "zero_result_searches": 18,
+  "near_miss_searches": 9,
+  "unavailable_searches": 14,
   "distinct_terms": 96,
   "top": [
     {
       "term": "sunset poster",
       "searches": 34,
-      "zero_results": 0
+      "zero_results": 0,
+      "near_misses": 0,
+      "unavailable": 0
     }
   ],
   "zero_results": [
     {
       "term": "neon sign",
       "searches": 6,
-      "zero_results": 6
+      "zero_results": 6,
+      "near_misses": 0,
+      "unavailable": 0
+    }
+  ],
+  "near_misses": [
+    {
+      "term": "hodie",
+      "searches": 4,
+      "zero_results": 0,
+      "near_misses": 4,
+      "unavailable": 0
+    }
+  ],
+  "unavailable": [
+    {
+      "term": "gather round blanket",
+      "searches": 8,
+      "zero_results": 0,
+      "near_misses": 0,
+      "unavailable": 8
+    }
+  ],
+  "daily": [
+    {
+      "day": "2026-10-24",
+      "searches": 17,
+      "zero_results": 1,
+      "near_misses": 0,
+      "unavailable": 2
     }
   ]
 }
@@ -1990,16 +2023,25 @@ Query parameters:
 | `days` | integer | Look-back window in days, 1 to 730 (default 30). |
 | `min_count` | integer | Terms searched fewer times than this are left out, so a one-off query is never shown (default 2). |
 | `searches` | integer | All counted searches in the window, including terms below the threshold. |
-| `zero_result_searches` | integer | Searches that found nothing. |
+| `zero_result_searches` | integer | Searches whose words matched nothing, not even close matches. |
+| `near_miss_searches` | integer | Searches that had only close matches (typos, or words the catalog does not use). |
+| `unavailable_searches` | integer | Searches that matched products, none of which can be bought now. |
 | `distinct_terms` | integer | Different terms searched. |
 | `top` | array of object | Most searched terms. |
 | `top[].term` | string | The cleaned term (words only, lower case). |
 | `top[].searches` | integer | How many times it was searched. |
-| `top[].zero_results` | integer | How many of those found nothing. |
-| `zero_results` | array of object | Terms that found nothing most often. |
-| `zero_results[].term` | string | The cleaned term (words only, lower case). |
-| `zero_results[].searches` | integer | How many times it was searched. |
-| `zero_results[].zero_results` | integer | How many of those found nothing. |
+| `top[].zero_results` | integer | How many of those matched nothing. |
+| `top[].near_misses` | integer | How many of those had only close matches. |
+| `top[].unavailable` | integer | How many of those matched only products that cannot be bought now. |
+| `zero_results` | array of object | Terms that matched nothing most often (same fields as `top[]`). |
+| `near_misses` | array of object | Terms that had only close matches most often (same fields). |
+| `unavailable` | array of object | Terms that matched only sold-out products most often (same fields). |
+| `daily` | array of object | One entry per day of the window, oldest first, days with no searches included. |
+| `daily[].day` | string (date) | The day (UTC). |
+| `daily[].searches` | integer | All counted searches that day, every term included. |
+| `daily[].zero_results`, `daily[].near_misses`, `daily[].unavailable` | integer | How many of them went each way. |
+
+A search is in at most one of the three outcomes; the rest found what was asked for. Counts made before 2026-10-24 have no `near_misses` or `unavailable` (they read 0), and their `zero_results` also includes searches that a filter emptied.
 
 **Status Codes**
 
@@ -6580,6 +6622,15 @@ Every route-specific code this domain returns, with the routes that can return i
 
 ## Changelog
 
+### 2026-10-24 (unmet demand in search insights) NON-BREAKING
+
+**Added**
+- `GET /catalog/search/insights` returns `near_misses` and `unavailable` lists (terms that had only close matches, and terms whose matches cannot be bought now), the totals `near_miss_searches` and `unavailable_searches`, and `daily`, one entry per day of the window. Every term object has `near_misses` and `unavailable` beside `zero_results`.
+- Migration `e8c1a4b7d9f2` adds `near_misses` and `unavailable` to `search_terms` (default 0). Run it before the new code serves traffic: the insights route reads the columns.
+
+**Changed**
+- `zero_results` now means the words alone matched nothing. Before, a search that a filter emptied (a price range, a tag, a category) was counted as finding nothing although its words matched products, and a typo that got close matches was kept out. Days counted before the change keep the old meaning. `/suggest` reads the same count, so a term is no longer held back from suggestions by searches a filter emptied.
+
 ### 2026-10-24 (search count flag) NON-BREAKING
 
 **Added**
@@ -7407,8 +7458,8 @@ Errors: 422 `invalid_search_filter` (too many filters, `option` not `Name:Value`
 
 #### What is remembered
 
-Each first-page public search adds one to a count for **(day, term)**, and to a second count if it found nothing.
-That is all that is stored: no account, address, device, session, filters, results or time of day, so a row cannot
+Each first-page public search adds one to a count for **(day, term)**, and to one more count when it did not give
+the shopper what they asked for (see How a search is judged). That is all that is stored: no account, address, device, session, filters, results or time of day, so a row cannot
 be traced to a person or joined into one person's history. Admin searches, further pages, suggestions and empty
 queries are not counted. The term is words only (operators and punctuation dropped, lower case, at most 8 words and
 64 characters). A query that looks like personal data (contains `@`, a link, or a run of five or more digits) or a
@@ -7422,10 +7473,27 @@ refinements look like several searches, and `/suggest` offers a term once it has
 lowers the count, so a client cannot use it to add searches it did not make. Anyone can still call the route directly
 and repeat a term; the threshold and the personal-data check are the guard for that, not the flag.
 
-`GET /catalog/search/insights` (admin) returns the top terms and the terms that found nothing over the last `days`
-(default 30). The response is `{days, min_count, searches, zero_result_searches, distinct_terms, top, zero_results}`; `top` and `zero_results` hold `{term, searches, zero_results}` (how many of those searches found nothing). Terms searched fewer than `min_count` times (default 2) are left out, so a one-off query is never
-shown. The totals (`searches`, `zero_result_searches`, `distinct_terms`) include them. `/suggest` offers a past search only after 5 or more searches, mostly finding
-results.
+#### How a search is judged
+
+Each counted search is judged on its words alone, as a public shopper sees them (live products). The shopper's own
+refinements (a price range, a tag, an option, a colour, a category, a collection, "in stock", "on sale", a rating) are
+left out, because they can empty a search whose words the catalog serves well. A search is then in one bucket:
+
+| Bucket | Meaning |
+|---|---|
+| `zero_results` | The words match nothing, not even as a typo. |
+| `near_misses` | Only close matches (the typo fallback) came back: `fuzzy: true`, or a word the catalog does not use. |
+| `unavailable` | Products match exactly, but none has a variant that can be bought now. They are still shown to the shopper. |
+| none | Something that can be bought matched. |
+
+The extra lookups run only for counted searches, and a failure in them never fails the search.
+
+`GET /catalog/search/insights` (admin) returns the top terms and the terms in each bucket over the last `days`
+(default 30), plus a total per day. `top` and each bucket list hold `{term, searches, zero_results, near_misses,
+unavailable}`. Terms searched fewer than `min_count` times (default 2) are left out of every list, so a one-off query is never
+shown. The totals (`searches`, `zero_result_searches`, `near_miss_searches`, `unavailable_searches`, `distinct_terms`)
+and the `daily` entries include them, but name no term. `/suggest` offers a past search only after 5 or more searches,
+mostly finding results.
 
 #### Operating it
 
