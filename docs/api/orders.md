@@ -1729,7 +1729,7 @@ Body: `application/json`
 | `shipping_address.country` | string | Yes | Min length 2; Max length 3 | country first: the province and postal code rules depend on it |
 | `shipping_address.province` | string \| null | No | Max length 120 | State or province code. Required for some countries; the allowed codes come from `GET /api/v1/meta/countries`. |
 | `shipping_address.postal_code` | string | No | Max length 20; Default `""` | Postal or ZIP code, validated against the country's format (`GET /api/v1/meta/countries`). |
-| `shipping_address.phone` | string \| null | No | Max length 40 | Recipient phone in international format; defaults to the account phone. |
+| `shipping_address.phone` | string \| null | No | Max length 40 | Recipient phone, a valid international number with a leading `+`; defaults to the account phone. |
 | `shipping_address.is_default` | boolean | No | Default `false` | True for the address pre-selected at checkout. Only one address is the default. |
 | `save_address` | boolean | No | Default `false` | Also save the inline address. Only valid with `shipping_address`. |
 | `currency` | string \| null | No | Min length 3; Max length 3; Pattern `^[A-Za-z]{3}$` | Defaults to the customer's preferred currency; fixed on the order together with the rate used. |

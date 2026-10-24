@@ -400,7 +400,13 @@ async def test_admin_routes_need_a_live_admin_session(client, db):
     assert r.status_code == 401 and r.json()["error"]["code"] == "session_ended"
     customer = await client.post(
         "/api/v1/customers/register",
-        json={"email": "c@example.com", "password": "correct-horse-12", "phone": "+14155550100"},
+        json={
+            "email": "c@example.com",
+            "password": "correct-horse-12",
+            "phone": "+14155550100",
+            "first_name": "Ada",
+            "last_name": "Lovelace",
+        },
     )
     r = await client.get("/api/v1/admin/currency-rates", headers=_bearer(customer.json()["token"]))
     assert r.status_code == 403

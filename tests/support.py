@@ -35,6 +35,7 @@ async def register(client, prefix: str = "u") -> dict:
             "email": email,
             "password": "correct-horse-12",
             "first_name": "Ada",
+            "last_name": "Lovelace",
             "phone": "+14155550100",
         },
     )

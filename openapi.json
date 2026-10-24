@@ -25484,27 +25484,15 @@
             "title": "Phone"
           },
           "first_name": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 120
-              },
-              {
-                "type": "null"
-              }
-            ],
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
             "title": "First Name"
           },
           "last_name": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 120
-              },
-              {
-                "type": "null"
-              }
-            ],
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
             "title": "Last Name"
           },
           "preferred_currency": {
@@ -25524,7 +25512,9 @@
         "required": [
           "email",
           "password",
-          "phone"
+          "phone",
+          "first_name",
+          "last_name"
         ],
         "title": "RegisterRequest"
       },
