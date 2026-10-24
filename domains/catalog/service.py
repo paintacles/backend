@@ -13,7 +13,14 @@ from sqlalchemy import and_, not_, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domains.catalog import collection_rules, highlight_repository, image_service, repository, rules
+from domains.catalog import (
+    category_service,
+    collection_rules,
+    highlight_repository,
+    image_service,
+    repository,
+    rules,
+)
 from domains.catalog.errors import (
     BelowCostError,
     CollectionChangeUnconfirmedError,
@@ -50,7 +57,6 @@ from domains.catalog.models import (
     Variant,
     VariantPriceChange,
 )
-from domains.catalog.product_types import ProductType, ProductTypeSource, classify_blueprint
 from domains.catalog.schemas import (
     MAX_ATTRIBUTES_BYTES,
     CollectionCreate,
@@ -119,6 +125,10 @@ async def create(db: AsyncSession, data: ProductCreate) -> Product:
         if taken_now:
             raise SkuConflictError(min(taken_now)) from exc
         raise
+    # After the save, so the SKU race handling above keeps its shape; a hand-made product has
+    # no blueprint title, so it lands in "Others" unless the owner places it.
+    await category_service.assign_auto(db, product)
+    await repository.save(db, product)  # again: the flush expires the computed columns
     # Fresh instances carry no loaded relationships; refresh explicitly so
     # response serialization never triggers lazy IO outside async context.
     await db.refresh(product, attribute_names=["variants", "images"])
@@ -177,23 +187,16 @@ async def update(db: AsyncSession, product_id: UUID, data: ProductUpdate) -> Pro
             else:
                 merged[key] = value
         product.metafields = merged
-    if "product_type" in data.model_fields_set:
-        _set_product_type(product, data.product_type)
+    if data.owner_tags is not None:
+        # Kept apart from `tags`, which every sync rewrites from the supplier.
+        product.metafields = {**(product.metafields or {}), "owner_tags": data.owner_tags}
+    if "category_id" in data.model_fields_set:
+        await category_service.place_by_owner(db, product, data.category_id)
+    elif data.owner_tags is not None:
+        # New tags are new clues; a hand-placed product ignores them.
+        await category_service.assign_auto(db, product)
     await repository.save(db, product)
     return product
-
-
-def _set_product_type(product: Product, chosen: ProductType | None) -> None:
-    """A chosen type sticks through every later sync; null gives the type back to the sync and
-    reads it again from the blueprint title the last sync stored."""
-    if chosen is not None:
-        product.product_type = chosen.value
-        product.product_type_source = ProductTypeSource.MANUAL.value
-        return
-    title = ((product.metafields or {}).get("provider", {}) or {}).get("blueprint_title")
-    found = classify_blueprint(title if isinstance(title, str) else None)
-    product.product_type = found.value if found else None
-    product.product_type_source = ProductTypeSource.AUTO.value
 
 
 async def _readiness_reasons(db: AsyncSession, variants: list[Variant]) -> list[str]:

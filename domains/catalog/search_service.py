@@ -200,7 +200,7 @@ async def suggest(
                 "title": product.title,
                 "slug": product.slug,
                 "handle": make_handle(product.slug, product.uid),
-                "product_type": product.product_type,
+                "category": view["category"],
                 "image": view["images"][0] if view["images"] else None,
                 "price_from_minor": view["price_from_minor"],
             }

@@ -119,7 +119,7 @@ async def test_search_facets_are_typed_and_keep_their_numbers(client, db):
         "total",
         "tags",
         "options",
-        "types",
+        "categories",
         "colour_families",
         "price_minor",
         "on_sale",

@@ -13,6 +13,7 @@ from decimal import Decimal
 from typing import ClassVar
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     Computed,
     Date,
@@ -27,6 +28,7 @@ from sqlalchemy import (
     UniqueConstraint,
     event,
     func,
+    text,
 )
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.dialects.postgresql import JSONB
@@ -54,7 +56,7 @@ class Product(IdMixin, TimestampMixin, Base):
         # "At least N stars" over live products, and the rating sort.
         Index("ix_products_status_rating_avg", "status", "rating_avg"),
         # The storefront's first filter (what kind of thing), always over live products.
-        Index("ix_products_status_product_type", "status", "product_type"),
+        Index("ix_products_status_category_id", "status", "category_id"),
     )
 
     # Words for people and search engines; free to change and not unique. The uid is the
@@ -71,14 +73,19 @@ class Product(IdMixin, TimestampMixin, Base):
         default=ProductStatus.DRAFT,
     )
     metafields: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default="{}")
-    # A `domains.catalog.product_types.ProductType` value, read from the supplier blueprint's
-    # title on sync. Null until a product has been synced with a blueprint (or for one made by
-    # hand). Stored as text, not a database enum, so a new type needs no migration.
-    product_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
-    # "auto" (sync keeps it current) or "manual" (the owner chose it; sync leaves it alone).
-    product_type_source: Mapped[str] = mapped_column(
+    # The category the product belongs to (see `Category`). Sync and the owner's word lists keep
+    # it current while `category_source` is "auto"; once the owner picks one by hand it is
+    # "manual" and nothing but the owner changes it. A product that matches no category sits in
+    # the fallback one ("Others"), so a null here only means "not classified yet".
+    category_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("categories.id", ondelete="SET NULL"), nullable=True
+    )
+    category_source: Mapped[str] = mapped_column(
         String(8), nullable=False, default="auto", server_default="auto"
     )
+    # Loaded with the product (a lazy load cannot run in async code). Not a join: a locked read
+    # (`FOR UPDATE`) cannot take the nullable side of an outer join in Postgres.
+    category: Mapped[Category | None] = relationship(lazy="selectin")
 
     # Approved-review tallies, one counter per star. Only domains.reviews.repository.bump_rating
     # changes them (and the nightly reconcile repairs drift); `rating_count` and `rating_avg` are
@@ -329,7 +336,114 @@ class CollectionExclusion(IdMixin, Base):
     )
 
 
+class Category(IdMixin, TimestampMixin, Base):
+    """A kind of product ("Mugs", "Hoodies"): the storefront's browse-by-type grouping.
+
+    Collections are curated by hand; a category is filled automatically. The owner picks the
+    `words` that mean this category and every product whose supplier blueprint title or tags
+    contain one of them belongs to it (see `category_matching`). Categories are ordered, and
+    where a product could be several the first wins. Visibility only decides whether customers
+    get the category's page and tile; it never changes whether its products can be bought.
+
+    Exactly one row is the fallback ("Others"): it holds every product no other category claims,
+    has no words, always sorts last, can never be deleted and is never shown to customers.
+    """
+
+    __tablename__ = "categories"
+    __table_args__ = (
+        CheckConstraint("NOT (is_fallback AND visible)", name="fallback_is_private"),
+        # At most one fallback, enforced by the database.
+        Index(
+            "uq_categories_one_fallback",
+            "is_fallback",
+            unique=True,
+            postgresql_where=text("is_fallback"),
+            sqlite_where=text("is_fallback"),
+        ),
+        Index("ix_categories_position", "position"),
+    )
+
+    # Words for people and search engines; free to change and not unique. The uid is the
+    # identity (see shared/handles.py): minted once, never edited, so a saved link survives a
+    # rename.
+    slug: Mapped[str] = mapped_column(String(255), nullable=False)
+    uid: Mapped[str] = mapped_column(
+        String(UID_LENGTH), unique=True, nullable=False, default=new_uid
+    )
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    # Normalized lowercase words (one per entry), chosen by the owner.
+    words: Mapped[list] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
+    position: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    visible: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("true")
+    )
+    is_fallback: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    # What the shop's size filter is called for this category: a mug has a capacity, not a size.
+    size_label: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="Size", server_default="Size"
+    )
+
+    @property
+    def handle(self) -> str:
+        """The public path segment: `<slug>-<uid>`."""
+        return make_handle(self.slug, self.uid)
+
+    # Filled in by the service whenever a category is returned (not columns).
+    product_count: int = 0
+    banner: ClassVar[dict | None] = None
+    card: ClassVar[dict | None] = None
+
+
+class _PictureColumns:
+    """The picture and resized-copy columns shared by every banner/card table. They mean the
+    same as on `CollectionImage`: the sweep in `image_service` fills the renditions."""
+
+    slot: Mapped[str] = mapped_column(String(16), nullable=False)
+    url: Mapped[str] = mapped_column(Text, nullable=False)
+    alt: Mapped[str] = mapped_column(String(255), nullable=False)
+    width_px: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    height_px: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    renditions: Mapped[list] = mapped_column(JSONB, nullable=False, server_default="[]")
+    thumbhash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    rendition_status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="pending", server_default="pending", index=True
+    )
+    rendition_error: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    rendition_attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+
+
+class CategoryImage(_PictureColumns, IdMixin, TimestampMixin, Base):
+    """A category's own picture for one slot (`banner` or `card`). One row per slot. Kept while
+    the category is hidden: only deleting the category removes it."""
+
+    __tablename__ = "category_images"
+    __table_args__ = (
+        UniqueConstraint("category_id", "slot", name="uq_category_images_slot"),
+        CheckConstraint("slot IN ('banner', 'card')", name="slot"),
+    )
+
+    category_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("categories.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+
+
+class CategoryPageImage(_PictureColumns, IdMixin, TimestampMixin, Base):
+    """The banner and card of the "all categories" page itself. The page is one thing, so a
+    slot is unique on its own."""
+
+    __tablename__ = "category_page_images"
+    __table_args__ = (
+        UniqueConstraint("slot", name="uq_category_page_images_slot"),
+        CheckConstraint("slot IN ('banner', 'card')", name="slot"),
+    )
+
+
 COLLECTION_IMAGE_SLOTS = ("banner", "card")
+CATEGORY_IMAGE_SLOTS = COLLECTION_IMAGE_SLOTS
 HIGHLIGHT_LIMIT = 8
 
 

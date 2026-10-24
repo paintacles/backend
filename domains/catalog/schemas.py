@@ -23,7 +23,7 @@ from pydantic import (
 
 from core.pagination import PaginatedResponse
 from domains.catalog.artwork_schemas import ProductArtworkResponse
-from domains.catalog.product_types import ProductType
+from domains.catalog.category_matching import MAX_WORDS_PER_CATEGORY
 
 SLUG_PATTERN = r"^[a-z0-9]+(?:-[a-z0-9]+)*$"
 
@@ -32,8 +32,12 @@ SLUG_PATTERN = r"^[a-z0-9]+(?:-[a-z0-9]+)*$"
 INT4_MAX = 2_147_483_647
 
 # Sync-owned keys. Printify sync writes these; clients must never forge them,
-# because the sweep, the webhook refresh and the publish gate trust them.
-RESERVED_METAFIELD_KEYS = frozenset({"provider", "sync", "images_meta", "version"})
+# because the sweep, the webhook refresh and the publish gate trust them. `owner_tags` is ours
+# but has its own validated field (`ProductUpdate.owner_tags`), so the open metafields patch
+# cannot write it.
+RESERVED_METAFIELD_KEYS = frozenset({"provider", "sync", "images_meta", "version", "owner_tags"})
+MAX_OWNER_TAGS = 20
+MAX_OWNER_TAG_CHARS = 40
 RESERVED_VARIANT_ATTRS = frozenset(
     {
         "provider",
@@ -65,6 +69,18 @@ def check_metafields(value: dict | None) -> dict | None:
     if _json_size(value) > MAX_METAFIELDS_BYTES:
         raise ValueError(f"metafields exceed {MAX_METAFIELDS_BYTES} bytes")
     return value
+
+
+class CategoryRef(BaseModel):
+    """The category a product belongs to, as a product shows it."""
+
+    id: UUID
+    uid: str
+    slug: str
+    handle: str  # `<slug>-<uid>`, the canonical public path segment
+    name: str
+
+    model_config = ConfigDict(from_attributes=True)
 
 
 def _allowed_image_hosts() -> set[str]:
@@ -283,14 +299,31 @@ class ProductUpdate(BaseModel):
     title: str | None = Field(None, min_length=1, max_length=255)
     description: str | None = Field(None, max_length=MAX_DESCRIPTION_CHARS)
     metafields: dict | None = None
-    # The owner's correction when the blueprint title misleads ("Premium Print" on a mug). An
-    # explicit null hands the type back to the sync, which reads it from the blueprint again.
-    product_type: ProductType | None = None
+    # The owner's correction when the words do not place a product where it belongs. An
+    # explicit null hands the product back to the category word lists.
+    category_id: UUID | None = None
+    # The owner's own tags, kept apart from the supplier's (which every sync rewrites). They
+    # only ever match an existing category's words; they never create a category. Replaces the
+    # whole list; an empty list clears it.
+    owner_tags: list[str] | None = Field(None, max_length=MAX_OWNER_TAGS)
 
     @field_validator("metafields")
     @classmethod
     def _metafields_safe(cls, value: dict | None) -> dict | None:
         return check_metafields(value)
+
+    @field_validator("owner_tags")
+    @classmethod
+    def _owner_tags_clean(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        seen: dict[str, str] = {}
+        for tag in value:
+            tag = tag.strip()
+            if not tag or len(tag) > MAX_OWNER_TAG_CHARS:
+                raise ValueError(f"each tag is 1 to {MAX_OWNER_TAG_CHARS} characters")
+            seen.setdefault(tag.lower(), tag)
+        return list(seen.values())
 
 
 class ProductResponse(BaseModel):
@@ -301,8 +334,8 @@ class ProductResponse(BaseModel):
     title: str
     description: str | None
     status: str
-    product_type: str | None = None  # a ProductType value; null until a sync with a blueprint
-    product_type_source: str = "auto"  # "manual" once the owner set the type
+    category: CategoryRef | None = None  # the fallback "Others" when nothing else matches
+    category_source: str = "auto"  # "manual" once the owner placed the product by hand
     metafields: dict
     variants: list[VariantResponse] = Field(default_factory=list)
     images: list[ImageResponse] = Field(default_factory=list)
@@ -373,7 +406,8 @@ class PublicProductResponse(BaseModel):
     title: str
     description: str | None
     status: str  # always "active" here
-    product_type: str | None  # a ProductType value: hoodies, mugs, ...; null when unknown
+    # Null when the category is hidden from customers or is the fallback.
+    category: CategoryRef | None
     rating_avg: float | None
     rating_count: int
     options: list[PublicOption]
@@ -392,6 +426,13 @@ class FacetCount(BaseModel):
     count: int
 
 
+class CategoryFacet(BaseModel):
+    handle: str  # what the `type` filter takes
+    name: str
+    count: int
+    size_label: str  # what the size filter is called inside this category
+
+
 class PriceSpan(BaseModel):
     """The cheapest buyable price of the lowest and highest priced matches, in minor units."""
 
@@ -406,7 +447,7 @@ class SearchFacets(BaseModel):
         str, list[FacetCount]
     ]  # option name to its values with how many products have them
     # Counted without their own filter, so every choice shows what picking it would give.
-    types: list[FacetCount] = Field(default_factory=list)  # ProductType values
+    categories: list[CategoryFacet] = Field(default_factory=list)  # visible ones only
     colour_families: list[FacetCount] = Field(default_factory=list)  # shared.colour_family names
     price_minor: PriceSpan
     on_sale: int
@@ -428,7 +469,7 @@ class SuggestedProduct(BaseModel):
     title: str
     slug: str
     handle: str
-    product_type: str | None = None  # a ProductType value
+    category: CategoryRef | None = None
     image: PublicImage | None = None  # the first storefront picture
     price_from_minor: int | None = None  # in the response's `currency`; null when not buyable
 
@@ -648,3 +689,142 @@ class CollectionExclusionResponse(BaseModel):
     product_id: UUID
     slug: str
     title: str
+
+
+# --- categories ---------------------------------------------------------------------------
+
+CATEGORY_NAME_MAX = 80
+CATEGORY_SIZE_LABEL_MAX = 32
+
+
+class CategoryCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=CATEGORY_NAME_MAX)
+    # Words in the URL only; the uid in the handle keeps every old link working. Taken from the
+    # name when absent.
+    slug: str | None = Field(None, min_length=1, max_length=255, pattern=SLUG_PATTERN)
+    # The words that put a product here (see category_matching). Normalized on the way in.
+    words: list[str] = Field(default_factory=list, max_length=MAX_WORDS_PER_CATEGORY)
+    size_label: str = Field("Size", min_length=1, max_length=CATEGORY_SIZE_LABEL_MAX)
+    visible: bool = True
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+
+class CategoryUpdate(BaseModel):
+    """Partial update; only the fields sent change. Changing `words` places the automatically
+    matched products again; a hand-placed product never moves."""
+
+    name: str | None = Field(None, min_length=1, max_length=CATEGORY_NAME_MAX)
+    slug: str | None = Field(None, min_length=1, max_length=255, pattern=SLUG_PATTERN)
+    words: list[str] | None = Field(None, max_length=MAX_WORDS_PER_CATEGORY)
+    size_label: str | None = Field(None, min_length=1, max_length=CATEGORY_SIZE_LABEL_MAX)
+    visible: bool | None = None
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    @model_validator(mode="after")
+    def _meaningful(self) -> CategoryUpdate:
+        sent = self.model_fields_set
+        if not sent & {"name", "slug", "words", "size_label", "visible"}:
+            raise ValueError("nothing to update: send name, slug, words, size_label or visible")
+        for key in sent:
+            if getattr(self, key) is None:
+                raise ValueError(f"{key} cannot be null")
+        return self
+
+
+class CategoryOrder(BaseModel):
+    category_ids: list[UUID] = Field(..., max_length=200)
+
+
+class CategoryResponse(BaseModel):
+    """The owner's view of a category."""
+
+    id: UUID
+    uid: str
+    slug: str
+    handle: str  # `<slug>-<uid>`, the canonical public path segment
+    name: str
+    words: list[str]
+    position: int
+    visible: bool  # false: customers get the "unavailable" card; its products are unaffected
+    is_fallback: bool  # "Others": holds what nothing else matches; never shown to customers
+    size_label: str
+    # Products in it: every status for the owner.
+    product_count: int = 0
+    banner: CollectionImageResponse | None = None
+    card: CollectionImageResponse | None = None
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class PublicCategoryResponse(BaseModel):
+    """What a customer sees of a category. A hidden one comes back with `available: false`,
+    its name and pictures, and no products to list."""
+
+    id: UUID
+    uid: str
+    slug: str
+    handle: str
+    name: str
+    size_label: str
+    available: bool
+    product_count: int  # live products only
+    banner: CollectionImageResponse | None = None
+    card: CollectionImageResponse | None = None
+
+
+class CategoriesPageResponse(BaseModel):
+    """The pictures of the "all categories" page itself."""
+
+    banner: CollectionImageResponse | None = None
+    card: CollectionImageResponse | None = None
+
+
+class ReclassifyReport(BaseModel):
+    dry_run: bool
+    moved: int  # products that changed category
+    unchanged: int
+    to_fallback: int  # of the moved: now in "Others"
+    from_fallback: int  # of the moved: found a home out of "Others"
+
+
+class AvailableWord(BaseModel):
+    word: str
+    product_count: int  # products whose clues contain it
+    category_id: UUID | None  # the category that already holds it, if any
+    category_name: str | None
+
+
+class CategoryMatch(BaseModel):
+    category: CategoryRef
+    words: list[str]
+
+
+class ExplainResponse(BaseModel):
+    """Where a title (and tags) would land, and why. `matches` lists every category with a
+    word among the clues, in order; the first is the one chosen."""
+
+    category: CategoryRef
+    is_fallback: bool
+    matches: list[CategoryMatch]
+
+
+class CategoryPublishRequest(BaseModel):
+    dry_run: bool = False
+
+
+class SkippedProduct(BaseModel):
+    id: UUID
+    title: str
+    reasons: list[str]
+
+
+class CategoryPublishReport(BaseModel):
+    """Drafts of a category taken live through the same checks as publishing one by one."""
+
+    dry_run: bool
+    published: int
+    skipped: list[SkippedProduct]
