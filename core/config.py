@@ -495,21 +495,28 @@ _FOREIGN_ORIGIN_PROBES = (
     "https://attacker.example",
     "http://attacker.example",
     "https://attacker.example.com",
+    # Hosts where anyone can register a subdomain. A pattern that matches one (`...\.pages\.dev`
+    # without the project name) hands the API to a stranger's site.
+    "https://attacker.pages.dev",
+    "https://attacker.vercel.app",
+    "https://attacker.workers.dev",
+    "https://attacker.netlify.app",
+    "https://attacker.github.io",
+    "https://attacker.onrender.com",
 )
 
 
 def cors_origin_regex(environ: Mapping[str, str] | None = None) -> str | None:
     """Origin pattern for hosts that change per deploy (a frontend's preview URLs), or None.
 
-    Opt-in with CORS_ALLOW_REGEX (1/true/yes) and never in production, where CORS_ORIGINS
-    is the whole allowlist. The pattern comes from CORS_ORIGIN_REGEX and must match the
-    entire origin (Starlette uses fullmatch). A pattern that also matches a foreign host is
-    refused. It adds to CORS_ORIGINS and does not replace it."""
+    Opt-in with CORS_ALLOW_REGEX (1/true/yes), in production too: that is how a frontend preview
+    is tried against live data, and the deploys it needs cannot be listed in CORS_ORIGINS ahead of
+    time. The pattern comes from CORS_ORIGIN_REGEX and must match the entire origin (Starlette uses
+    fullmatch). One that also matches a foreign or shared-hosting host is refused, and in
+    production it must be https. It adds to CORS_ORIGINS and does not replace it."""
     env_map = os.environ if environ is None else environ
     if (env_map.get("CORS_ALLOW_REGEX") or "").strip().lower() not in ("1", "true", "yes"):
         return None
-    if is_production(env_map):
-        raise ConfigError("CORS_ALLOW_REGEX must be off when ENV is production")
     pattern = (env_map.get("CORS_ORIGIN_REGEX") or "").strip()
     if not pattern:
         raise ConfigError("CORS_ORIGIN_REGEX is required when CORS_ALLOW_REGEX is on")
@@ -519,11 +526,13 @@ def cors_origin_regex(environ: Mapping[str, str] | None = None) -> str | None:
         raise ConfigError("CORS_ORIGIN_REGEX is not a valid regular expression") from None
     if any(compiled.fullmatch(probe) for probe in _FOREIGN_ORIGIN_PROBES):
         raise ConfigError("CORS_ORIGIN_REGEX matches foreign hosts: anchor it to your own domain")
+    if is_production(env_map) and not pattern.startswith("https://"):
+        raise ConfigError("CORS_ORIGIN_REGEX must start with https:// when ENV is production")
     return pattern
 
 
 def assert_cors_regex_safe(environ: Mapping[str, str] | None = None) -> None:
-    """Startup guard: the preview-origin pattern is off in production and, when on, tight."""
+    """Startup guard: the preview-origin pattern, when on, is tight (and https in production)."""
     cors_origin_regex(environ)
 
 

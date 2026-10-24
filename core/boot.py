@@ -23,6 +23,7 @@ from core.config import (
     assert_frontend_url_safe,
     assert_payment_provider_safe,
     assert_pii_key_safe,
+    cors_origin_regex,
     flutterwave_env_conflict,
     is_production,
 )
@@ -161,6 +162,16 @@ def advisories(env: Mapping[str, str]) -> list[str]:
         )
     if is_production(env) and _get(env, "FLUTTERWAVE_SANDBOX_SCENARIO_KEY"):
         out.append("FLUTTERWAVE_SANDBOX_SCENARIO_KEY is set and ignored in production")
+    if is_production(env):
+        try:
+            pattern = cors_origin_regex(env)
+        except ConfigError:
+            pattern = None  # a bad pattern is already a refusal above
+        if pattern:
+            out.append(
+                f"CORS_ALLOW_REGEX is on in production: any origin matching {pattern} may call "
+                "the API, so frontend previews reach live data"
+            )
     return out
 
 
