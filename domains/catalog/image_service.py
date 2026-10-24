@@ -1,6 +1,7 @@
 """Resized product images.
 
-Every product image row (and every collection banner or card) starts `pending`. A sweep (kicked right after images are created, and
+Every product image row (and every collection or category banner or card, and the
+"all categories" page's) starts `pending`. A sweep (kicked right after images are created, and
 on a schedule as the backstop) fetches each source over https from an allowed host, builds
 WebP renditions with Pillow in a thread, stores them in R2 under a content-addressed key
 (immutable, so cacheable forever) and records them on the row, with a ThumbHash preview made
@@ -19,7 +20,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.config import image_max_pixels, image_max_source_bytes, image_rendition_widths
-from domains.catalog.models import CollectionImage, ProductImage
+from domains.catalog.models import (
+    CategoryImage,
+    CategoryPageImage,
+    CollectionImage,
+    ProductImage,
+)
 from domains.catalog.schemas import _allowed_image_hosts
 from domains.ops import service as ops_service
 from shared import images, safe_fetch
@@ -99,7 +105,7 @@ async def fetch_source(url: str) -> bytes:
     return data
 
 
-async def _build(image: ProductImage | CollectionImage) -> None:
+async def _build(image: ProductImage | CollectionImage | CategoryImage | CategoryPageImage) -> None:
     data = await fetch_source(image.url)
     digest = hashlib.sha256(data).hexdigest()[:32]
     original, built = await asyncio.to_thread(
@@ -126,7 +132,9 @@ async def _build(image: ProductImage | CollectionImage) -> None:
     image.rendition_error = None
 
 
-async def _process(image: ProductImage | CollectionImage) -> str:
+async def _process(
+    image: ProductImage | CollectionImage | CategoryImage | CategoryPageImage,
+) -> str:
     image.rendition_attempts += 1
     try:
         await _build(image)
@@ -164,11 +172,12 @@ async def _due(db: AsyncSession, model: type, limit: int) -> list:
 
 
 async def process_pending(db: AsyncSession) -> dict:
-    """One run of the sweep over product images and collection pictures together, sharing
-    one batch. Chains another run while work is left. Flushes only."""
+    """One run of the sweep over product images and collection, category and category-page
+    pictures together, sharing one batch. Chains another run while work is left. Flushes only."""
     rows = await _due(db, ProductImage, BATCH)
-    if len(rows) < BATCH:
-        rows += await _due(db, CollectionImage, BATCH - len(rows))
+    for model in (CollectionImage, CategoryImage, CategoryPageImage):
+        if len(rows) < BATCH:
+            rows += await _due(db, model, BATCH - len(rows))
     outcomes = {"ready": 0, "rejected": 0, "retry": 0}
     for row in rows:
         outcomes[await _process(row)] += 1

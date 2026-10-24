@@ -192,7 +192,7 @@
           "catalog"
         ],
         "summary": "Search Products",
-        "description": "Search products by words, with filters, sorting and optional facet counts.\n\nWords are stemmed and accent insensitive, `\"quotes\"` match a phrase, `-word` excludes,\n`or` widens, the last word also matches as a prefix, and common synonyms (tee, t-shirt)\nare searched together. If nothing matches exactly the close matches are returned with\n`fuzzy: true` and, when clear, a corrected `suggestion`. Price filters are in the\n`currency` asked for, in minor units, on the cheapest buyable variant. `min_rating` keeps products\nwhose average of approved reviews is at least that (only products with enough reviews count),\nand `sort=rating` ranks by that average. The public sees live products only; `status` is admin only.\n\n`type` keeps one product type. `colour` (repeatable, up to 4) keeps products with a buyable\nvariant in any of those colour families. `collection` searches within one collection, in the\ncollection's own order when there are no words and `sort=relevance`.",
+        "description": "Search products by words, with filters, sorting and optional facet counts.\n\nWords are stemmed and accent insensitive, `\"quotes\"` match a phrase, `-word` excludes,\n`or` widens, the last word also matches as a prefix, and common synonyms (tee, t-shirt)\nare searched together. If nothing matches exactly the close matches are returned with\n`fuzzy: true` and, when clear, a corrected `suggestion`. Price filters are in the\n`currency` asked for, in minor units, on the cheapest buyable variant. `min_rating` keeps products\nwhose average of approved reviews is at least that (only products with enough reviews count),\nand `sort=rating` ranks by that average. The public sees live products only; `status` is admin only.\n\n`type` keeps one category: its handle (`mugs-k3x9q2m7`; the uid decides) or its slug. A value\nthat names no category matches nothing. `colour` (repeatable, up to 4) keeps products with a buyable\nvariant in any of those colour families. `collection` searches within one collection, in the\ncollection's own order when there are no words and `sort=relevance`.",
         "operationId": "search_products_api_v1_catalog_search_get",
         "parameters": [
           {
@@ -331,7 +331,8 @@
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/ProductType"
+                  "type": "string",
+                  "maxLength": 120
                 },
                 {
                   "type": "null"
@@ -2304,6 +2305,845 @@
         "responses": {
           "204": {
             "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/catalog/categories": {
+      "get": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "List Categories",
+        "description": "The categories in the owner's order. Customers get the visible ones with at least one\nlive product; the owner gets every one (hidden ones and \"Others\" included) with every\nproduct counted.",
+        "operationId": "list_categories_api_v1_catalog_categories_get",
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1,
+              "title": "Page"
+            }
+          },
+          {
+            "name": "page_size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 20,
+              "title": "Page Size"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaginatedResponse_Union_CategoryResponse__PublicCategoryResponse__"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Create Category",
+        "operationId": "create_category_api_v1_catalog_categories_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CategoryCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CategoryResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/catalog/categories/page": {
+      "get": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Get Categories Page",
+        "description": "The banner and card of the \"all categories\" page itself.",
+        "operationId": "get_categories_page_api_v1_catalog_categories_page_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CategoriesPageResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/catalog/categories/page/images/{slot}": {
+      "put": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Set Categories Page Image",
+        "description": "Set or replace the `banner` (top of the all-categories page) or `card` (its tile).\n`alt` is required; resized copies fill in shortly after.",
+        "operationId": "set_categories_page_image_api_v1_catalog_categories_page_images__slot__put",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "slot",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "enum": [
+                "banner",
+                "card"
+              ],
+              "type": "string",
+              "title": "Slot"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CollectionImageSet"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CategoriesPageResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Remove Categories Page Image",
+        "operationId": "remove_categories_page_image_api_v1_catalog_categories_page_images__slot__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "slot",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "enum": [
+                "banner",
+                "card"
+              ],
+              "type": "string",
+              "title": "Slot"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/catalog/categories/order": {
+      "put": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Reorder Categories",
+        "description": "Set the order of the categories (every one except \"Others\", which stays last). Where a\nproduct could belong to two, the first wins, so automatically placed products are matched\nagain.",
+        "operationId": "reorder_categories_api_v1_catalog_categories_order_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CategoryOrder"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/CategoryResponse"
+                  },
+                  "type": "array",
+                  "title": "Response Reorder Categories Api V1 Catalog Categories Order Put"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/catalog/categories/words": {
+      "get": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "List Category Words",
+        "description": "The words found in the catalog's blueprint titles and tags, most common first, each with\nthe category that already holds it. The list to pick a category's words from.",
+        "operationId": "list_category_words_api_v1_catalog_categories_words_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AvailableWord"
+                  },
+                  "type": "array",
+                  "title": "Response List Category Words Api V1 Catalog Categories Words Get"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/catalog/categories/explain": {
+      "get": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Explain Category",
+        "description": "Where a blueprint title (and tags) would land, and which words matched.",
+        "operationId": "explain_category_api_v1_catalog_categories_explain_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "title",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 300,
+              "default": "",
+              "title": "Title"
+            }
+          },
+          {
+            "name": "tag",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 20,
+              "default": [],
+              "title": "Tag"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExplainResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/catalog/categories/reclassify": {
+      "post": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Reclassify Categories",
+        "description": "Match every automatically placed product again with the current words and order. With\n`dry_run` nothing is written and the report says what would move. Products the owner\nplaced by hand are never touched.",
+        "operationId": "reclassify_categories_api_v1_catalog_categories_reclassify_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "dry_run",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Dry Run"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReclassifyReport"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/catalog/categories/handle/{handle}": {
+      "get": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Get Category By Handle",
+        "description": "A category by its public handle; only the uid decides, so an old slug still lands here and\n`handle` in the answer is the current one. A hidden category (or one with no live product)\nanswers `available: false` with its name and pictures, for the \"unavailable\" card.",
+        "operationId": "get_category_by_handle_api_v1_catalog_categories_handle__handle__get",
+        "parameters": [
+          {
+            "name": "handle",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Handle"
+            }
+          },
+          {
+            "name": "currency",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "USD",
+              "title": "Currency"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/CategoryResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/PublicCategoryResponse"
+                    }
+                  ],
+                  "title": "Response Get Category By Handle Api V1 Catalog Categories Handle  Handle  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/catalog/categories/{category_id}": {
+      "get": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Get Category",
+        "operationId": "get_category_api_v1_catalog_categories__category_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "category_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Category Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CategoryResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Update Category",
+        "description": "Rename, re-slug (old links keep working: the uid decides), change the words, the size\nlabel or whether customers can open the page. Hiding a category changes nothing about its\nproducts or its pictures. Changing `words` matches the automatically placed products again.",
+        "operationId": "update_category_api_v1_catalog_categories__category_id__patch",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "category_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Category Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CategoryUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CategoryResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Delete Category",
+        "description": "Delete a category and its pictures. If products belong to it the answer is 409\n`category_in_use` with their number until the request is repeated with `confirm=true`; they\nthen go to `move_to`, or are matched again against the remaining categories (and land in\n\"Others\" if nothing matches). \"Others\" itself cannot be deleted.",
+        "operationId": "delete_category_api_v1_catalog_categories__category_id__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "category_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Category Id"
+            }
+          },
+          {
+            "name": "confirm",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Confirm"
+            }
+          },
+          {
+            "name": "move_to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Move To"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/catalog/categories/{category_id}/images/{slot}": {
+      "put": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Set Category Image",
+        "description": "Set or replace the category's `banner` (its own page) or `card` (its tile). `alt` is\nrequired. Works the same while the category is hidden, and hiding never removes a picture.\nAnswers with the whole category.",
+        "operationId": "set_category_image_api_v1_catalog_categories__category_id__images__slot__put",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "category_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Category Id"
+            }
+          },
+          {
+            "name": "slot",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "enum": [
+                "banner",
+                "card"
+              ],
+              "type": "string",
+              "title": "Slot"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CollectionImageSet"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CategoryResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Remove Category Image",
+        "description": "Clear a slot, so its fallback applies again. Clearing an empty slot is fine.",
+        "operationId": "remove_category_image_api_v1_catalog_categories__category_id__images__slot__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "category_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Category Id"
+            }
+          },
+          {
+            "name": "slot",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "enum": [
+                "banner",
+                "card"
+              ],
+              "type": "string",
+              "title": "Slot"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/catalog/categories/{category_id}/products/publish": {
+      "post": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Publish Category Drafts",
+        "description": "Take the category's draft products live, each through the same checks as publishing one\nproduct (a product that fails them is skipped, with its reasons). `dry_run` only reports.\nThis is separate from whether the category itself is visible.",
+        "operationId": "publish_category_drafts_api_v1_catalog_categories__category_id__products_publish_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "category_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Category Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CategoryPublishRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CategoryPublishReport"
+                }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -15617,6 +16457,49 @@
         ],
         "title": "AvailabilityResponse"
       },
+      "AvailableWord": {
+        "properties": {
+          "word": {
+            "type": "string",
+            "title": "Word"
+          },
+          "product_count": {
+            "type": "integer",
+            "title": "Product Count"
+          },
+          "category_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category Id"
+          },
+          "category_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category Name"
+          }
+        },
+        "type": "object",
+        "required": [
+          "word",
+          "product_count",
+          "category_id",
+          "category_name"
+        ],
+        "title": "AvailableWord"
+      },
       "BackupCodes": {
         "properties": {
           "backup_codes": {
@@ -16381,6 +17264,394 @@
           "reason"
         ],
         "title": "CartSkippedLine"
+      },
+      "CategoriesPageResponse": {
+        "properties": {
+          "banner": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CollectionImageResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "card": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CollectionImageResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "title": "CategoriesPageResponse",
+        "description": "The pictures of the \"all categories\" page itself."
+      },
+      "CategoryCreate": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "slug": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 255,
+                "minLength": 1,
+                "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Slug"
+          },
+          "words": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 60,
+            "title": "Words"
+          },
+          "size_label": {
+            "type": "string",
+            "maxLength": 32,
+            "minLength": 1,
+            "title": "Size Label",
+            "default": "Size"
+          },
+          "visible": {
+            "type": "boolean",
+            "title": "Visible",
+            "default": true
+          }
+        },
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "CategoryCreate"
+      },
+      "CategoryFacet": {
+        "properties": {
+          "handle": {
+            "type": "string",
+            "title": "Handle"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          },
+          "size_label": {
+            "type": "string",
+            "title": "Size Label"
+          }
+        },
+        "type": "object",
+        "required": [
+          "handle",
+          "name",
+          "count",
+          "size_label"
+        ],
+        "title": "CategoryFacet"
+      },
+      "CategoryMatch": {
+        "properties": {
+          "category": {
+            "$ref": "#/components/schemas/CategoryRef"
+          },
+          "words": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Words"
+          }
+        },
+        "type": "object",
+        "required": [
+          "category",
+          "words"
+        ],
+        "title": "CategoryMatch"
+      },
+      "CategoryOrder": {
+        "properties": {
+          "category_ids": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "maxItems": 200,
+            "title": "Category Ids"
+          }
+        },
+        "type": "object",
+        "required": [
+          "category_ids"
+        ],
+        "title": "CategoryOrder"
+      },
+      "CategoryPublishReport": {
+        "properties": {
+          "dry_run": {
+            "type": "boolean",
+            "title": "Dry Run"
+          },
+          "published": {
+            "type": "integer",
+            "title": "Published"
+          },
+          "skipped": {
+            "items": {
+              "$ref": "#/components/schemas/SkippedProduct"
+            },
+            "type": "array",
+            "title": "Skipped"
+          }
+        },
+        "type": "object",
+        "required": [
+          "dry_run",
+          "published",
+          "skipped"
+        ],
+        "title": "CategoryPublishReport",
+        "description": "Drafts of a category taken live through the same checks as publishing one by one."
+      },
+      "CategoryPublishRequest": {
+        "properties": {
+          "dry_run": {
+            "type": "boolean",
+            "title": "Dry Run",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "CategoryPublishRequest"
+      },
+      "CategoryRef": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "uid": {
+            "type": "string",
+            "title": "Uid"
+          },
+          "slug": {
+            "type": "string",
+            "title": "Slug"
+          },
+          "handle": {
+            "type": "string",
+            "title": "Handle"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "uid",
+          "slug",
+          "handle",
+          "name"
+        ],
+        "title": "CategoryRef",
+        "description": "The category a product belongs to, as a product shows it."
+      },
+      "CategoryResponse": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "uid": {
+            "type": "string",
+            "title": "Uid"
+          },
+          "slug": {
+            "type": "string",
+            "title": "Slug"
+          },
+          "handle": {
+            "type": "string",
+            "title": "Handle"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "words": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Words"
+          },
+          "position": {
+            "type": "integer",
+            "title": "Position"
+          },
+          "visible": {
+            "type": "boolean",
+            "title": "Visible"
+          },
+          "is_fallback": {
+            "type": "boolean",
+            "title": "Is Fallback"
+          },
+          "size_label": {
+            "type": "string",
+            "title": "Size Label"
+          },
+          "product_count": {
+            "type": "integer",
+            "title": "Product Count",
+            "default": 0
+          },
+          "banner": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CollectionImageResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "card": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CollectionImageResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "uid",
+          "slug",
+          "handle",
+          "name",
+          "words",
+          "position",
+          "visible",
+          "is_fallback",
+          "size_label",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "CategoryResponse",
+        "description": "The owner's view of a category."
+      },
+      "CategoryUpdate": {
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 80,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "slug": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 255,
+                "minLength": 1,
+                "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Slug"
+          },
+          "words": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 60
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Words"
+          },
+          "size_label": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 32,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Size Label"
+          },
+          "visible": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Visible"
+          }
+        },
+        "type": "object",
+        "title": "CategoryUpdate",
+        "description": "Partial update; only the fields sent change. Changing `words` places the automatically\nmatched products again; a hand-placed product never moves."
       },
       "ChangePassword": {
         "properties": {
@@ -17935,6 +19206,32 @@
         ],
         "title": "Enrolment",
         "description": "Add `totp_secret` (or scan `otpauth_uri` as a QR code) in an authenticator app, then\nconfirm with the current code: the authenticator is on only from that moment. Shown once."
+      },
+      "ExplainResponse": {
+        "properties": {
+          "category": {
+            "$ref": "#/components/schemas/CategoryRef"
+          },
+          "is_fallback": {
+            "type": "boolean",
+            "title": "Is Fallback"
+          },
+          "matches": {
+            "items": {
+              "$ref": "#/components/schemas/CategoryMatch"
+            },
+            "type": "array",
+            "title": "Matches"
+          }
+        },
+        "type": "object",
+        "required": [
+          "category",
+          "is_fallback",
+          "matches"
+        ],
+        "title": "ExplainResponse",
+        "description": "Where a title (and tags) would land, and why. `matches` lists every category with a\nword among the clues, in order; the first is the one chosen."
       },
       "FacetCount": {
         "properties": {
@@ -20962,6 +22259,49 @@
         ],
         "title": "PaginatedResponse[TransactionResponse]"
       },
+      "PaginatedResponse_Union_CategoryResponse__PublicCategoryResponse__": {
+        "properties": {
+          "items": {
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/CategoryResponse"
+                },
+                {
+                  "$ref": "#/components/schemas/PublicCategoryResponse"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "page": {
+            "type": "integer",
+            "title": "Page"
+          },
+          "page_size": {
+            "type": "integer",
+            "title": "Page Size"
+          },
+          "pages": {
+            "type": "integer",
+            "title": "Pages"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "page",
+          "page_size",
+          "pages"
+        ],
+        "title": "PaginatedResponse[Union[CategoryResponse, PublicCategoryResponse]]"
+      },
       "PaginatedResponse_Union_ProductResponse__PublicProductResponse__": {
         "properties": {
           "items": {
@@ -21748,20 +23088,19 @@
             "type": "string",
             "title": "Status"
           },
-          "product_type": {
+          "category": {
             "anyOf": [
               {
-                "type": "string"
+                "$ref": "#/components/schemas/CategoryRef"
               },
               {
                 "type": "null"
               }
-            ],
-            "title": "Product Type"
+            ]
           },
-          "product_type_source": {
+          "category_source": {
             "type": "string",
-            "title": "Product Type Source",
+            "title": "Category Source",
             "default": "auto"
           },
           "metafields": {
@@ -21853,20 +23192,6 @@
         ],
         "title": "ProductStatus"
       },
-      "ProductType": {
-        "type": "string",
-        "enum": [
-          "hoodies",
-          "sweatshirts",
-          "t_shirts",
-          "mugs",
-          "blankets",
-          "wall_art",
-          "ornaments",
-          "other"
-        ],
-        "title": "ProductType"
-      },
       "ProductUpdate": {
         "properties": {
           "slug": {
@@ -21920,15 +23245,32 @@
             ],
             "title": "Metafields"
           },
-          "product_type": {
+          "category_id": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/ProductType"
+                "type": "string",
+                "format": "uuid"
               },
               {
                 "type": "null"
               }
-            ]
+            ],
+            "title": "Category Id"
+          },
+          "owner_tags": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 20
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Tags"
           }
         },
         "type": "object",
@@ -22619,6 +23961,76 @@
         "title": "PromotionUpdate",
         "description": "Every field optional. While the promotion is a draft any of them may change; once it is\nactive only the wording, the end date and the caps can (a customer is relying on the rest)."
       },
+      "PublicCategoryResponse": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "uid": {
+            "type": "string",
+            "title": "Uid"
+          },
+          "slug": {
+            "type": "string",
+            "title": "Slug"
+          },
+          "handle": {
+            "type": "string",
+            "title": "Handle"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "size_label": {
+            "type": "string",
+            "title": "Size Label"
+          },
+          "available": {
+            "type": "boolean",
+            "title": "Available"
+          },
+          "product_count": {
+            "type": "integer",
+            "title": "Product Count"
+          },
+          "banner": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CollectionImageResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "card": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CollectionImageResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "uid",
+          "slug",
+          "handle",
+          "name",
+          "size_label",
+          "available",
+          "product_count"
+        ],
+        "title": "PublicCategoryResponse",
+        "description": "What a customer sees of a category. A hidden one comes back with `available: false`,\nits name and pictures, and no products to list."
+      },
       "PublicImage": {
         "properties": {
           "url": {
@@ -22798,16 +24210,15 @@
             "type": "string",
             "title": "Status"
           },
-          "product_type": {
+          "category": {
             "anyOf": [
               {
-                "type": "string"
+                "$ref": "#/components/schemas/CategoryRef"
               },
               {
                 "type": "null"
               }
-            ],
-            "title": "Product Type"
+            ]
           },
           "rating_avg": {
             "anyOf": [
@@ -22886,7 +24297,7 @@
           "title",
           "description",
           "status",
-          "product_type",
+          "category",
           "rating_avg",
           "rating_count",
           "options",
@@ -23580,6 +24991,39 @@
           "confirmed"
         ],
         "title": "ReasonedRequest"
+      },
+      "ReclassifyReport": {
+        "properties": {
+          "dry_run": {
+            "type": "boolean",
+            "title": "Dry Run"
+          },
+          "moved": {
+            "type": "integer",
+            "title": "Moved"
+          },
+          "unchanged": {
+            "type": "integer",
+            "title": "Unchanged"
+          },
+          "to_fallback": {
+            "type": "integer",
+            "title": "To Fallback"
+          },
+          "from_fallback": {
+            "type": "integer",
+            "title": "From Fallback"
+          }
+        },
+        "type": "object",
+        "required": [
+          "dry_run",
+          "moved",
+          "unchanged",
+          "to_fallback",
+          "from_fallback"
+        ],
+        "title": "ReclassifyReport"
       },
       "RecommendationItem": {
         "properties": {
@@ -24571,12 +26015,12 @@
             "type": "object",
             "title": "Options"
           },
-          "types": {
+          "categories": {
             "items": {
-              "$ref": "#/components/schemas/FacetCount"
+              "$ref": "#/components/schemas/CategoryFacet"
             },
             "type": "array",
-            "title": "Types"
+            "title": "Categories"
           },
           "colour_families": {
             "items": {
@@ -24823,6 +26267,33 @@
         "title": "SessionResponse",
         "description": "One signed-in device. `current` marks the one making this request."
       },
+      "SkippedProduct": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Reasons"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "reasons"
+        ],
+        "title": "SkippedProduct"
+      },
       "SuggestResponse": {
         "properties": {
           "query": {
@@ -24871,16 +26342,15 @@
             "type": "string",
             "title": "Handle"
           },
-          "product_type": {
+          "category": {
             "anyOf": [
               {
-                "type": "string"
+                "$ref": "#/components/schemas/CategoryRef"
               },
               {
                 "type": "null"
               }
-            ],
-            "title": "Product Type"
+            ]
           },
           "image": {
             "anyOf": [

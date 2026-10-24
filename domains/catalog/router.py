@@ -22,7 +22,7 @@ from core.security import Role, TokenPayload, verify_token
 from domains.admin import audit
 from domains.admin.deps import current_admin
 from domains.admin.models import Admin
-from domains.catalog import artwork_service, repository, search_service, service
+from domains.catalog import artwork_service, category_service, repository, search_service, service
 from domains.catalog.artwork_schemas import (
     ProductArtworkResponse,
     UploadGrantRequest,
@@ -30,6 +30,10 @@ from domains.catalog.artwork_schemas import (
 )
 from domains.catalog.errors import (
     BelowCostError,
+    CategoryInUseError,
+    CategoryNotFoundError,
+    CategoryOrderMismatchError,
+    CategoryProtectedError,
     CollectionChangeUnconfirmedError,
     CollectionHasNoRuleError,
     CollectionNotFoundError,
@@ -39,6 +43,7 @@ from domains.catalog.errors import (
     GrantRejectedError,
     IllegalStatusTransitionError,
     ImageVariantMismatchError,
+    InvalidCategoryWordsError,
     InvalidVariantError,
     MemberNotFoundError,
     MemberOrderMismatchError,
@@ -58,10 +63,18 @@ from domains.catalog.errors import (
     VariantOrderMismatchError,
 )
 from domains.catalog.models import ProductStatus
-from domains.catalog.product_types import ProductType, canonical_option_name
+from domains.catalog.product_types import canonical_option_name
 from domains.catalog.schemas import (
     INT4_MAX,
     ArchiveRequest,
+    AvailableWord,
+    CategoriesPageResponse,
+    CategoryCreate,
+    CategoryOrder,
+    CategoryPublishReport,
+    CategoryPublishRequest,
+    CategoryResponse,
+    CategoryUpdate,
     CollectionCreate,
     CollectionExclusionAdd,
     CollectionExclusionResponse,
@@ -71,13 +84,16 @@ from domains.catalog.schemas import (
     CollectionMemberResponse,
     CollectionResponse,
     CollectionUpdate,
+    ExplainResponse,
     ImageCreate,
     ImageResponse,
     PriceChangeResponse,
     ProductCreate,
     ProductResponse,
     ProductUpdate,
+    PublicCategoryResponse,
     PublicProductResponse,
+    ReclassifyReport,
     SearchInsightsResponse,
     SearchResponse,
     SuggestResponse,
@@ -203,6 +219,8 @@ async def list_products(
 MAX_SEARCH_TAGS = 4
 MAX_SEARCH_OPTIONS = 3
 MAX_SEARCH_COLOURS = 4
+# The id no category has, for a `type` filter that names nothing.
+NO_CATEGORY = UUID(int=0)
 
 
 def _search_filters(
@@ -214,7 +232,7 @@ def _search_filters(
     available: bool | None,
     status_filter: ProductStatus | None,
     min_rating: float | None = None,
-    product_type: ProductType | None = None,
+    category_id: UUID | None = None,
     colour: list[str] | None = None,
     collection_id: UUID | None = None,
     collection_clause=None,
@@ -250,7 +268,7 @@ def _search_filters(
         available=available,
         status=status_filter,
         min_rating=min_rating,
-        product_type=product_type.value if product_type else None,
+        category_id=category_id,
         colour_families=families,
         collection_id=collection_id,
         collection_clause=collection_clause,
@@ -270,7 +288,7 @@ async def search_products(
     on_sale: bool | None = None,
     available: bool | None = None,
     min_rating: float | None = Query(None, ge=1, le=5),
-    product_type: ProductType | None = Query(None, alias="type"),
+    category_ref: str | None = Query(None, alias="type", max_length=120),
     colour: list[str] = Query([]),
     collection: UUID | None = None,
     sort: Literal["relevance", "newest", "price_asc", "price_desc", "rating"] = "relevance",
@@ -289,13 +307,19 @@ async def search_products(
     whose average of approved reviews is at least that (only products with enough reviews count),
     and `sort=rating` ranks by that average. The public sees live products only; `status` is admin only.
 
-    `type` keeps one product type. `colour` (repeatable, up to 4) keeps products with a buyable
+    `type` keeps one category: its handle (`mugs-k3x9q2m7`; the uid decides) or its slug. A value
+    that names no category matches nothing. `colour` (repeatable, up to 4) keeps products with a buyable
     variant in any of those colour families. `collection` searches within one collection, in the
     collection's own order when there are no words and `sort=relevance`.
     """
     is_admin = await _optional_admin(request, db) is not None
     if product_status is not None and not is_admin:
         raise _error(status.HTTP_403_FORBIDDEN, "admin_required", "status filter is admin only")
+    category_id = None
+    if category_ref:
+        found = await category_service.resolve_filter(db, category_ref)
+        # An unknown category matches nothing (a saved shop link is not an error).
+        category_id = found.id if found else NO_CATEGORY
     collection_clause = None
     if collection is not None:
         try:
@@ -312,7 +336,7 @@ async def search_products(
             available,
             product_status if is_admin else ProductStatus.ACTIVE,
             min_rating,
-            product_type,
+            category_id,
             colour,
             collection,
             collection_clause,
@@ -494,6 +518,8 @@ async def update_product(
         product = await service.update(db, product_id, body)
     except ProductNotFoundError as exc:
         raise _error(status.HTTP_404_NOT_FOUND, "product_not_found", str(exc)) from exc
+    except CategoryNotFoundError as exc:
+        raise _category_missing(exc) from exc
     await audit.record(
         db, admin, "product_updated", "product", product_id, fields=sorted(body.model_fields_set)
     )
@@ -1242,6 +1268,384 @@ async def remove_collection_image(
         await audit.record(
             db, admin, "collection_image_removed", "collection", collection_id, slot=slot
         )
+
+
+# --- categories -----------------------------------------------------------------------------
+# Fixed paths (`/categories/page`, `/categories/order`, ...) are declared before
+# `/categories/{category_id}` so they are never read as an id.
+
+
+def _category_missing(exc: CategoryNotFoundError) -> AppError:
+    return _error(status.HTTP_404_NOT_FOUND, "category_not_found", str(exc))
+
+
+def _category_rule(exc: Exception) -> AppError:
+    """The owner-facing refusals every category write can meet."""
+    if isinstance(exc, CategoryProtectedError):
+        return _error(status.HTTP_409_CONFLICT, "category_protected", str(exc))
+    if isinstance(exc, InvalidCategoryWordsError):
+        return AppError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "invalid_category_words",
+            str(exc),
+            field="words",
+        )
+    if isinstance(exc, CategoryOrderMismatchError):
+        return AppError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "invalid_order",
+            str(exc),
+            meta={
+                "missing": exc.missing,
+                "unexpected": exc.unexpected,
+                "repeated": exc.repeated,
+            },
+        )
+    raise exc
+
+
+def _public_category(category) -> dict:
+    """A category as customers see it. `available` is false for one the owner hid, and for one
+    with no live product to show; the page then says it is unavailable instead of listing."""
+    return {
+        "id": category.id,
+        "uid": category.uid,
+        "slug": category.slug,
+        "handle": category.handle,
+        "name": category.name,
+        "size_label": category.size_label,
+        "available": category.visible and category.product_count > 0,
+        "product_count": category.product_count,
+        "banner": category.banner,
+        "card": category.card,
+    }
+
+
+@router.get(
+    "/categories", response_model=PaginatedResponse[CategoryResponse | PublicCategoryResponse]
+)
+@limit("default")
+async def list_categories(
+    request: Request,
+    params: PaginationParams = Depends(pagination),
+    db: AsyncSession = Depends(get_db),
+):
+    """The categories in the owner's order. Customers get the visible ones with at least one
+    live product; the owner gets every one (hidden ones and "Others" included) with every
+    product counted."""
+    is_admin = await _optional_admin(request, db) is not None
+    items = await category_service.list_categories(db, public=not is_admin)
+    start = (params.page - 1) * params.page_size
+    page = items[start : start + params.page_size]
+    return PaginatedResponse.build(
+        page if is_admin else [_public_category(c) for c in page], len(items), params
+    )
+
+
+@router.get("/categories/page", response_model=CategoriesPageResponse)
+@limit("default")
+async def get_categories_page(
+    request: Request, db: AsyncSession = Depends(get_db)
+) -> CategoriesPageResponse:
+    """The banner and card of the "all categories" page itself."""
+    _ = request
+    return await category_service.get_page(db)
+
+
+@router.put("/categories/page/images/{slot}", response_model=CategoriesPageResponse)
+@limit("default")
+async def set_categories_page_image(
+    request: Request,
+    slot: Literal["banner", "card"],
+    body: CollectionImageSet,
+    admin: Admin = Depends(current_admin),
+    db: AsyncSession = Depends(get_db),
+) -> CategoriesPageResponse:
+    """Set or replace the `banner` (top of the all-categories page) or `card` (its tile).
+    `alt` is required; resized copies fill in shortly after."""
+    _ = request
+    await category_service.set_page_image(db, slot, body)
+    await audit.record(db, admin, "categories_page_image_set", "categories_page", None, slot=slot)
+    return await category_service.get_page(db)
+
+
+@router.delete("/categories/page/images/{slot}", status_code=204)
+@limit("default")
+async def remove_categories_page_image(
+    request: Request,
+    slot: Literal["banner", "card"],
+    admin: Admin = Depends(current_admin),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    _ = request
+    if await category_service.remove_page_image(db, slot):
+        await audit.record(
+            db, admin, "categories_page_image_removed", "categories_page", None, slot=slot
+        )
+
+
+@router.put("/categories/order", response_model=list[CategoryResponse])
+@limit("default")
+async def reorder_categories(
+    request: Request,
+    body: CategoryOrder,
+    admin: Admin = Depends(current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """Set the order of the categories (every one except "Others", which stays last). Where a
+    product could belong to two, the first wins, so automatically placed products are matched
+    again."""
+    _ = request
+    try:
+        categories = await category_service.reorder_categories(db, body.category_ids)
+    except CategoryOrderMismatchError as exc:
+        raise _category_rule(exc) from exc
+    await audit.record(db, admin, "categories_reordered", "category", None, count=len(categories))
+    return categories
+
+
+@router.get("/categories/words", response_model=list[AvailableWord])
+@limit("default")
+async def list_category_words(
+    request: Request,
+    admin: Admin = Depends(current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """The words found in the catalog's blueprint titles and tags, most common first, each with
+    the category that already holds it. The list to pick a category's words from."""
+    _ = (request, admin)
+    return await category_service.available_words(db)
+
+
+@router.get("/categories/explain", response_model=ExplainResponse)
+@limit("default")
+async def explain_category(
+    request: Request,
+    title: str = Query("", max_length=300),
+    tag: list[str] = Query([], max_length=20),
+    admin: Admin = Depends(current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """Where a blueprint title (and tags) would land, and which words matched."""
+    _ = (request, admin)
+    return await category_service.explain(db, title, tag)
+
+
+@router.post("/categories/reclassify", response_model=ReclassifyReport)
+@limit("default")
+async def reclassify_categories(
+    request: Request,
+    dry_run: bool = False,
+    admin: Admin = Depends(current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """Match every automatically placed product again with the current words and order. With
+    `dry_run` nothing is written and the report says what would move. Products the owner
+    placed by hand are never touched."""
+    _ = request
+    report = await category_service.reclassify_auto_products(db, dry_run=dry_run)
+    if not dry_run:
+        await audit.record(
+            db, admin, "categories_reclassified", "category", None, moved=report["moved"]
+        )
+    return report
+
+
+@router.get("/categories/handle/{handle}", response_model=CategoryResponse | PublicCategoryResponse)
+@limit("default")
+async def get_category_by_handle(
+    request: Request,
+    handle: str,
+    db: AsyncSession = Depends(get_db),
+    fx: _Fx = Depends(storefront_currency),
+):
+    """A category by its public handle; only the uid decides, so an old slug still lands here and
+    `handle` in the answer is the current one. A hidden category (or one with no live product)
+    answers `available: false` with its name and pictures, for the "unavailable" card."""
+    is_admin = await _optional_admin(request, db) is not None
+    try:
+        category = await category_service.get_category_by_handle(db, handle, public=not is_admin)
+    except CategoryNotFoundError as exc:
+        raise await _unresolved(db, fx, "category_not_found", handle) from exc
+    return category if is_admin else _public_category(category)
+
+
+@router.post("/categories", response_model=CategoryResponse, status_code=201)
+@limit("default")
+async def create_category(
+    request: Request,
+    body: CategoryCreate,
+    admin: Admin = Depends(current_admin),
+    db: AsyncSession = Depends(get_db),
+) -> CategoryResponse:
+    _ = request
+    try:
+        category = await category_service.create_category(db, body)
+    except InvalidCategoryWordsError as exc:
+        raise _category_rule(exc) from exc
+    await audit.record(db, admin, "category_created", "category", category.id, slug=category.slug)
+    return category
+
+
+@router.get("/categories/{category_id}", response_model=CategoryResponse)
+@limit("default")
+async def get_category(
+    request: Request,
+    category_id: UUID,
+    admin: Admin = Depends(current_admin),
+    db: AsyncSession = Depends(get_db),
+) -> CategoryResponse:
+    _ = (request, admin)
+    try:
+        return await category_service.get_category(db, category_id)
+    except CategoryNotFoundError as exc:
+        raise _category_missing(exc) from exc
+
+
+@router.patch("/categories/{category_id}", response_model=CategoryResponse)
+@limit("default")
+async def update_category(
+    request: Request,
+    category_id: UUID,
+    body: CategoryUpdate,
+    admin: Admin = Depends(current_admin),
+    db: AsyncSession = Depends(get_db),
+) -> CategoryResponse:
+    """Rename, re-slug (old links keep working: the uid decides), change the words, the size
+    label or whether customers can open the page. Hiding a category changes nothing about its
+    products or its pictures. Changing `words` matches the automatically placed products again."""
+    _ = request
+    try:
+        category = await category_service.update_category(db, category_id, body)
+    except CategoryNotFoundError as exc:
+        raise _category_missing(exc) from exc
+    except (CategoryProtectedError, InvalidCategoryWordsError) as exc:
+        raise _category_rule(exc) from exc
+    await audit.record(
+        db,
+        admin,
+        "category_updated",
+        "category",
+        category.id,
+        changed=sorted(body.model_fields_set),
+    )
+    return category
+
+
+@router.delete("/categories/{category_id}", status_code=204)
+@limit("default")
+async def delete_category(
+    request: Request,
+    category_id: UUID,
+    confirm: bool = False,
+    move_to: UUID | None = None,
+    admin: Admin = Depends(current_admin),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    """Delete a category and its pictures. If products belong to it the answer is 409
+    `category_in_use` with their number until the request is repeated with `confirm=true`; they
+    then go to `move_to`, or are matched again against the remaining categories (and land in
+    "Others" if nothing matches). "Others" itself cannot be deleted."""
+    _ = request
+    try:
+        slug, moved = await category_service.delete_category(
+            db, category_id, confirm=confirm, move_to=move_to
+        )
+    except CategoryNotFoundError as exc:
+        raise _category_missing(exc) from exc
+    except CategoryProtectedError as exc:
+        raise _category_rule(exc) from exc
+    except CategoryInUseError as exc:
+        raise AppError(
+            status.HTTP_409_CONFLICT,
+            "category_in_use",
+            str(exc),
+            meta={"product_count": exc.product_count},
+        ) from exc
+    await audit.record(
+        db,
+        admin,
+        "category_deleted",
+        "category",
+        category_id,
+        slug=slug,
+        products=moved,
+        move_to=str(move_to) if move_to else None,
+    )
+
+
+@router.put("/categories/{category_id}/images/{slot}", response_model=CategoryResponse)
+@limit("default")
+async def set_category_image(
+    request: Request,
+    category_id: UUID,
+    slot: Literal["banner", "card"],
+    body: CollectionImageSet,
+    admin: Admin = Depends(current_admin),
+    db: AsyncSession = Depends(get_db),
+) -> CategoryResponse:
+    """Set or replace the category's `banner` (its own page) or `card` (its tile). `alt` is
+    required. Works the same while the category is hidden, and hiding never removes a picture.
+    Answers with the whole category."""
+    _ = request
+    try:
+        await category_service.set_category_image(db, category_id, slot, body)
+        category = await category_service.get_category(db, category_id)
+    except CategoryNotFoundError as exc:
+        raise _category_missing(exc) from exc
+    await audit.record(
+        db, admin, "category_image_set", "category", category_id, slot=slot, alt=body.alt
+    )
+    return category
+
+
+@router.delete("/categories/{category_id}/images/{slot}", status_code=204)
+@limit("default")
+async def remove_category_image(
+    request: Request,
+    category_id: UUID,
+    slot: Literal["banner", "card"],
+    admin: Admin = Depends(current_admin),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    """Clear a slot, so its fallback applies again. Clearing an empty slot is fine."""
+    _ = request
+    try:
+        removed = await category_service.remove_category_image(db, category_id, slot)
+    except CategoryNotFoundError as exc:
+        raise _category_missing(exc) from exc
+    if removed:
+        await audit.record(db, admin, "category_image_removed", "category", category_id, slot=slot)
+
+
+@router.post("/categories/{category_id}/products/publish", response_model=CategoryPublishReport)
+@limit("default")
+async def publish_category_drafts(
+    request: Request,
+    category_id: UUID,
+    body: CategoryPublishRequest,
+    admin: Admin = Depends(current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """Take the category's draft products live, each through the same checks as publishing one
+    product (a product that fails them is skipped, with its reasons). `dry_run` only reports.
+    This is separate from whether the category itself is visible."""
+    _ = request
+    try:
+        report = await category_service.publish_drafts(db, category_id, dry_run=body.dry_run)
+    except CategoryNotFoundError as exc:
+        raise _category_missing(exc) from exc
+    if not body.dry_run:
+        await audit.record(
+            db,
+            admin,
+            "category_products_published",
+            "category",
+            category_id,
+            published=report["published"],
+            skipped=len(report["skipped"]),
+        )
+    return report
 
 
 @router.post("/media/upload-grant", response_model=UploadGrantResponse)
