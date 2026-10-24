@@ -54,14 +54,51 @@ def _did_you_mean(query: str, products: list[Product]) -> str | None:
     return " ".join(fixed) if changed else None
 
 
-async def _count(db: AsyncSession, query: str, found: int) -> None:
-    """Remember the term (not who searched) without ever failing the search itself."""
+async def _outcome(
+    db: AsyncSession,
+    query: str,
+    filters: SearchFilters,
+    hits: search_repository.Hits | None,
+) -> str:
+    """How the words themselves went: `none` (nothing matched, not even close), `near` (only
+    close matches), `unavailable` (products match but none can be bought now) or `found`.
+
+    The shopper's own refinements (a price range, a category, a collection) are left out: they
+    can empty a search whose words the catalog serves well, which is no unmet demand. The page
+    already found is reused when nothing narrowed it."""
+    words = filters.words_only()
+    if hits is None or filters != words:
+        hits = await search_repository.search(db, query, words, "relevance", 1, 0)
+    if hits.total == 0:
+        return "none"
+    if hits.fuzzy:
+        return "near"
+    if not await search_repository.any_buyable(db, query, words):
+        return "unavailable"
+    return "found"
+
+
+async def _count(
+    db: AsyncSession,
+    query: str,
+    filters: SearchFilters,
+    hits: search_repository.Hits | None,
+) -> None:
+    """Remember the term and how it went (not who searched) without ever failing the search
+    itself, the extra lookups included."""
     term = search_query.loggable_term(query)
     if term is None:
         return
     try:
         async with db.begin_nested():
-            await search_repository.record_term(db, term, found_nothing=found == 0)
+            outcome = await _outcome(db, query, filters, hits)
+            await search_repository.record_term(
+                db,
+                term,
+                found_nothing=outcome == "none",
+                near_miss=outcome == "near",
+                unavailable=outcome == "unavailable",
+            )
     except Exception:
         log.warning("search term count failed", exc_info=True)
 
@@ -144,7 +181,7 @@ async def search(
     filters_usd = _in_usd(filters, currency, rate) if usable else filters
     if filters_usd is None or (filters.available is True and not usable):
         if count_it and query and page == 1:
-            await _count(db, query, 0)
+            await _count(db, query, filters, None)
         empty = None
         if with_facets:
             empty = {
@@ -161,7 +198,7 @@ async def search(
         db, query, filters, sort, page_size, (page - 1) * page_size
     )
     if count_it and query and page == 1:
-        await _count(db, query, hits.total)
+        await _count(db, query, filters, hits)
     facets = None
     if with_facets:
         facets = await search_repository.facets(db, query, filters, fuzzy=hits.fuzzy)

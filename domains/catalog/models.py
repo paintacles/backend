@@ -496,7 +496,10 @@ class StoreHighlight(IdMixin, Base):
 
 
 class SearchTerm(IdMixin, Base):
-    """How many times a term was searched on a day, and how many of those found nothing.
+    """How many times a term was searched on a day, and how many of those left the shopper
+    without what they asked for: nothing matched the words (`zero_results`), only close matches
+    (`near_misses`), or matches that cannot be bought now (`unavailable`). A search lands in at
+    most one of the three; the rest found something.
 
     Anonymous by construction: a count per (day, term) with no timestamp finer than the day,
     and nothing about who searched (no account, address, device or session), so a row cannot
@@ -511,6 +514,8 @@ class SearchTerm(IdMixin, Base):
     term: Mapped[str] = mapped_column(String(64), nullable=False)
     searches: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     zero_results: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    near_misses: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    unavailable: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
 
 
 class CurrencyRate(IdMixin, TimestampMixin, Base):
