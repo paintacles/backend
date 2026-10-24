@@ -376,6 +376,10 @@ class PublicVariant(BaseModel):
     compare_at_minor: int | None
     options: dict[str, str]  # option name to the value this variant has, e.g. {"Size": "M"}
     position: int
+    # The variant the supplier marks as the product's primary one. The storefront opens the
+    # product on it and takes the card picture from it. False on every variant of a hand-made
+    # product, and on all listed variants when the primary one is no longer listed.
+    is_default: bool
     available: bool
     unavailable_reason: str | None
 

@@ -269,6 +269,9 @@ def _hashable_norm(norm: dict) -> dict:
         # the same payload: one full refresh per product backfills them. (The category is not
         # part of the payload: it depends on the owner's word lists, see category_service.)
         "taxonomy": 1,
+        # Bumped when refreshes began carrying the primary-variant flag onto existing variants:
+        # products whose primary moved before that were stamped "unchanged" with the old flag.
+        "default_flag": 1,
         "visible": norm["visible"],
         "is_deleted": norm["is_deleted"],
         "is_locked": norm["is_locked"],
@@ -458,6 +461,7 @@ def present_public(product: Product, rate: FxRate | None = None, currency: str =
             else None,
             "options": {str(k): str(val) for k, val in _variant_options(v).items()},
             "position": v.position,
+            "is_default": bool((v.attributes or {}).get("is_default", False)),
             # Same rule checkout enforces, so the storefront never offers a
             # variant that checkout will refuse.
             "available": reason_for(v) is None,
@@ -978,6 +982,8 @@ async def apply_content_sync(
             "express_eligible": v["express_eligible"],
             "economy_eligible": v["economy_eligible"],
             "colour_family": v["colour_family"],
+            # Moves when the owner picks another primary variant at the supplier.
+            "is_default": v["is_default"],
         }
         if manage_price:
             patch["price_minor"] = None  # marker: handled below, not stored
