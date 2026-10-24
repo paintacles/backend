@@ -128,7 +128,13 @@ async def customer_headers(client):
     email = f"t-{uuid.uuid4().hex[:8]}@example.com"
     r = await client.post(
         "/api/v1/customers/register",
-        json={"email": email, "password": "correct-horse-12", "phone": "+14155550100"},
+        json={
+            "email": email,
+            "password": "correct-horse-12",
+            "phone": "+14155550100",
+            "first_name": "Ada",
+            "last_name": "Lovelace",
+        },
     )
     assert r.status_code == 201, r.text[:200]
     return {"Authorization": f"Bearer {r.json()['token']}"}

@@ -43,9 +43,9 @@ Body: `application/json`
 |---|---|---|---|---|
 | `email` | string | Yes | Min length 3; Max length 320; Pattern `^[^\s@]+@[^\s@]+\.[^\s@]+$` | Email address. |
 | `password` | string | Yes | Min length 12; Max length 128 | At least 12 characters. |
-| `phone` | string | Yes | Max length 40 | International format with a leading `+` (8 to 15 digits). Spaces, dashes and brackets are accepted and removed. Required; stored encrypted and used as the default phone for every address and order. |
-| `first_name` | string \| null | No | Max length 120 | Given name. |
-| `last_name` | string \| null | No | Max length 120 | Family name. |
+| `phone` | string | Yes | Max length 40 | A real international number with a leading `+` and its country code (see Phone). Spaces, dashes, dots and brackets are accepted and removed. Required; stored encrypted and used as the default phone for every address and order. |
+| `first_name` | string | Yes | Min length 1; Max length 120 | Given name. Trimmed; blank is refused. |
+| `last_name` | string | Yes | Min length 1; Max length 120 | Family name. Trimmed; blank is refused. |
 | `preferred_currency` | string | No | Min length 3; Max length 3; Default `"USD"` | ISO 4217 code the customer sees prices in. One of USD, EUR, GBP, NGN. |
 | `marketing_emails` | boolean | No | Default `false` | Opt in to promotional email. Off unless set; the time of consent is kept. |
 
@@ -777,7 +777,7 @@ Body: `application/json`
 |---|---|---|---|---|
 | `first_name` | string \| null | No | Max length 120 | Given name. |
 | `last_name` | string \| null | No | Max length 120 | Family name. |
-| `phone` | string \| null | No | Max length 40 | International format with a leading `+`. Replaces the stored phone; it cannot be removed. |
+| `phone` | string \| null | No | Max length 40 | A valid international number with a leading `+` (see Phone). Replaces the stored phone; it cannot be removed. |
 
 **Example**
 
@@ -1319,7 +1319,7 @@ Body: `application/json`
 | `address.country` | string | Yes | Min length 2; Max length 3 | country first: the province and postal code rules depend on it |
 | `address.province` | string \| null | No | Max length 120 | State or province code. Required for some countries; the allowed codes come from `GET /api/v1/meta/countries`. |
 | `address.postal_code` | string | No | Max length 20; Default `""` | Postal or ZIP code, validated against the country's format (`GET /api/v1/meta/countries`). |
-| `address.phone` | string \| null | No | Max length 40 | Recipient phone in international format; defaults to the account phone. |
+| `address.phone` | string \| null | No | Max length 40 | Recipient phone, a valid international number with a leading `+`; defaults to the account phone. |
 | `address.is_default` | boolean | No | Default `false` | True for the address pre-selected at checkout. Only one address is the default. |
 
 **Example**
@@ -1435,7 +1435,7 @@ Body: `application/json`
 | `country` | string | Yes | Min length 2; Max length 3 | country first: the province and postal code rules depend on it |
 | `province` | string \| null | No | Max length 120 | State or province code. Required for some countries; the allowed codes come from `GET /api/v1/meta/countries`. |
 | `postal_code` | string | No | Max length 20; Default `""` | Postal or ZIP code, validated against the country's format (`GET /api/v1/meta/countries`). |
-| `phone` | string \| null | No | Max length 40 | Recipient phone in international format; defaults to the account phone. |
+| `phone` | string \| null | No | Max length 40 | Recipient phone, a valid international number with a leading `+`; defaults to the account phone. |
 | `is_default` | boolean | No | Default `false` | True for the address pre-selected at checkout. Only one address is the default. |
 
 **Example**
@@ -1643,7 +1643,7 @@ Body: `application/json`
 | `province` | string \| null | No | Max length 120 | State or province code. Required for some countries; the allowed codes come from `GET /api/v1/meta/countries`. |
 | `postal_code` | string \| null | No | Max length 20 | Postal or ZIP code, validated against the country's format (`GET /api/v1/meta/countries`). |
 | `country` | string \| null | No | Min length 2; Max length 3 | ISO 3166-1 alpha-2 country code. |
-| `phone` | string \| null | No | Max length 40 | Recipient phone in international format. |
+| `phone` | string \| null | No | Max length 40 | Recipient phone, a valid international number with a leading `+`. |
 | `is_default` | boolean \| null | No | - | True for the address pre-selected at checkout. Only one address is the default. |
 
 **Example**
@@ -1821,6 +1821,14 @@ Every route-specific code this domain returns, with the routes that can return i
 
 ## Changelog
 
+### 2026-10-24 BREAKING
+
+- `first_name` and `last_name` are **required** on `POST /register` (1 to 120 characters after
+  trimming). Existing accounts keep `null` names; the profile and `PATCH /me` are unchanged.
+- `phone` is validated as a real number, not only by shape. Numbers that were 8 to 15 digits but
+  do not exist in any country's plan (for example `+12345678`) now fail with `invalid_phone` on
+  `POST /register`, `PATCH /me` and the address routes.
+
 ### 2026-10-20 NON-BREAKING
 
 **Changed**
@@ -1991,8 +1999,11 @@ same account.
 
 ### Phone
 
-Required at registration, in international format with a leading `+` (8 to 15 digits). Spaces,
-dashes and brackets are accepted and removed: `+1 (415) 555-0100` is stored `+14155550100`. It is
+Required at registration, in international format: a leading `+`, the country code, then the
+number (at most 15 digits in all). It must be a number the country's numbering plan actually has
+(checked with libphonenumber), so right-length guesses such as `+1 123 456 7890` or
+`+999 1234 5678` are refused with `invalid_phone`. Spaces, dashes, dots and brackets are accepted
+and removed: `+1 (415) 555-0100` is stored `+14155550100`. Letters and extensions are refused. It is
 stored encrypted, saved once, and used as the default phone of every address and order, so the
 customer is not asked again. It cannot be removed, only replaced.
 
@@ -2021,7 +2032,7 @@ A 422 uses the standard envelope; key the UI on `error.meta.errors[]` (`{field, 
 | `invalid_postal_code` | `postal_code` | Wrong format for the country (or missing where required) |
 | `province_required` | `province` | The country needs a state/province (US, CA, AU) |
 | `invalid_province` | `province` | Not a valid state/province code for the country |
-| `invalid_phone` | `phone` | Not an international number |
+| `invalid_phone` | `phone` | Not a valid international number (no `+` and country code, letters, an extension, or a length or leading digits the country does not use) |
 | `unsupported_currency` | `preferred_currency` | |
 
 Editing an address re-checks it as a whole: changing only the country can fail on the stored postal

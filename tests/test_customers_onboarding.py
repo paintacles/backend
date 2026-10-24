@@ -25,6 +25,8 @@ def _body(**over):
         "email": f"u-{uuid.uuid4().hex[:8]}@example.com",
         "password": "correct-horse-12",
         "phone": "+2348031234567",
+        "first_name": "Ada",
+        "last_name": "Lovelace",
     }
     return {**base, **over}
 
@@ -65,7 +67,17 @@ async def test_email_is_not_changed_through_the_profile_route(client):
 
 @pytest.mark.parametrize(
     "phone",
-    [None, "", "+1234567", "+1234567890123456", "0123456789", "+abc", "415-555-0100"],
+    [
+        None,
+        "",
+        "+1234567",
+        "+1234567890123456",
+        "0123456789",
+        "+abc",
+        "415-555-0100",
+        "+12345678",
+        "+1 123 456 7890",
+    ],
 )
 async def test_registration_rejects_bad_phone(client, phone):
     body = _body()
@@ -90,8 +102,31 @@ async def test_phone_cannot_be_cleared_or_set_to_nonsense(client):
     for bad in (None, "", "12"):
         r = await client.patch(f"{C}/me", json={"phone": bad}, headers=h)
         assert r.status_code == 422 and ("phone", "invalid_phone") in _types(r)
-    ok = await client.patch(f"{C}/me", json={"phone": "+44 7700 900123"}, headers=h)
-    assert ok.status_code == 200 and ok.json()["phone"] == "+447700900123"
+    ok = await client.patch(f"{C}/me", json={"phone": "+44 7911 123456"}, headers=h)
+    assert ok.status_code == 200 and ok.json()["phone"] == "+447911123456"
+
+
+# -- names ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("field", ["first_name", "last_name"])
+@pytest.mark.parametrize("value", [None, "", "   "])
+async def test_registration_requires_both_names(client, field, value):
+    body = _body()
+    if value is None:
+        del body[field]
+    else:
+        body[field] = value
+    r = await client.post(f"{C}/register", json=body)
+    assert r.status_code == 422
+    assert r.json()["error"]["field"].endswith(field)
+
+
+async def test_registration_trims_and_caps_names(client):
+    data, _ = await _register(client, first_name="  Ada ", last_name=" Lovelace  ")
+    assert (data["customer"]["first_name"], data["customer"]["last_name"]) == ("Ada", "Lovelace")
+    r = await client.post(f"{C}/register", json=_body(last_name="x" * 121))
+    assert r.status_code == 422 and r.json()["error"]["field"].endswith("last_name")
 
 
 # -- preference ----------------------------------------------------------------------------
@@ -198,9 +233,9 @@ async def test_address_phone_defaults_to_the_account_phone(client):
     a = (await client.post(f"{C}/me/addresses", json=ADDR, headers=h)).json()
     assert a["phone"] == "+2348031234567"
     b = (
-        await client.post(f"{C}/me/addresses", json={**ADDR, "phone": "+44 7700 900123"}, headers=h)
+        await client.post(f"{C}/me/addresses", json={**ADDR, "phone": "+44 7911 123456"}, headers=h)
     ).json()
-    assert b["phone"] == "+447700900123"
+    assert b["phone"] == "+447911123456"
 
 
 # -- meta ----------------------------------------------------------------------------------
