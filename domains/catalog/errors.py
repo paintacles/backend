@@ -221,3 +221,44 @@ class HighlightProductsError(Exception):
         super().__init__(f"{code}: {', '.join(str(i) for i in product_ids)}")
         self.code = code  # highlight_unknown_product | highlight_not_active
         self.product_ids = product_ids
+
+
+class CategoryNotFoundError(Exception):
+    def __init__(self, ref: UUID | str) -> None:
+        super().__init__(f"category not found: {ref}")
+        self.ref = ref
+
+
+class CategoryProtectedError(Exception):
+    """A rule of the fallback category ("Others"): it cannot be deleted, shown to customers,
+    given words or moved off the end."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+
+
+class InvalidCategoryWordsError(Exception):
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+
+
+class CategoryInUseError(Exception):
+    """Deleting a category that still has products needs the owner's say-so."""
+
+    def __init__(self, product_count: int) -> None:
+        super().__init__(
+            f"{product_count} product(s) belong to this category: repeat the request with "
+            "confirm: true to delete it (they are matched again, or moved to move_to)"
+        )
+        self.product_count = product_count
+
+
+class CategoryOrderMismatchError(Exception):
+    def __init__(self, missing: int, unexpected: int, repeated: int) -> None:
+        super().__init__(
+            "the order must list every category except the fallback exactly once "
+            f"({missing} missing, {unexpected} unknown, {repeated} repeated)"
+        )
+        self.missing = missing
+        self.unexpected = unexpected
+        self.repeated = repeated

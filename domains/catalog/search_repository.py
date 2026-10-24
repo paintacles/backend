@@ -17,9 +17,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.config import review_filter_min_count
 from domains.catalog import collection_rules, search_query, search_synonyms
-from domains.catalog.models import CollectionMember, Product, ProductStatus, SearchTerm, Variant
+from domains.catalog.models import (
+    Category,
+    CollectionMember,
+    Product,
+    ProductStatus,
+    SearchTerm,
+    Variant,
+)
 from domains.catalog.repository import _DETAIL
 from domains.catalog.schemas import CollectionRule
+from shared.handles import make_handle
 
 SORTS = ("relevance", "newest", "price_asc", "price_desc", "rating")
 _TAG_STRIP = " \t\r\n"
@@ -44,7 +52,7 @@ class SearchFilters:
     # At least this average, counting only products with enough approved reviews for the average
     # to mean something (REVIEW_FILTER_MIN_COUNT): a lone five-star review does not qualify.
     min_rating: float | None = None
-    product_type: str | None = None  # one ProductType value
+    category_id: uuid.UUID | None = None  # one category (resolved from a `type` handle)
     # Any of these families (OR among them): "red or navy", which option filters (AND) cannot say.
     colour_families: tuple[str, ...] = ()
     # Limit to one collection: its id (for the collection's own order) and the clause that says
@@ -90,8 +98,8 @@ def _where(
     clauses: list[sa.ColumnElement[bool]] = []
     if filters.status is not None:
         clauses.append(Product.status == filters.status)
-    if filters.product_type is not None:
-        clauses.append(Product.product_type == filters.product_type)
+    if filters.category_id is not None:
+        clauses.append(Product.category_id == filters.category_id)
     if filters.colour_families:
         clauses.append(_has_colour_family(filters.colour_families))
     if filters.collection_clause is not None:
@@ -264,7 +272,7 @@ async def facets(db: AsyncSession, query: str, filters: SearchFilters, *, fuzzy:
     # Each of these is counted without its own filter, so the shopper sees what choosing another
     # type or adding a colour would give, not only the one already picked.
     any_type = select(Product.id).where(
-        *_where(dialect, query, replace(filters, product_type=None), fuzzy=fuzzy)
+        *_where(dialect, query, replace(filters, category_id=None), fuzzy=fuzzy)
     )
     any_colour = select(Product.id).where(
         *_where(dialect, query, replace(filters, colour_families=()), fuzzy=fuzzy)
@@ -273,7 +281,7 @@ async def facets(db: AsyncSession, query: str, filters: SearchFilters, *, fuzzy:
         "total": total,
         "tags": await _tag_counts(db, dialect, matched),
         "options": await _option_counts(db, dialect, matched),
-        "types": await _type_counts(db, any_type),
+        "categories": await _category_counts(db, any_type),
         "colour_families": await _colour_family_counts(db, any_colour),
         "price_minor": {"min": low, "max": high},
         "on_sale": int(on_sale),
@@ -281,15 +289,39 @@ async def facets(db: AsyncSession, query: str, filters: SearchFilters, *, fuzzy:
     }
 
 
-async def _type_counts(db: AsyncSession, matched) -> list[dict]:
+async def _category_counts(db: AsyncSession, matched) -> list[dict]:
+    """How many matches each category holds. Only the categories customers may browse: a hidden
+    one, and the fallback, are not offered as a filter."""
     products = func.count(Product.id)
     rows = await db.execute(
-        select(Product.product_type, products)
-        .where(Product.id.in_(matched), Product.product_type.is_not(None))
-        .group_by(Product.product_type)
-        .order_by(products.desc(), Product.product_type)
+        select(
+            Category.slug,
+            Category.uid,
+            Category.name,
+            Category.position,
+            Category.size_label,
+            products,
+        )
+        .join(Category, Category.id == Product.category_id)
+        .where(
+            Product.id.in_(matched),
+            Category.visible.is_(True),
+            Category.is_fallback.is_(False),
+        )
+        .group_by(
+            Category.id,
+            Category.slug,
+            Category.uid,
+            Category.name,
+            Category.position,
+            Category.size_label,
+        )
+        .order_by(products.desc(), Category.position)
     )
-    return [{"value": value, "count": count} for value, count in rows]
+    return [
+        {"handle": make_handle(slug, uid), "name": name, "count": count, "size_label": size_label}
+        for slug, uid, name, _position, size_label, count in rows
+    ]
 
 
 async def _colour_family_counts(db: AsyncSession, matched) -> list[dict]:

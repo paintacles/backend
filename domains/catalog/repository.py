@@ -16,6 +16,7 @@ from sqlalchemy.orm import selectinload
 
 from domains.catalog.artwork_models import ArtworkAsset
 from domains.catalog.models import (
+    Category,
     Collection,
     CollectionExclusion,
     CollectionImage,
@@ -121,7 +122,7 @@ async def get_variant(db: AsyncSession, variant_id: UUID) -> Variant | None:
     return result.scalar_one_or_none()
 
 
-async def free_uid(db: AsyncSession, model: type[Product | Collection]) -> str:
+async def free_uid(db: AsyncSession, model: type[Product | Collection | Category]) -> str:
     """A uid no row of `model` has. The unique index still decides a race, which at 8.5e11
     ids is a one-in-a-million event that surfaces as a retryable error."""
     while True:
