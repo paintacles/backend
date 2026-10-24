@@ -7,10 +7,14 @@ for the logging contextvar so every line in the request is correlatable.
 import re
 import uuid
 
+import sentry_sdk
+from starlette.requests import ClientDisconnect
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from core.errors import ErrorDetail, ErrorResponse
-from core.logging import request_id_ctx
+from core.logging import get_logger, request_id_ctx
+
+log = get_logger("paintacles.request")
 
 HEADER = b"x-request-id"
 
@@ -141,6 +145,73 @@ class BodyLimitMiddleware:
                     (b"content-type", b"application/json"),
                     (b"content-length", str(len(raw)).encode()),
                     (b"connection", b"close"),
+                ],
+            }
+        )
+        await send({"type": "http.response.body", "body": raw})
+
+
+# -- unhandled errors -------------------------------------------------------------------------
+
+
+class UnhandledErrorMiddleware:
+    """Answer an exception nothing handled with a 500 in the error envelope.
+
+    Starlette sends its own plain-text 500 from the outermost layer, outside CORS, security
+    headers and the request id. That reply carries no `Access-Control-Allow-Origin`, so a browser
+    refuses to expose it and reports a lost connection instead of a server error, and it has no
+    request id to quote. Here the 500 is built inside those layers and they decorate it.
+
+    Must sit outside BodyLimitMiddleware, which needs its own exception to reach it. Nothing
+    outside this layer sees the exception any more, so it is logged and sent to Sentry here. A
+    response already under way cannot be replaced, and a client that left has nobody to answer:
+    both re-raise as before."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        started = False
+
+        async def tracking_send(message: Message) -> None:
+            nonlocal started
+            if message["type"] == "http.response.start":
+                started = True
+            await send(message)
+
+        try:
+            await self.app(scope, receive, tracking_send)
+        except ClientDisconnect:
+            raise
+        except Exception as exc:
+            log.exception("unhandled error on %s %s", scope["method"], scope["path"])
+            sentry_sdk.capture_exception(exc)
+            if started:
+                raise
+            await self._respond(send)
+
+    @staticmethod
+    async def _respond(send: Send) -> None:
+        raw = (
+            ErrorResponse(
+                error=ErrorDetail(code="internal_error", message="Something went wrong on our side")
+            )
+            .model_dump_json()
+            .encode()
+        )
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 500,
+                "headers": [
+                    (b"content-type", b"application/json"),
+                    (b"content-length", str(len(raw)).encode()),
+                    # A crash must never be kept by the CDN or a browser for the next visitor.
+                    (b"cache-control", b"no-store"),
                 ],
             }
         )
