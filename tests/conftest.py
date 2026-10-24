@@ -16,6 +16,11 @@ _TEST_URL = os.environ.get("PAINT_TEST_DB_URL", "sqlite+aiosqlite:////tmp/openco
 _IS_SQLITE = _TEST_URL.startswith("sqlite")
 os.environ["DATABASE_URL"] = _TEST_URL
 os.environ["SECRET_KEY"] = "pytest-only-secret-padded-to-32-bytes"
+# The suite must not depend on the shell it runs in. With the real Printify credentials exported,
+# the webhook gate demands a signature the tests never send (401), and a test that forgets to
+# stub the adapter would call the live API with a real token. Tests that need them set them.
+for _name in ("PRINTIFY_API_TOKEN", "PRINTIFY_WEBHOOK_SECRET", "PRINTIFY_SHOP_ID"):
+    os.environ.pop(_name, None)
 
 import pytest_asyncio
 

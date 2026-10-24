@@ -88,6 +88,16 @@ read and reports as a lost connection (`fetch` rejects), so a client could not t
 offline. Do not retry automatically. A failure of the platform itself (a function timeout or running out
 of memory) happens outside the app and can still arrive without the envelope.
 
+**Frontend previews against live data.** `CORS_ORIGINS` is the list of browser origins that may call the
+API, and a preview deploy's host changes with every build, so it cannot be listed ahead of time. Setting
+`CORS_ALLOW_REGEX=true` and `CORS_ORIGIN_REGEX` to a pattern for the whole origin (matched in full, dots
+escaped) admits them as well, in every environment including production. In production the pattern must
+start with `https://`, and every boot logs a warning that previews now reach live data (including real
+orders and payments, so test with care). A pattern that also matches a stranger's host, or any shared
+hosting domain (`pages.dev`, `vercel.app`, `workers.dev`, `netlify.app`, `github.io`, `onrender.com`),
+is refused and the app does not start. Example for a Cloudflare Pages project:
+`https://[a-z0-9-]+\.your-project\.pages\.dev`.
+
 **Admin console.** `ADMIN_BASE_URL` is where invitation, authenticator and password-reset links point
 (default `{FRONTEND_BASE_URL}/admin`). `ADMIN_ACCESS_MINUTES` (15), `ADMIN_SESSION_HOURS` (12) and
 `ADMIN_INVITE_HOURS` (72) set the lifetimes. Create the first owner once with
