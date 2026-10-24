@@ -144,7 +144,8 @@ async def requests_for_customer_product(
 async def open_requests_page(
     db: AsyncSession, customer_id: UUID, now: datetime, limit: int, offset: int
 ) -> tuple[list[tuple[ReviewRequest, Order, Product]], int]:
-    """Requests whose window is open, on orders that stand, for products not yet reviewed."""
+    """Requests whose window is open, on orders that stand, for products not yet reviewed. One per
+    product in each order, and the total counts the same."""
     reviewed = (
         select(Review.id)
         .where(Review.customer_id == customer_id, Review.product_id == ReviewRequest.product_id)
@@ -156,20 +157,31 @@ async def open_requests_page(
         Order.status.not_in(NOT_REVIEWABLE),
         ~reviewed,
     )
+    # A request belongs to an order item, so two sizes of one product are two requests. The contract
+    # lists products, and a review covers the product, so keep one per product in each order: the
+    # one that closes last, as `eligibility` also prefers.
+    ranked = (
+        select(
+            ReviewRequest.id.label("id"),
+            func.row_number()
+            .over(
+                partition_by=(ReviewRequest.order_id, ReviewRequest.product_id),
+                order_by=(ReviewRequest.expires_at.desc(), ReviewRequest.id.desc()),
+            )
+            .label("n"),
+        )
+        .join(Order, Order.id == ReviewRequest.order_id)
+        .where(where)
+        .subquery()
+    )
+    kept = select(ranked.c.id).where(ranked.c.n == 1)
     base = (
         select(ReviewRequest, Order, Product)
         .join(Order, Order.id == ReviewRequest.order_id)
         .join(Product, Product.id == ReviewRequest.product_id)
-        .where(where)
+        .where(ReviewRequest.id.in_(kept))
     )
-    total = (
-        await db.execute(
-            select(func.count())
-            .select_from(ReviewRequest)
-            .join(Order, Order.id == ReviewRequest.order_id)
-            .where(where)
-        )
-    ).scalar_one()
+    total = (await db.execute(select(func.count()).select_from(kept.subquery()))).scalar_one()
     rows = await db.execute(
         base.order_by(ReviewRequest.expires_at, ReviewRequest.id).limit(limit).offset(offset)
     )

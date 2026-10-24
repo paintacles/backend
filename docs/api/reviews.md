@@ -937,6 +937,11 @@ Products already reviewed, orders that were cancelled or refunded, and products 
 passed are not listed. `days_left` is whole days, rounded down; use `expires_at` for the exact time.
 `bulk_checkout` is true when the order held more than one product.
 
+A product appears once in an order, however many lines of the order held it: two sizes of one shirt
+are one entry. `total` and `page_size` count those entries, and `days_left` and `expires_at` are those
+of the line whose window closes last. The same product bought in two orders is listed under each
+order until it is reviewed, because a review covers the product and then clears every entry for it.
+
 ### GET /reviews/mine
 
 Lists the customer's own reviews in every status, newest first, with what they can still do.
@@ -1520,6 +1525,14 @@ Every route-specific code this domain returns, with the routes that can return i
 - Show a "write a review" prompt from `GET /reviews/requests`; hide it when `total` is 0.
 - Use `can_edit` and `edit_used` from `GET /reviews/mine` to drive the edit button and the "contact support" message.
 - Show `rating_avg` as "no reviews yet" when it is null.
+
+### 2026-10-23 NON-BREAKING
+
+**Fixed**
+- `GET /reviews/requests`: a product bought as more than one line of the same order (two sizes or colours) was listed once per line, with the same `product_id` repeated inside the order's `items`, and `total` counted the lines. It is now listed once per order, and `total` and the pages count products, as documented. The review-request and reminder emails list each product once for the same reason (notify.md).
+
+**Frontend Migration**
+- None required. Anything keyed by `product_id` inside one order's `items` can no longer see a repeat. A page that was already deduplicating can keep doing so.
 
 ## Behavior Notes
 
