@@ -1694,6 +1694,7 @@ Query parameters:
 | `sort` | enum string | No | One of: `relevance`, `newest`, `price_asc`, `price_desc`, `rating`; Default `"relevance"` | `relevance` (default), `newest`, `price_asc`, `price_desc` or `rating`. Products with no buyable price sort last; for `rating`, products without enough reviews sort last. |
 | `facets` | boolean | No | Default `false` | `true` adds `facets` counted over everything matched, not just this page. |
 | `status` | enum string \| null | No | One of: `draft`, `active`, `archived` | Admin only: list products in this status (`draft`, `active`, `archived`) instead of live ones. A non-admin gets `403 admin_required`. |
+| `count` | boolean | No | Default `true` | `false` keeps this call out of the anonymous search count (see Notes). Send it when the same words are searched again with another filter, sort or refresh. It never changes the results and never raises the count. |
 | `page` | integer | No | Min 1; Default `1` | 1-indexed page number. |
 | `page_size` | integer | No | Min 1; Max 100; Default `20` | Items per page. |
 | `currency` | string | No | Default `"USD"` | ISO 4217 currency code. |
@@ -1841,7 +1842,7 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 
 **Notes**
 
-Full-text search that runs in the database. Words are matched in the title (weighted most), tags, then description. If nothing matches exactly the close matches are returned with `fuzzy: true` and, when it is clear what was meant, a corrected `suggestion`. A currency with no fresh exchange rate prices nothing: price filters are refused with `422 currency_unavailable`. Each first-page public search adds one to an anonymous (day, term) count; nothing about the searcher is stored. Debounce as-you-type calls.
+Full-text search that runs in the database. Words are matched in the title (weighted most), tags, then description. If nothing matches exactly the close matches are returned with `fuzzy: true` and, when it is clear what was meant, a corrected `suggestion`. A currency with no fresh exchange rate prices nothing: price filters are refused with `422 currency_unavailable`. Each first-page public search adds one to an anonymous (day, term) count; nothing about the searcher is stored. The count cannot tell a new search from the same words searched again with another filter, sort or refresh, so a client sends `count=false` for those: one shopper refining a search then counts once. Debounce as-you-type calls.
 
 ### GET /suggest
 
@@ -1906,7 +1907,7 @@ Query parameters:
 
 | Field | Type | Notes |
 |---|---|---|
-| `query` | string | The text asked about. |
+| `query` | string | The text asked about, cleaned the same way as `GET /search` (Unicode normalized, control characters and extra spaces removed, cut at 100 characters), so it can differ from what was typed. A client that matches a response to the text it sent compares against the cleaned text. |
 | `currency` | string | The currency `products[].price_from_minor` is in. |
 | `queries` | array of string | Up to 5 popular searches that start with the text; with no text, the 5 most searched. |
 | `products` | array of object | Up to 8 live products whose title or tags contain the text. Empty for an empty or one-character `q`. |
@@ -6579,6 +6580,14 @@ Every route-specific code this domain returns, with the routes that can return i
 
 ## Changelog
 
+### 2026-10-24 (search count flag) NON-BREAKING
+
+**Added**
+- `GET /catalog/search` takes `count` (boolean, default `true`). `count=false` keeps the call out of the anonymous (day, term) search count and changes nothing else. Send it when the same words are searched again with another filter, sort or refresh, so one shopper's refinements do not count as separate searches and push a term toward the 5 searches `/suggest` needs to offer it.
+
+**Documented**
+- `GET /catalog/suggest` `query` is the cleaned text (the same cleaning as `GET /search`), not the raw input.
+
 ### 2026-10-24 (primary variant)
 
 **Added**
@@ -7381,6 +7390,7 @@ Without `q` the endpoint lists products, newest first, so filters work on their 
 | `min_rating` | 1 to 5. Keeps products whose average of approved reviews is at least that, but only products with at least 3 approved reviews (`REVIEW_FILTER_MIN_COUNT`); a product with fewer reviews has no rating for this purpose |
 | `sort` | `relevance` (default), `newest`, `price_asc`, `price_desc`, `rating`. Products with no buyable price sort last; `rating` puts the best average first, and products without enough reviews last |
 | `facets=true` | Add `facets` counted over **everything matched**, not just the page |
+| `count=false` | Do not add this call to the anonymous search count (see What is remembered) |
 | `page`, `page_size`, `currency` | As on the product list |
 
 Filters are the smart-collection rule compiler, so "tag = summer" means the same here and in a collection.
@@ -7404,6 +7414,13 @@ queries are not counted. The term is words only (operators and punctuation dropp
 64 characters). A query that looks like personal data (contains `@`, a link, or a run of five or more digits) or a
 sentence is not stored at all, and a failed count never fails the search. The daily purge deletes days older than
 `SEARCH_LOG_RETENTION_DAYS` (default 90).
+
+Because nothing identifies the searcher, every first-page call with words is one search, whatever else it carries:
+the same words with another filter or sort, a refresh, or a prefetch each add one. That would make one shopper's
+refinements look like several searches, and `/suggest` offers a term once it has 5 searches. A client therefore sends
+`count=false` when it repeats words it has already searched, and leaves `count` out for a new search. The flag only
+lowers the count, so a client cannot use it to add searches it did not make. Anyone can still call the route directly
+and repeat a term; the threshold and the personal-data check are the guard for that, not the flag.
 
 `GET /catalog/search/insights` (admin) returns the top terms and the terms that found nothing over the last `days`
 (default 30). The response is `{days, min_count, searches, zero_result_searches, distinct_terms, top, zero_results}`; `top` and `zero_results` hold `{term, searches, zero_results}` (how many of those searches found nothing). Terms searched fewer than `min_count` times (default 2) are left out, so a one-off query is never

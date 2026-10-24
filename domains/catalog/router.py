@@ -294,6 +294,7 @@ async def search_products(
     sort: Literal["relevance", "newest", "price_asc", "price_desc", "rating"] = "relevance",
     facets: bool = False,
     product_status: ProductStatus | None = Query(None, alias="status"),
+    count: bool = True,
     db: AsyncSession = Depends(get_db),
     fx: _Fx = Depends(storefront_currency),
 ):
@@ -311,6 +312,10 @@ async def search_products(
     that names no category matches nothing. `colour` (repeatable, up to 4) keeps products with a buyable
     variant in any of those colour families. `collection` searches within one collection, in the
     collection's own order when there are no words and `sort=relevance`.
+
+    Each first-page public search adds one to an anonymous (day, term) count. `count=false` skips
+    it: a client sets it when it re-runs the same words with another filter, sort or refresh, so
+    one shopper's refinements are not counted as separate searches. It only ever lowers the count.
     """
     is_admin = await _optional_admin(request, db) is not None
     if product_status is not None and not is_admin:
@@ -348,7 +353,7 @@ async def search_products(
             sort,
             params.page,
             params.page_size,
-            count_it=not is_admin,
+            count_it=count and not is_admin,
             with_facets=facets,
             currency=fx.currency,
             rate=fx.rate,

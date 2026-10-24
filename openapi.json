@@ -192,7 +192,7 @@
           "catalog"
         ],
         "summary": "Search Products",
-        "description": "Search products by words, with filters, sorting and optional facet counts.\n\nWords are stemmed and accent insensitive, `\"quotes\"` match a phrase, `-word` excludes,\n`or` widens, the last word also matches as a prefix, and common synonyms (tee, t-shirt)\nare searched together. If nothing matches exactly the close matches are returned with\n`fuzzy: true` and, when clear, a corrected `suggestion`. Price filters are in the\n`currency` asked for, in minor units, on the cheapest buyable variant. `min_rating` keeps products\nwhose average of approved reviews is at least that (only products with enough reviews count),\nand `sort=rating` ranks by that average. The public sees live products only; `status` is admin only.\n\n`type` keeps one category: its handle (`mugs-k3x9q2m7`; the uid decides) or its slug. A value\nthat names no category matches nothing. `colour` (repeatable, up to 4) keeps products with a buyable\nvariant in any of those colour families. `collection` searches within one collection, in the\ncollection's own order when there are no words and `sort=relevance`.",
+        "description": "Search products by words, with filters, sorting and optional facet counts.\n\nWords are stemmed and accent insensitive, `\"quotes\"` match a phrase, `-word` excludes,\n`or` widens, the last word also matches as a prefix, and common synonyms (tee, t-shirt)\nare searched together. If nothing matches exactly the close matches are returned with\n`fuzzy: true` and, when clear, a corrected `suggestion`. Price filters are in the\n`currency` asked for, in minor units, on the cheapest buyable variant. `min_rating` keeps products\nwhose average of approved reviews is at least that (only products with enough reviews count),\nand `sort=rating` ranks by that average. The public sees live products only; `status` is admin only.\n\n`type` keeps one category: its handle (`mugs-k3x9q2m7`; the uid decides) or its slug. A value\nthat names no category matches nothing. `colour` (repeatable, up to 4) keeps products with a buyable\nvariant in any of those colour families. `collection` searches within one collection, in the\ncollection's own order when there are no words and `sort=relevance`.\n\nEach first-page public search adds one to an anonymous (day, term) count. `count=false` skips\nit: a client sets it when it re-runs the same words with another filter, sort or refresh, so\none shopper's refinements are not counted as separate searches. It only ever lowers the count.",
         "operationId": "search_products_api_v1_catalog_search_get",
         "parameters": [
           {
@@ -412,6 +412,16 @@
                 }
               ],
               "title": "Status"
+            }
+          },
+          {
+            "name": "count",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": true,
+              "title": "Count"
             }
           },
           {
