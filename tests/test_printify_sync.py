@@ -501,3 +501,32 @@ async def test_refresh_all_is_for_admins_only(client):
         json={"reason": "backfill the pictures of each colour", "confirmed": True},
     )
     assert r.status_code in (401, 403)
+
+
+async def test_public_view_flags_the_suppliers_primary_variant(db, raw):
+    product, _ = await printify_sync.import_printify_product(db, raw, None)
+
+    flagged = [v for v in printify_sync.present_public(product)["variants"] if v["is_default"]]
+
+    assert len(flagged) == 1
+    assert flagged[0]["position"] == 0  # imported first, so the storefront order agrees
+
+
+async def test_refresh_moves_the_primary_variant(db, raw):
+    """The owner picks another primary variant at the supplier: the next refresh must move the
+    flag, or the storefront keeps opening the product on the old one."""
+    from domains.catalog import service as catalog_service
+
+    product, _ = await printify_sync.import_printify_product(db, raw, None)
+    changed = json.loads(json.dumps(raw))
+    enabled = [v for v in changed["variants"] if v["is_enabled"]]
+    old = next(v for v in enabled if v.get("is_default"))
+    new = next(v for v in enabled if not v.get("is_default"))
+    old["is_default"], new["is_default"] = False, True
+
+    report = await printify_sync.apply_content_sync(db, product, changed, None)
+
+    assert report["unchanged"] is False
+    fresh = await catalog_service.get_by_id(db, product.id)
+    flagged = [v for v in printify_sync.present_public(fresh)["variants"] if v["is_default"]]
+    assert [v["sku"] for v in flagged] == [new["sku"]]

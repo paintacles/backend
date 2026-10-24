@@ -2208,6 +2208,7 @@ Query parameters:
         "Size": "18x24"
       },
       "position": 1,
+      "is_default": true,
       "available": true,
       "unavailable_reason": null
     }
@@ -2247,7 +2248,8 @@ The customer-safe view of an active product: no provider ids, cost or sync inter
 | `currency` | string | Currency of every price in this response. |
 | `available` | boolean | True when at least one variant can be bought now. |
 | `price_from_minor` | integer \| null | Lowest price among available variants; null when none is available. |
-| `variants` | array of object | Listed variants, ordered by `position`: `{id, sku, title, price_minor, compare_at_minor, options, position, available, unavailable_reason}`. `price_minor` is null when the currency has no fresh rate. |
+| `variants` | array of object | Listed variants, ordered by `position`: `{id, sku, title, price_minor, compare_at_minor, options, position, is_default, available, unavailable_reason}`. `price_minor` is null when the currency has no fresh rate. |
+| `variants[].is_default` | boolean | True for the variant the supplier marks as the product's primary one. At most one listed variant has it; none when the primary variant is not listed (or the product is hand-made). Open the product on it and take the card picture from the pictures whose `variant_ids` contain it; fall back to the first buyable variant when it is false everywhere or the primary one cannot be bought. It does not move `position`. |
 | `images` | array of object | Images ordered by `position`: `{url, alt, position, width, height, renditions, thumbhash, variant_ids}`. Every picture the product has is listed, with no cap. |
 | `images[].variant_ids` | array of UUID string | The listed variants the picture is for. A colour's picture lists every size of that colour. Empty means the picture is shared: show it for every variant. To show one colour's gallery, keep the images whose `variant_ids` is empty or contains the selected variant's `id`. A picture made only for variants that are no longer listed is left out. |
 
@@ -6576,6 +6578,14 @@ Every route-specific code this domain returns, with the routes that can return i
 | `storage_unavailable` | 503 | Object storage could not be reached. Nothing was saved; retry shortly. | `POST /media/upload-grant`; `POST /media/upload-grant/{grant_id}/finalize`; `POST /products/{product_id}/artwork` |
 
 ## Changelog
+
+### 2026-10-24 (primary variant)
+
+**Added**
+- Each storefront variant carries `is_default`: true for the variant the supplier marks as the product's primary one.
+
+**Fixed**
+- Choosing another primary variant at the supplier now reaches the catalog on the next refresh. Before, the old variant kept the flag, and a refresh that changed nothing else was skipped as "unchanged". One refresh per product moves it.
 
 ### 2026-10-24 (categories replace product types) BREAKING
 
