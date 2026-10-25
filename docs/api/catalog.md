@@ -1327,7 +1327,7 @@ Body: `application/json`
 | `slug` | string | Yes | Min length 1; Max length 255; Pattern `^[a-z0-9]+(?:-[a-z0-9]+)*$` | Plain words for the URL, lower case with hyphens. Does not have to be unique; the public handle adds a unique `uid`. |
 | `title` | string | Yes | Min length 1; Max length 255 | Product name. |
 | `description` | string \| null | No | Max length 20000 | Up to 20,000 characters; newlines are allowed. |
-| `metafields` | object | No | - | Free-form object (up to 16 KiB). The keys `provider`, `sync`, `images_meta` and `version` belong to Printify sync and are refused. |
+| `metafields` | object | No | - | Free-form object (up to 16 KiB). The reserved keys `provider`, `sync`, `images_meta`, `version` and `owner_tags` are refused; owner tags are set on edit through the `owner_tags` field. |
 | `variants` | array of object | No | Max 100 items | Initial variants (up to 100). SKUs are globally unique. |
 | `variants[].sku` | string | Yes | Min length 1; Max length 128 | Stock keeping unit, globally unique and immutable. |
 | `variants[].title` | string | Yes | Min length 1; Max length 255 | Variant name, e.g. `Large / Blue`. |
@@ -2461,7 +2461,7 @@ Body: `application/json`
 | `slug` | string \| null | No | Min length 1; Max length 255; Pattern `^[a-z0-9]+(?:-[a-z0-9]+)*$` | New words for the URL; the uid keeps every old link working. |
 | `title` | string \| null | No | Min length 1; Max length 255 | New name. |
 | `description` | string \| null | No | Max length 20000 | Send `null` to clear it; omit to leave it. Newlines are allowed. |
-| `metafields` | object \| null | No | - | Top-level merge: keys sent are set, a key sent as `null` is deleted, keys omitted are kept. |
+| `metafields` | object \| null | No | - | Top-level merge: keys sent are set, a key sent as `null` is deleted, keys omitted are kept. The reserved keys `provider`, `sync`, `images_meta`, `version` and `owner_tags` are refused; validation runs on the keys sent, not on the merged result. |
 | `category_id` | UUID string \| null | No | - | Place the product in this category by hand. A hand-placed product stays where the owner put it through every sync and every change to the words (`category_source: "manual"`); an explicit `null` hands it back to the word lists (`"auto"`). Omit to leave it. An unknown id is `404 category_not_found`. |
 | `owner_tags` | array of string \| null | No | Up to 20; each 1 to 40 characters | The owner's own tags, kept apart from the supplier's `tags` (which every sync rewrites). They are read as clues together with the blueprint title, so tagging a product `mug` puts it in the category that lists the word `mug`. They never create a category. Replaces the whole list; `[]` clears it. |
 
@@ -6857,8 +6857,12 @@ an edit that changes nothing, leaves no row.
 - `price_minor` is an integer in minor units, `1 .. 2147483647`.
   `compare_at_minor` is optional and must be `>= price_minor`. `position` is
   `0 .. 10000`.
-- `metafields` may not contain the sync-owned keys `provider`, `sync`,
-  `images_meta`, `version`, and is capped at 16 KiB serialized. Variant
+- `metafields` may not contain the reserved keys `provider`, `sync`, `images_meta`,
+  `version` (Printify sync) or `owner_tags` (set those through the `owner_tags` field
+  instead), and the object sent is capped at 16 KiB serialized. These checks run on the
+  object in the request, before the merge: stored keys outside that set are never
+  re-validated, so a client that round-trips stored metafields must strip the reserved keys
+  and need strip nothing else. The merged result is not measured again. Variant
   `attributes` may not contain the sync-owned keys `provider`,
   `provider_variant_id`, `provider_enabled`, `provider_available`,
   `provider_price_minor`, `cost_minor`, `grams`, `express_eligible`,
