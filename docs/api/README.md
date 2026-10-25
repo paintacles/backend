@@ -74,6 +74,9 @@ the same check. `FLUTTERWAVE_ENV` pairs with `ENV`: `sandbox` (or `dev`) with lo
 `production` (or `prod`) with `ENV=production`; production credentials on any other `ENV` boot with a
 warning because they move real money. Email matters more than it looks: sign-up confirmation and password
 reset links travel by email, so a silent test sink would lock every new customer out of checkout.
+A `.env` beside the project is read at startup (`core/env_file.py`), filling only variables the platform
+or the shell did not set. In `ENV=production` the file is not read at all, so deployment variables are the
+only source there; elsewhere `PAINT_DOTENV=false` turns it off (the test suite does).
 
 **Request size.** Bodies over 1 MiB are refused before they are read: `413` with the usual envelope,
 `error.code: "payload_too_large"` and `error.meta.max_bytes`. Webhooks allow 256 KiB, and a direct artwork

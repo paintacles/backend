@@ -11,6 +11,13 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 
+from core.env_file import load_env_file
+
+# Local runs read `.env` here, before anything below is resolved. Deployment variables always
+# win, and production never opens the file (core/env_file.py), so this changes nothing where
+# settings come from the platform.
+load_env_file()
+
 
 def getenv(name: str, default: str = "") -> str:
     return os.getenv(name, default)

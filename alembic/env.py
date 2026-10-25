@@ -3,7 +3,8 @@
 Principles applied:
 - Normalization: one metadata (core.base.Base) — every domain registers here.
 - Invariant preservation: DATABASE_URL is resolved in exactly one place
-  (core/config.py). env.py only loads `.env` into the environment first.
+  (core/config.py). env.py loads `.env` through core/env_file.py first, the
+  same loader the app uses, so a bare `alembic` command sees the same values.
 - Fail fast: real import errors in domain models raise; only genuinely
   absent (not-yet-built) slices are skipped.
 """
@@ -23,46 +24,12 @@ from alembic import context
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from core.env_file import load_env_file
 
-def _load_env_file() -> None:
-    """Read `.env` beside the project into the environment.
-
-    Alembic is the one process with no loader of its own: the app's env comes from the
-    shell or the deployment, but a bare `alembic check` in a fresh terminal sees neither,
-    so it silently fell back to the localhost URL in alembic.ini. Variables already in
-    the environment (a deployment, a shell export) always win — this only fills gaps.
-
-    Parsing follows dotenv conventions: an optional leading `export `, matching quotes
-    stripped, otherwise an unquoted trailing ` #...` treated as a comment. Values are
-    secrets; nothing here is ever printed or logged.
-    """
-    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env")
-    try:
-        with open(path) as file:
-            lines = file.readlines()
-    except FileNotFoundError:
-        return
-    for line in lines:
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        line = line.removeprefix("export ")
-        key, sep, value = line.partition("=")
-        key = key.strip()
-        if not sep or not key or any(ch.isspace() for ch in key):
-            continue
-        value = value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
-            value = value[1:-1]
-        else:
-            comment = value.find(" #")
-            if comment != -1:
-                value = value[:comment].rstrip()
-        if key not in os.environ:
-            os.environ[key] = value
-
-
-_load_env_file()
+# The app's env comes from the shell or the deployment, and `.env` fills the gaps (never
+# overriding either). Loading it explicitly keeps this file honest: alembic reads settings
+# below, and a fresh terminal must not silently fall back to the localhost URL in alembic.ini.
+load_env_file()
 
 from core.base import Base
 from core.config import DATABASE_URL, DB_CONNECT_ARGS

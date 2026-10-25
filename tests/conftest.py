@@ -12,6 +12,9 @@ back — tests never see each other's rows. get_db is overridden wholesale
 import os
 
 os.makedirs("/tmp/opencode", exist_ok=True)
+# Hermetic: never inherit a developer's `.env` (it carries live provider credentials and a real
+# database URL). core/env_file.py reads it by default; the suite starts from a clean slate.
+os.environ["PAINT_DOTENV"] = "0"
 _TEST_URL = os.environ.get("PAINT_TEST_DB_URL", "sqlite+aiosqlite:////tmp/opencode/paint_pytest.db")
 _IS_SQLITE = _TEST_URL.startswith("sqlite")
 os.environ["DATABASE_URL"] = _TEST_URL
