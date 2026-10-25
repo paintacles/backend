@@ -235,9 +235,9 @@ async def rate_limits_on():
     from core.rate_limit import limiter, shared_limiter
 
     limiter.enabled = shared_limiter.enabled = True
-    limiter.reset()
-    shared_limiter.reset()
+    await limiter.reset()
+    await shared_limiter.reset()
     yield
-    limiter.reset()
-    shared_limiter.reset()
+    await limiter.reset()
+    await shared_limiter.reset()
     limiter.enabled = shared_limiter.enabled = False

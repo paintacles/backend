@@ -18,10 +18,9 @@ import httpx2
 import pytest
 import redis as redis_lib
 from fastapi import FastAPI, Request
-from slowapi.errors import RateLimitExceeded
 
 from core import rate_limit
-from core.rate_limit import build_limiters, rate_limit_handler
+from core.rate_limit import RateLimitExceeded, build_limiters, rate_limit_handler
 
 pytestmark = pytest.mark.skipif(shutil.which("redis-server") is None, reason="needs redis-server")
 
@@ -72,7 +71,6 @@ def make_instance(uri: str, per_minute: int = 3) -> tuple[httpx2.AsyncClient, ob
     """One serverless instance: its own app and its own limiters, same configuration."""
     local, shared = build_limiters(uri)
     app = FastAPI()
-    app.state.limiter = local
     app.add_exception_handler(RateLimitExceeded, rate_limit_handler)  # type: ignore[arg-type]
 
     @app.get("/sensitive")

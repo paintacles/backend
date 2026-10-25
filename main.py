@@ -12,8 +12,6 @@ from fastapi import FastAPI, Response, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
-from slowapi.errors import RateLimitExceeded
-from slowapi.middleware import SlowAPIMiddleware
 from sqlalchemy import text
 
 from core.boot import run_boot_checks
@@ -25,7 +23,13 @@ from core.landing import landing_html
 from core.logging import configure as configure_logging
 from core.logging import get_logger
 from core.middleware import BodyLimitMiddleware, RequestIDMiddleware, UnhandledErrorMiddleware
-from core.rate_limit import STORAGE_SOURCE, limiter, rate_limit_handler, shared_limiter
+from core.rate_limit import (
+    STORAGE_SOURCE,
+    RateLimitExceeded,
+    limiter,
+    rate_limit_handler,
+    shared_limiter,
+)
 from core.sentry import scrub_event
 from domains.account.router import router as account_router
 from domains.admin.auth_router import router as admin_auth_router
@@ -87,7 +91,6 @@ app = FastAPI(
     openapi_url="/openapi.json" if _docs_enabled else None,
 )
 
-app.state.limiter = limiter
 if shared_limiter is not limiter:
     log.info(
         "rate limits for auth, checkout, card and webhooks are shared through Redis (from %s)",
@@ -124,7 +127,6 @@ app.add_middleware(
 )
 app.add_middleware(SecureHeadersMiddleware)
 app.add_middleware(RequestIDMiddleware)
-app.add_middleware(SlowAPIMiddleware)
 
 
 @app.get("/", include_in_schema=False, response_class=HTMLResponse)

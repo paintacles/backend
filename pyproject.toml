@@ -15,7 +15,7 @@ dependencies = [
     "argon2-cffi==25.1.0",
     "pyjwt==2.15.1",
     "secure==2.0.1",
-    "slowapi==0.1.10",
+    "limits==5.8.0",
     "python-multipart==0.0.32",
     "taskiq==0.13.0",
     "taskiq-redis==1.2.4",
