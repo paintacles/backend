@@ -25,22 +25,12 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from core.env_file import load_env_file
 
-def _load_dotenv(path: str = ".env") -> None:
-    """Fill missing variables from .env (never overriding the real environment, never printed)."""
-    try:
-        with open(path) as fh:
-            for line in fh:
-                line = line.strip()
-                if not line or line.startswith("#") or "=" not in line:
-                    continue
-                key, _, value = line.partition("=")
-                os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
-    except FileNotFoundError:
-        pass
+# `.env` fills only what the shell or CI did not set (and PAINT_DOTENV=0 skips it). The
+# variables below are read directly, so this must run before them.
+load_env_file()
 
-
-_load_dotenv()
 _SECRET_VARS = (
     "FLUTTERWAVE_SANDBOX_CLIENT_ID",
     "FLUTTERWAVE_SANDBOX_CLIENT_SECRET",

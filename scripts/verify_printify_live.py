@@ -13,6 +13,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from core.env_file import load_env_file
+
 failures = []
 
 
@@ -23,17 +25,9 @@ def check(name: str, cond: bool, extra: object = None) -> None:
 
 
 def _load_env() -> dict:
+    """`.env` values for this script only: it reads them, it does not export them."""
     env: dict[str, str] = {}
-    try:
-        with open(".env") as fh:
-            for line in fh:
-                line = line.strip()
-                if not line or line.startswith("#") or "=" not in line:
-                    continue
-                key, _, value = line.partition("=")
-                env[key.strip()] = value.strip().strip('"').strip("'")
-    except FileNotFoundError:
-        pass
+    load_env_file(env)
     return env
 
 

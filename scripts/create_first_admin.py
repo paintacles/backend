@@ -4,7 +4,8 @@ There is no signup and no invitation without an existing admin, so the first own
 here, by someone with access to the database. Everyone after that is invited from the console.
 
 Usage (DATABASE_URL, SECRET_KEY and PII_ENCRYPTION_KEYS must be set, as for the app; missing ones
-are read from the .env at the repository root, and a variable already in the environment wins):
+are read from the .env at the repository root, and a variable already in the environment wins —
+in ENV=production the file is not read at all):
 
     .venv/bin/python scripts/create_first_admin.py
         in a terminal, asks for the email, name and password (14+ characters) and creates the
@@ -34,23 +35,11 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-
-def _load_dotenv(path: str) -> None:
-    """Fill missing variables from .env (never overriding the real environment, never printed)."""
-    try:
-        with open(path) as fh:
-            for line in fh:
-                line = line.strip().removeprefix("export ")
-                if not line or line.startswith("#") or "=" not in line:
-                    continue
-                key, _, value = line.partition("=")
-                os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
-    except FileNotFoundError:
-        pass
-
+from core.env_file import load_env_file
 
 # Before the imports below: core.config reads the environment once, when it is imported.
-_load_dotenv(os.path.join(ROOT, ".env"))
+# `.env` fills only what the shell or the platform did not set (and PAINT_DOTENV=0 skips it).
+load_env_file()
 
 from core.db import async_session_factory
 from domains.admin import bootstrap

@@ -1,9 +1,9 @@
 """Read `.env` into the process environment (stdlib only).
 
-Every entrypoint — the API, the task worker, alembic, the scripts — reaches settings through
-``core.config``, which calls :func:`load_env_file` before it reads a single variable. That is the
-one place the file needs loading, so a bare ``uv run uvicorn main:app`` in a fresh terminal sees
-the same values as a shell that exported them.
+Every entrypoint loads `.env` through this module: ``core.config`` calls it before reading a
+single variable, and alembic and the scripts call it directly before their own reads. One
+parser, so a bare ``uv run uvicorn main:app`` in a fresh terminal sees the same values as a
+shell that exported them.
 
 Precedence is deliberate. The file only fills gaps: a variable the platform (Vercel), the shell
 or the test harness already set is never overwritten. And when ``ENV`` is production the file is

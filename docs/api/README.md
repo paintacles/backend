@@ -12,7 +12,7 @@ Every domain doc has the same layout: Overview, Base URL, Authentication, Header
 Two unversioned probes sit outside `/api/v1`: `GET /health` answers `{"status": "ok"}` while the process is up, and `GET /ready` answers `{"status": "ready"}` once it can reach the database, `503 {"status": "not_ready"}` otherwise. Neither needs authentication.
 
 | Domain | Doc |
-|---|---|
+| --- | --- |
 | catalog | [catalog.md](catalog.md) — products, variants, images, artwork, collections, search, recommendations |
 | customers | [customers.md](customers.md) — register/login, profile, addresses |
 | orders | [orders.md](orders.md) — carts, idempotent checkout, tracking, cancel |
@@ -75,8 +75,9 @@ the same check. `FLUTTERWAVE_ENV` pairs with `ENV`: `sandbox` (or `dev`) with lo
 warning because they move real money. Email matters more than it looks: sign-up confirmation and password
 reset links travel by email, so a silent test sink would lock every new customer out of checkout.
 A `.env` beside the project is read at startup (`core/env_file.py`), filling only variables the platform
-or the shell did not set. In `ENV=production` the file is not read at all, so deployment variables are the
-only source there; elsewhere `PAINT_DOTENV=false` turns it off (the test suite does).
+or the shell did not set. When the environment says `ENV=production` the file is not opened at all, so
+deployment variables are the only source there; elsewhere `PAINT_DOTENV=false` turns it off (the test
+suite does).
 
 **Request size.** Bodies over 1 MiB are refused before they are read: `413` with the usual envelope,
 `error.code: "payload_too_large"` and `error.meta.max_bytes`. Webhooks allow 256 KiB, and a direct artwork
