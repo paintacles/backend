@@ -22957,7 +22957,8 @@
                 "type": "null"
               }
             ],
-            "title": "Description"
+            "title": "Description",
+            "description": "Plain text; newlines are allowed."
           },
           "metafields": {
             "additionalProperties": true,
@@ -23092,7 +23093,8 @@
                 "type": "null"
               }
             ],
-            "title": "Description"
+            "title": "Description",
+            "description": "Plain text; section and bullet breaks are `\\n`."
           },
           "status": {
             "type": "string",
@@ -23241,7 +23243,8 @@
                 "type": "null"
               }
             ],
-            "title": "Description"
+            "title": "Description",
+            "description": "Plain text; newlines are allowed."
           },
           "metafields": {
             "anyOf": [
@@ -24214,7 +24217,8 @@
                 "type": "null"
               }
             ],
-            "title": "Description"
+            "title": "Description",
+            "description": "Plain text; section and bullet breaks are `\\n`."
           },
           "status": {
             "type": "string",

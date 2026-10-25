@@ -43,7 +43,19 @@ POD_AVAILABLE_QTY = 999
 _SIZE_GUIDE_TABLE_RE = re.compile(
     r'<table[^>]*id=["\']size-guide["\'].*?</table>', re.IGNORECASE | re.DOTALL
 )
+_BLOCK_TAG_RE = re.compile(
+    r"<\s*/?\s*"
+    r"(?:p|div|section|article|header|footer|blockquote|ul|ol|table|thead|tbody|tfoot|tr|h[1-6])"
+    r"\b[^>]*>",
+    re.IGNORECASE,
+)
+_LINE_TAG_RE = re.compile(r"<\s*/?\s*(?:br|hr)\b[^>]*>", re.IGNORECASE)
+_LIST_ITEM_RE = re.compile(r"<\s*li\b[^>]*>", re.IGNORECASE)
+_LIST_ITEM_END_RE = re.compile(r"<\s*/\s*li\b[^>]*>", re.IGNORECASE)
+_CELL_TAG_RE = re.compile(r"<\s*/?\s*(?:td|th)\b[^>]*>", re.IGNORECASE)
 _TAG_RE = re.compile(r"<[^>]+>")
+_INLINE_SPACE_RE = re.compile(r"[^\S\n]+")
+_BLANK_LINES_RE = re.compile(r"\n{3,}")
 
 
 def strip_size_guide_table(description: str) -> str:
@@ -51,12 +63,55 @@ def strip_size_guide_table(description: str) -> str:
 
 
 def html_to_text(value: str) -> str:
-    text = _TAG_RE.sub(" ", value or "")
-    return re.sub(r"\s+", " ", _html.unescape(text)).strip()
+    """Plain text with paragraph and list line breaks kept.
+
+    Printify separates sections and bullets with `<br/>` rather than block tags. Collapsing
+    every whitespace run glued "Product features" to its bullets, so block tags become
+    paragraph breaks, line tags a single break, `<li>` items get a bullet, and inline tags
+    disappear.
+    """
+    text = _BLOCK_TAG_RE.sub("\n\n", value or "")
+    text = _LINE_TAG_RE.sub("\n", text)
+    text = _LIST_ITEM_RE.sub("\n- ", text)
+    # The next `<li>` or the list's closing tag supplies the break, so a closing one adds none.
+    text = _LIST_ITEM_END_RE.sub("", text)
+    text = _CELL_TAG_RE.sub(" ", text)
+    text = _html.unescape(_TAG_RE.sub("", text))
+    lines = []
+    for line in text.splitlines():
+        line = _INLINE_SPACE_RE.sub(" ", line).strip()
+        # `<li>- item` (the marker is in the text too) must not read "- - item".
+        lines.append(line[2:] if line.startswith("- - ") else line)
+    return _BLANK_LINES_RE.sub("\n\n", "\n".join(lines)).strip()
 
 
 def description_clean(raw_html: str) -> str:
     return html_to_text(strip_size_guide_table(raw_html))
+
+
+def legacy_description_clean(raw_html: str) -> str:
+    """What `description_clean` returned before it kept line breaks.
+
+    Only the description repair uses this: matching a stored value against it proves the
+    value is still sync output, not an owner's edit.
+    """
+    text = _TAG_RE.sub(" ", strip_size_guide_table(raw_html))
+    return re.sub(r"\s+", " ", _html.unescape(text)).strip()
+
+
+def recleaned_description(stored: str | None, raw_html: str) -> str | None:
+    """The re-cleaned text when `stored` is still the old flattened sync output.
+
+    Returns None when the description is already current, absent, or no longer matches the
+    legacy output (an owner edited it, or the provider text changed since import). Callers
+    write the returned value; this function never mutates the product.
+    """
+    if not stored:
+        return None
+    cleaned = description_clean(raw_html)
+    if not cleaned or cleaned == stored:
+        return None
+    return cleaned if stored == legacy_description_clean(raw_html) else None
 
 
 def slug_for(title: str) -> str:

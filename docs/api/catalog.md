@@ -1326,7 +1326,7 @@ Body: `application/json`
 |---|---|---|---|---|
 | `slug` | string | Yes | Min length 1; Max length 255; Pattern `^[a-z0-9]+(?:-[a-z0-9]+)*$` | Plain words for the URL, lower case with hyphens. Does not have to be unique; the public handle adds a unique `uid`. |
 | `title` | string | Yes | Min length 1; Max length 255 | Product name. |
-| `description` | string \| null | No | Max length 20000 | Up to 20,000 characters. |
+| `description` | string \| null | No | Max length 20000 | Up to 20,000 characters; newlines are allowed. |
 | `metafields` | object | No | - | Free-form object (up to 16 KiB). The keys `provider`, `sync`, `images_meta` and `version` belong to Printify sync and are refused. |
 | `variants` | array of object | No | Max 100 items | Initial variants (up to 100). SKUs are globally unique. |
 | `variants[].sku` | string | Yes | Min length 1; Max length 128 | Stock keeping unit, globally unique and immutable. |
@@ -1453,7 +1453,7 @@ Body: `application/json`
 | `uid` | string | Eight-character id minted once; the part of the handle that identifies the product. |
 | `handle` | string | `<slug>-<uid>`, the canonical public path segment |
 | `title` | string | Product name. |
-| `description` | string \| null | Description; null when none. |
+| `description` | string \| null | Plain text; may contain newlines. Null when none. |
 | `status` | string | `draft`, `active` or `archived`. |
 | `metafields` | object | Free-form object, including `tags`, `options` and the size guide for imported products. Admins see all of it. |
 | `variants` | array of object | The product's variants. |
@@ -2282,7 +2282,7 @@ The customer-safe view of an active product: no provider ids, cost or sync inter
 | `uid` | string | Short unique suffix of the handle. |
 | `handle` | string | URL handle, `<slug>-<uid>`. |
 | `title` | string | Product title. |
-| `description` | string \| null | Product description. |
+| `description` | string \| null | Plain text; null when none. Section and bullet breaks are `\n`, so render with `white-space: pre-line` or split on newlines. |
 | `status` | string | Always `active` here. |
 | `rating_avg` | number \| null | Average review rating; null with no reviews. |
 | `rating_count` | integer | Number of approved reviews. |
@@ -2460,7 +2460,7 @@ Body: `application/json`
 |---|---|---|---|---|
 | `slug` | string \| null | No | Min length 1; Max length 255; Pattern `^[a-z0-9]+(?:-[a-z0-9]+)*$` | New words for the URL; the uid keeps every old link working. |
 | `title` | string \| null | No | Min length 1; Max length 255 | New name. |
-| `description` | string \| null | No | Max length 20000 | Send `null` to clear it; omit to leave it. |
+| `description` | string \| null | No | Max length 20000 | Send `null` to clear it; omit to leave it. Newlines are allowed. |
 | `metafields` | object \| null | No | - | Top-level merge: keys sent are set, a key sent as `null` is deleted, keys omitted are kept. |
 | `category_id` | UUID string \| null | No | - | Place the product in this category by hand. A hand-placed product stays where the owner put it through every sync and every change to the words (`category_source: "manual"`); an explicit `null` hands it back to the word lists (`"auto"`). Omit to leave it. An unknown id is `404 category_not_found`. |
 | `owner_tags` | array of string \| null | No | Up to 20; each 1 to 40 characters | The owner's own tags, kept apart from the supplier's `tags` (which every sync rewrites). They are read as clues together with the blueprint title, so tagging a product `mug` puts it in the category that lists the word `mug`. They never create a category. Replaces the whole list; `[]` clears it. |
@@ -2568,7 +2568,7 @@ Body: `application/json`
 | `uid` | string | Eight-character id minted once; the part of the handle that identifies the product. |
 | `handle` | string | `<slug>-<uid>`, the canonical public path segment |
 | `title` | string | Product name. |
-| `description` | string \| null | Description; null when none. |
+| `description` | string \| null | Plain text; may contain newlines. Null when none. |
 | `category` | object \| null | The product's category (`id`, `uid`, `slug`, `handle`, `name`): "Others" when nothing else claims it. |
 | `category_source` | enum string | `auto` (placed by the category word lists) or `manual` (placed by the owner). |
 | `status` | string | `draft`, `active` or `archived`. |
@@ -2744,7 +2744,7 @@ Path parameters:
 | `uid` | string | Eight-character id minted once; the part of the handle that identifies the product. |
 | `handle` | string | `<slug>-<uid>`, the canonical public path segment |
 | `title` | string | Product name. |
-| `description` | string \| null | Description; null when none. |
+| `description` | string \| null | Plain text; may contain newlines. Null when none. |
 | `status` | string | `draft`, `active` or `archived`. |
 | `metafields` | object | Free-form object, including `tags`, `options` and the size guide for imported products. Admins see all of it. |
 | `variants` | array of object | The product's variants. |
@@ -2934,7 +2934,7 @@ Body: `application/json` (optional)
 | `uid` | string | Eight-character id minted once; the part of the handle that identifies the product. |
 | `handle` | string | `<slug>-<uid>`, the canonical public path segment |
 | `title` | string | Product name. |
-| `description` | string \| null | Description; null when none. |
+| `description` | string \| null | Plain text; may contain newlines. Null when none. |
 | `status` | string | `draft`, `active` or `archived`. |
 | `metafields` | object | Free-form object, including `tags`, `options` and the size guide for imported products. Admins see all of it. |
 | `variants` | array of object | The product's variants. |
@@ -6850,7 +6850,9 @@ an edit that changes nothing, leaves no row.
 - Variant positions are unique per product and SKUs are globally unique, both
   409 `variant_conflict` (including two variants with the same SKU in one
   request, and a lost race on either key).
-- `description` is at most 20,000 characters (create and edit; Printify sync stores its own cleaned text).
+- `description` is at most 20,000 characters (create and edit). Printify sync stores its own
+  cleaned plain text: HTML is stripped, the size-guide table is removed, and paragraph and
+  bullet breaks are kept as `\n`, so clients must render line breaks rather than assume one line.
 - An image's `position` is `0 .. 2147483647`.
 - `price_minor` is an integer in minor units, `1 .. 2147483647`.
   `compare_at_minor` is optional and must be `>= price_minor`. `position` is

@@ -281,7 +281,9 @@ class ImageResponse(BaseModel):
 class ProductCreate(BaseModel):
     slug: str = Field(..., min_length=1, max_length=255, pattern=SLUG_PATTERN)
     title: str = Field(..., min_length=1, max_length=255)
-    description: str | None = Field(None, max_length=MAX_DESCRIPTION_CHARS)
+    description: str | None = Field(
+        None, max_length=MAX_DESCRIPTION_CHARS, description="Plain text; newlines are allowed."
+    )
     metafields: dict = Field(default_factory=dict)
     variants: list[VariantCreate] = Field(default_factory=list, max_length=100)
 
@@ -297,7 +299,9 @@ class ProductUpdate(BaseModel):
     # Words in the URL only; the uid in the handle keeps every old link working.
     slug: str | None = Field(None, min_length=1, max_length=255, pattern=SLUG_PATTERN)
     title: str | None = Field(None, min_length=1, max_length=255)
-    description: str | None = Field(None, max_length=MAX_DESCRIPTION_CHARS)
+    description: str | None = Field(
+        None, max_length=MAX_DESCRIPTION_CHARS, description="Plain text; newlines are allowed."
+    )
     metafields: dict | None = None
     # The owner's correction when the words do not place a product where it belongs. An
     # explicit null hands the product back to the category word lists.
@@ -332,7 +336,9 @@ class ProductResponse(BaseModel):
     uid: str
     handle: str  # `<slug>-<uid>`, the canonical public path segment
     title: str
-    description: str | None
+    description: str | None = Field(
+        ..., description="Plain text; section and bullet breaks are `\\n`."
+    )
     status: str
     category: CategoryRef | None = None  # the fallback "Others" when nothing else matches
     category_source: str = "auto"  # "manual" once the owner placed the product by hand
@@ -408,7 +414,9 @@ class PublicProductResponse(BaseModel):
     uid: str
     handle: str
     title: str
-    description: str | None
+    description: str | None = Field(
+        ..., description="Plain text; section and bullet breaks are `\\n`."
+    )
     status: str  # always "active" here
     # Null when the category is hidden from customers or is the fallback.
     category: CategoryRef | None

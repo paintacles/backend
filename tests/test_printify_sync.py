@@ -38,6 +38,41 @@ def test_description_clean_separates_size_guide(raw):
     assert 'id="size-guide"' in raw["description"]
     clean = printify_sync.description_clean(raw["description"])
     assert "size-guide" not in clean and "<" not in clean and len(clean) > 0
+    assert "Product features\n- " in clean
+
+
+def test_description_clean_keeps_paragraphs_and_bullets():
+    clean = printify_sync.description_clean(
+        "<p>Intro.</p>"
+        "<p>Product features<br/>- Solid cotton<br/>- Smooth fabric</p>"
+        "<p>Care instructions<br/>- Warm wash<br/>- Do not iron</p>"
+    )
+    assert clean == (
+        "Intro.\n\n"
+        "Product features\n- Solid cotton\n- Smooth fabric\n\n"
+        "Care instructions\n- Warm wash\n- Do not iron"
+    )
+
+
+def test_description_clean_drops_inline_tags_without_splitting_words():
+    assert printify_sync.html_to_text("soft<strong>ness</strong>") == "softness"
+
+
+def test_description_clean_turns_html_list_items_into_bullets():
+    clean = printify_sync.description_clean(
+        "<ul><li>Solid cotton</li><li>- Smooth fabric</li></ul>"
+    )
+    assert clean == "- Solid cotton\n- Smooth fabric"
+
+
+def test_recleaned_description_only_trusts_the_legacy_flattened_value(raw):
+    legacy = printify_sync.legacy_description_clean(raw["description"])
+    cleaned = printify_sync.description_clean(raw["description"])
+
+    assert printify_sync.recleaned_description(legacy, raw["description"]) == cleaned
+    assert printify_sync.recleaned_description(cleaned, raw["description"]) is None
+    assert printify_sync.recleaned_description("Our own words", raw["description"]) is None
+    assert printify_sync.recleaned_description(None, raw["description"]) is None
 
 
 def test_slug_pattern(raw):
