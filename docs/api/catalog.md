@@ -6622,6 +6622,19 @@ Every route-specific code this domain returns, with the routes that can return i
 
 ## Changelog
 
+### 2026-10-25 (supplier image edits) NON-BREAKING
+
+**Changed**
+- A catalog refresh updates a supplier mockup in place when its picture changes, removes a mockup the supplier dropped, and collapses duplicate mockup rows left by older syncs. The gallery therefore has one row per supplier mockup, and a changed picture gets new rendition URLs.
+- `product:updated` webhooks queue a refresh, so a changed primary variant or mockup reaches the storefront without a manual refresh.
+- An empty supplier image list is refused rather than allowed to empty the gallery, and a product the supplier deleted keeps its last gallery until it is restored.
+
+**Frontend Migration**
+- None required. Keep product JSON caching brief: the image list is what carries the new rendition URLs.
+
+**Deploy**
+- Run migration `f0a1b2c3d4e5` (nullable `product_images.source_url`) before the new code serves traffic.
+
 ### 2026-10-24 (unmet demand in search insights) NON-BREAKING
 
 **Added**
@@ -7522,6 +7535,15 @@ always the USD base.
   scanning variants.
 - `unavailable_reason` is one of `not_listed`, `retired`, `out_of_stock`, `not_priced`,
   `currency_unavailable`; it is `null` when `available` is true. Same rule as cart and checkout.
+
+### Supplier mockup changes
+
+A product's gallery has one row per supplier mockup. A refresh updates a row in place when the
+supplier changes its picture, removes a row when the supplier drops the mockup, and collapses
+duplicates left by older syncs. The old R2 copy and its resized versions are deleted after the change
+commits, unless another image still uses them. Once a row records its supplier source, that picture is
+not downloaded again unless the source changes. An empty supplier image list is refused, and a product
+the supplier deleted keeps its last gallery until it is restored.
 
 ### Resized images (`renditions`)
 

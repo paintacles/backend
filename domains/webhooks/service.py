@@ -309,9 +309,11 @@ async def _dispatch_product_event(
     until the channel mirrors it and reports the outcome, and mirroring a new product
     can take longer than Printify waits for a webhook answer before redelivering.
 
-    `product:publish:succeeded` enqueues a content refresh (cheap when unchanged —
-    hash short-circuits); every other topic is record-only (ingest already stored
-    the event row).
+    `product:publish:succeeded` and `product:updated` enqueue a content refresh (cheap
+    when unchanged — hash short-circuits). `product:updated` is what Printify sends for
+    edits to an already-published product, so it is the one that makes a changed mockup
+    or default variant reach the storefront. Every other topic is record-only (ingest
+    already stored the event row).
     """
     _ = actor
     if provider != "printify":
@@ -321,7 +323,7 @@ async def _dispatch_product_event(
     if event.event_type == "product:publish:started":
         await queue_publish_handshake(db, pid)
         return
-    if event.event_type == "product:publish:succeeded" and pid:
+    if event.event_type in {"product:publish:succeeded", "product:updated"} and pid:
         from domains.catalog import printify_sync
         from domains.ops import service as ops_service
 
@@ -332,7 +334,7 @@ async def _dispatch_product_event(
             db,
             "sync.printify_refresh",
             {"product_id": str(product.id)},
-            dedupe_key=f"printify-refresh:{pid}",
+            dedupe_key=f"printify-refresh:{pid}:{event.event_id}"[:512],
         )
 
 

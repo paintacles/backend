@@ -35,6 +35,7 @@ from domains.catalog.models import Product, ProductImage, Variant
 from domains.catalog.product_types import canonical_option_name
 from shared.colour_family import colour_family
 from shared.fx import FxRate
+from shared.storage import r2
 
 METAFIELDS_VERSION = 1
 POD_AVAILABLE_QTY = 999
@@ -265,6 +266,9 @@ def _hashable_norm(norm: dict) -> dict:
         # Bumped when image rows gained the variants they apply to: it makes the next refresh
         # of every product rewrite its images once, which is how existing products backfill.
         "image_links": 1,
+        # Bumped when rows began storing their supplier source and the reconcile began
+        # repairing duplicates: one refresh per product backfills and collapses them.
+        "image_assets": 1,
         # Bumped when the sync began storing canonical option names and colour families from
         # the same payload: one full refresh per product backfills them. (The category is not
         # part of the payload: it depends on the owner's word lists, see category_service.)
@@ -307,15 +311,63 @@ def _assert_importable(norm: dict) -> None:
         seen.add(v["sku"])
 
 
-def _unmirrored_count(product: Product) -> int:
-    """Sync-managed image rows whose bytes are not yet in R2."""
+def _supplier_rows(product: Product, norm: dict, wanted: set[str]) -> list[ProductImage]:
+    """Product-level rows the supplier owns. Identity is the mockup id stored in `alt`.
+
+    `imported_ids` covers rows written by older syncs; the product-id prefix covers mockups
+    the supplier added after the first import (the bug that duplicated them). Variant-linked
+    rows never match; an owner upload matches only if its alt text reuses a supplier mockup id.
+    """
     meta = (product.metafields or {}).get("images_meta", {}) or {}
     prev_ids = set(meta.get("imported_ids", []))
-    mirrored = set(meta.get("mirrored_ids", []))
+    prefix = f"{norm['printify_product_id']}_"
+    return [
+        row
+        for row in product.images
+        if row.variant_id is None
+        and (
+            (row.alt or "") in wanted
+            or (row.alt or "") in prev_ids
+            or (row.alt or "").startswith(prefix)
+        )
+    ]
+
+
+def _supplier_row_ids(product: Product) -> tuple[set[str], str]:
+    meta = (product.metafields or {}).get("images_meta", {}) or {}
+    provider = (product.metafields or {}).get("provider", {}) or {}
+    return set(meta.get("imported_ids", [])), f"{provider.get('printify_product_id') or ''}_"
+
+
+def _unmirrored_count(product: Product) -> int:
+    """Sync-managed rows whose supplier source is unknown or not mirrored yet.
+
+    A legacy mirrored row has bytes in R2 but no recorded source, so a mirroring refresh
+    must look at it once to prove the copy still matches the supplier."""
+    prev_ids, prefix = _supplier_row_ids(product)
     return sum(
         1
         for i in product.images
-        if i.variant_id is None and (i.alt or "") in prev_ids and (i.alt or "") not in mirrored
+        if i.variant_id is None
+        and ((i.alt or "") in prev_ids or (i.alt or "").startswith(prefix))
+        and (i.source_url is None or not image_service.is_mirrored_url(i.url))
+    )
+
+
+def _legacy_mirror_count(product: Product) -> int:
+    """Supplier rows copied to R2 before `source_url` existed.
+
+    They have bytes in R2 but no recorded source, so a refresh must look at them once to
+    prove the copy still matches. Keeping the old mirror when that lookup fails is safer
+    than switching a working picture to an external URL that may be unreachable."""
+    prev_ids, prefix = _supplier_row_ids(product)
+    return sum(
+        1
+        for i in product.images
+        if i.variant_id is None
+        and ((i.alt or "") in prev_ids or (i.alt or "").startswith(prefix))
+        and i.source_url is None
+        and image_service.is_mirrored_url(i.url)
     )
 
 
@@ -693,6 +745,7 @@ async def import_printify_product(
             ProductImage(
                 product_id=product.id,
                 url=url,
+                source_url=img["src"],
                 alt=img["mockup_id"],
                 position=position,
                 provider_variant_ids=[str(i) for i in img["variant_ids"]],
@@ -884,6 +937,19 @@ async def apply_content_sync(
         norm = with_blueprint_title(norm, stored if isinstance(stored, str) else None)
     prev_sync = (product.metafields or {}).get("sync", {}) or {}
     provider_deleted = norm["is_deleted"]
+    # A payload with no pictures is far more likely to be a bad read than an owner who
+    # removed every mockup. Refuse before the first write rather than empty the gallery.
+    if not provider_deleted and not norm["images"]:
+        prefix = f"{norm['printify_product_id']}_"
+        prev_ids = set(
+            ((product.metafields or {}).get("images_meta", {}) or {}).get("imported_ids", [])
+        )
+        if any(
+            row.variant_id is None
+            and ((row.alt or "") in prev_ids or (row.alt or "").startswith(prefix))
+            for row in product.images
+        ):
+            raise ProviderPayloadError("provider payload has no images")
     hash_matches = prev_sync.get("last_content_hash") == content_hash(_hashable_norm(norm))
     # Artwork we failed to fetch last time (or never fetched) keeps the product out of the
     # "unchanged" shortcut, so a later refresh retries it.
@@ -894,6 +960,7 @@ async def apply_content_sync(
         hash_matches
         and not artwork_pending
         and not (mirror_images and _unmirrored_count(product) > 0)
+        and not _legacy_mirror_count(product)
     ):
         now = datetime.now(UTC).isoformat()
         meta = dict(product.metafields or {})
@@ -1006,7 +1073,13 @@ async def apply_content_sync(
             attrs["provider_enabled"] = False
             variant.attributes = attrs
             retired += 1
-    images_reconciled = await _reconcile_images(db, product, norm, mirror_images=mirror_images)
+    # A tombstone carries no pictures: keep the last known gallery for a retired product.
+    # If the supplier restores it, the next refresh reconciles normally.
+    images_reconciled = (
+        0
+        if provider_deleted
+        else await _reconcile_images(db, product, norm, mirror_images=mirror_images)
+    )
     now = datetime.now(UTC).isoformat()
     meta = _metafields(norm, product.metafields, now)
     enabled = [] if provider_deleted else [v for v in norm["variants"] if v["is_enabled"]]
@@ -1050,74 +1123,189 @@ async def apply_content_sync(
     return report
 
 
+def _drop_image(product: Product, row: ProductImage) -> None:
+    """Remove a supplier row through the collection (delete-orphan).
+
+    A row deleted with `db.delete()` can stay in `product.images` and make the product's
+    next save cascade onto it and fail.
+    """
+    if row in product.images:
+        product.images.remove(row)
+
+
 async def _reconcile_images(
     db: AsyncSession, product: Product, norm: dict, *, mirror_images: bool = False
 ) -> int:
-    """Reconcile sync-managed (product-level) image rows. Local rows
-    (variant-linked or not in the imported set) are never touched.
+    """Reconcile the supplier's mockups with the product's picture rows.
 
-    With `mirror_images`, both new AND previously-imported rows whose bytes
-    are not yet in R2 get copied (tracked by `mirrored_ids`, so a later
-    refresh without the flag — or an already-mirrored row — costs nothing).
+    Identity is the mockup id stored in `alt`: one row per mockup. A refresh updates a
+    row in place when its source changes, removes it when the supplier drops it, and
+    collapses duplicates left by older syncs. Variant-linked rows and owner uploads are
+    never touched. Old R2 objects are queued in this same transaction; the outbox deletes
+    them after the commit, and only if no other row still references them.
     """
     picked = _pick_sync_images(norm["images"])
-    wanted = [img["mockup_id"] for img in picked]
+    wanted = {img["mockup_id"]: img for img in picked}
     meta = (product.metafields or {}).get("images_meta", {}) or {}
-    prev_ids = set(meta.get("imported_ids", []))
-    mirrored_ids = set(meta.get("mirrored_ids", []))
-    managed = [i for i in product.images if i.variant_id is None and (i.alt or "") in prev_ids]
-    by_mock = {i.alt: i for i in managed}
+    managed = _supplier_rows(product, norm, set(wanted))
+
+    # Older syncs re-inserted a mockup the payload introduced after the import. Keep one
+    # row per mockup, preferring the one that already carries the current source.
     touched = 0
+    by_mock: dict[str, ProductImage] = {}
+    for row in managed:
+        mock = row.alt or ""
+        kept = by_mock.get(mock)
+        if kept is None:
+            by_mock[mock] = row
+            continue
+        incoming = wanted.get(mock)
+        if (
+            incoming is not None
+            and kept.source_url != incoming["src"]
+            and row.source_url == incoming["src"]
+        ):
+            by_mock[mock] = row
+            loser = kept
+        else:
+            loser = row
+        await image_service.enqueue_cleanup(db, loser.id, image_service.asset_keys(loser))
+        _drop_image(product, loser)
+        touched += 1
+
+    reset = False
     for position, img in enumerate(picked):
-        row = by_mock.get(img["mockup_id"])
+        mock = img["mockup_id"]
         linked = [str(i) for i in img["variant_ids"]]
+        row = by_mock.get(mock)
         if row is None:
             url = img["src"]
             if mirror_images:
                 try:
                     url = await _mirror_image(img["src"])
-                    mirrored_ids.add(img["mockup_id"])
-                except Exception:  # noqa: BLE001 — best-effort
+                except Exception:  # noqa: BLE001 — best-effort; source URL stays
                     url = img["src"]
             db.add(
                 ProductImage(
                     product_id=product.id,
                     url=url,
-                    alt=img["mockup_id"],
+                    source_url=img["src"],
+                    alt=mock,
                     position=position,
                     provider_variant_ids=linked,
                 )
             )
             touched += 1
+            reset = True
             continue
-        if mirror_images and img["mockup_id"] not in mirrored_ids:
-            mirrored_url: str | None = None
+
+        new_source = img["src"]
+        changed = False
+        legacy_mirror = row.source_url is None and image_service.is_mirrored_url(row.url)
+        if row.source_url is None and row.url == new_source:
+            # Legacy non-mirrored row: the source URL is already the picture. Backfill
+            # the source (and mirror it if asked) without rebuilding the renditions.
+            row.source_url = new_source
+            changed = True
+            if mirror_images:
+                try:
+                    mirrored = await _mirror_image(new_source)
+                except Exception:  # noqa: BLE001 — best-effort, retry next refresh
+                    mirrored = row.url
+                if mirrored != row.url:
+                    row.url = mirrored
+        elif row.source_url != new_source:
+            # The supplier's picture changed, or a legacy mirror has no known source.
+            mirror_failed = False
+            if mirror_images or legacy_mirror:
+                try:
+                    new_url = await _mirror_image(new_source)
+                except Exception:  # noqa: BLE001 — best-effort; source URL stays
+                    mirror_failed = legacy_mirror
+                    new_url = row.url if legacy_mirror else new_source
+            else:
+                new_url = new_source
+            if mirror_failed:
+                # Keep the last working mirror and leave `source_url` unset so a later
+                # refresh retries. Switching a working picture to an unreachable source
+                # would be worse than a stale one.
+                pass
+            elif new_url == row.url:
+                # The content-addressed mirror hit the same object: the bytes did not
+                # change, so the existing renditions are still correct.
+                row.source_url = new_source
+                changed = True
+            else:
+                old_keys = image_service.asset_keys(row)
+                new_key = r2.key_from_public_url(new_url)
+                row.url = new_url
+                row.source_url = new_source
+                image_service.reset_renditions(row)
+                await image_service.enqueue_cleanup(
+                    db,
+                    row.id,
+                    old_keys,
+                    keep={new_key} if new_key and new_key.startswith("printify/") else set(),
+                )
+                changed = True
+                reset = True
+        elif mirror_images and not image_service.is_mirrored_url(row.url):
+            # The source did not move, but this row is not mirrored yet. The bytes are
+            # identical, so copy it without rebuilding the renditions.
             try:
-                mirrored_url = await _mirror_image(img["src"])
+                mirrored = await _mirror_image(new_source)
             except Exception:  # noqa: BLE001 — best-effort, retry next refresh
-                mirrored_url = None
-            if mirrored_url is not None:
-                row.url = mirrored_url
-                mirrored_ids.add(img["mockup_id"])
-                touched += 1
+                mirrored = row.url
+            if mirrored != row.url:
+                row.url = mirrored
+                changed = True
+
+        if row.alt != mock:
+            row.alt = mock
+            changed = True
         if row.position != position:
             row.position = position
-            touched += 1
+            changed = True
         if list(row.provider_variant_ids or []) != linked:
             row.provider_variant_ids = linked
+            changed = True
+        if changed:
             touched += 1
-    for row in managed:
-        if (row.alt or "") not in set(wanted):
-            # Through the collection (delete-orphan), not db.delete(): a deleted row left in
-            # `product.images` makes the product's next save cascade onto it and fail.
-            product.images.remove(row)
+
+    for mock, row in list(by_mock.items()):
+        if mock not in wanted:
+            await image_service.enqueue_cleanup(db, row.id, image_service.asset_keys(row))
+            _drop_image(product, row)
             touched += 1
+
     if touched:
         await db.flush()
+    if reset:
         await image_service.kick(db)
+
+    mirrored_rows = (
+        await db.execute(
+            select(ProductImage.alt, ProductImage.url).where(
+                ProductImage.product_id == product.id,
+                ProductImage.variant_id.is_(None),
+            )
+        )
+    ).all()
+    mirrored_ids = sorted(
+        alt
+        for alt, url in mirrored_rows
+        if (alt or "") in wanted and image_service.is_mirrored_url(url)
+    )
     stash = dict(meta)
-    stash["mirrored_ids"] = sorted(mirrored_ids)
-    stash["mirrored"] = len(mirrored_ids)
+    stash.update(
+        {
+            "total": len(norm["images"]),
+            "imported": len(picked),
+            "imported_ids": [img["mockup_id"] for img in picked],
+            "mirrored": len(mirrored_ids),
+            "mirrored_ids": mirrored_ids,
+        }
+    )
     full = dict(product.metafields or {})
     full["images_meta"] = stash
     product.metafields = full

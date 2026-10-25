@@ -1555,7 +1555,7 @@ Body: `application/json`
 |---|---|---|---|---|
 | `reason` | string | Yes | Min length 10; Max length 1000 | Why the refresh is being run. Audited. |
 | `confirmed` | boolean | Yes | - | Explicit second intent; must be true |
-| `mirror_images` | boolean | No | Default `false` | Copy new mockups to our storage (slow). |
+| `mirror_images` | boolean | No | Default `false` | Copy new or changed mockups to our storage (slow). |
 
 **Example**
 
@@ -1625,6 +1625,8 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 **Notes**
 
 The report holds `variants_updated`, `variants_added`, `variants_retired`, `images_reconciled`, `artwork_fetched` and `artwork_failed`, and `print_files_wired`.
+
+Refresh reconciles images by supplier mockup id. A mockup whose source changed is updated in place, a mockup the supplier removed is removed from the gallery, and duplicates left by older syncs are collapsed. Variant-linked rows and images an admin added are never touched. An empty image list is refused rather than allowed to empty the gallery, and a provider-deleted product keeps its last known gallery. When an image changes or is removed, its old R2 objects are deleted after the transaction commits, and only if no other image still references them.
 
 ### POST /sync/printify/refresh-all
 
@@ -2456,6 +2458,19 @@ Every route-specific code this domain returns, with the routes that can return i
 
 ## Changelog
 
+### 2026-10-25 (Printify edits reach the storefront) NON-BREAKING
+
+**Changed**
+- A content refresh now updates a changed mockup in place, removes a mockup the supplier dropped, and collapses duplicates left by older syncs. `images_reconciled` counts the rows it touched.
+- `product:updated` webhooks now queue a content refresh, so a changed default variant or mockup on an already-published product reaches the storefront without a manual refresh.
+- Old R2 copies and resized versions of changed or removed images are deleted after the commit, and only when no other image references them.
+
+**Frontend Migration**
+- None required. The public image contract is unchanged.
+
+**Deploy**
+- Run migration `f0a1b2c3d4e5` before the new code serves traffic, then call `POST /sync/printify/refresh-all` once to repair existing products.
+
 ### 2026-10-22 (refresh every product) NON-BREAKING
 
 **Added**
@@ -2531,8 +2546,14 @@ time). Today there is one kind, `highlight_removed`: a product on the store high
 highlights") could no longer be bought after the sync, so it was taken off them. Each entry is
 `{id, kind, product_id, product_title, position, message}`, and it is also saved to the log below.
 
-`mirror_images: true` copies new mockups to R2 (slow); default keeps the
-Printify source URL with `images_meta` tracking what came from where.
+`mirror_images: true` copies new or changed mockups to R2 (slow); the default keeps
+the Printify source URL with `images_meta` tracking what came from where. A changed
+mockup replaces the row's URL in place and its old R2 copy and resized versions are
+deleted after the commit, unless another image still uses them. A mockup the supplier
+removed leaves the gallery, and duplicates left by older syncs are collapsed. An empty
+image list is refused rather than allowed to empty the gallery. Rows mirrored by an
+older release have no recorded source; a refresh checks each one against the supplier
+once, keeps the R2 copy when it still matches, and replaces it when it does not.
 
 Import and refresh also fetch the design (print) files Printify placed on each print position
 into our storage. `artwork_fetched` is the number of files stored; `artwork_failed` lists the

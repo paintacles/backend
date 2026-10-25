@@ -120,6 +120,19 @@ def public_url(key: str) -> str:
     return f"{base}/{key}"
 
 
+def key_from_public_url(url: str) -> str | None:
+    """The object key behind one of our public URLs, or None for any other URL.
+
+    Conservative by design: with no public base configured nothing can be proven to be
+    ours, so callers must not delete it.
+    """
+    base = os.getenv("R2_PUBLIC_BASE", "").rstrip("/")
+    prefix = f"{base}/"
+    if base and url.startswith(prefix):
+        return url[len(prefix) :]
+    return None
+
+
 def presigned_upload_url(key: str, content_type: str, expires_in: int = 3600) -> str:
     _, bucket, _, _ = _config()
     try:
@@ -312,6 +325,7 @@ __all__ = [
     "hash_object",
     "head_object",
     "inspect_object",
+    "key_from_public_url",
     "matches_signature",
     "presigned_download_url",
     "presigned_upload_url",

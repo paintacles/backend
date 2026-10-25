@@ -14,9 +14,10 @@ back on until `renditions` is filled.
 import asyncio
 import hashlib
 import logging
+from datetime import UTC, datetime, timedelta
 
 import httpx2
-from sqlalchemy import select
+from sqlalchemy import String, cast, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.config import image_max_pixels, image_max_source_bytes, image_rendition_widths
@@ -35,6 +36,8 @@ from shared.storage.errors import StorageError
 log = logging.getLogger("paintacles.images")
 
 TASK = "catalog.image_renditions"
+CLEANUP_TASK = "catalog.image_cleanup"
+CLEANUP_GRACE_SECONDS = 60  # let a build in flight record the keys it just wrote
 BATCH = 5  # images per run: a run fetches and resizes inline in serverless mode
 MAX_ATTEMPTS = 5
 CACHE_FOREVER = "public, max-age=31536000, immutable"
@@ -86,6 +89,100 @@ async def requeue_collection(db: AsyncSession, collection_id: object) -> int:
     if rows:
         await kick(db)
     return len(rows)
+
+
+def is_mirrored_url(url: str | None) -> bool:
+    """Is this one of our content-addressed Printify mirror copies?"""
+    key = r2.key_from_public_url(url or "")
+    return bool(key and key.startswith("printify/"))
+
+
+def asset_keys(
+    row: ProductImage | CollectionImage | CategoryImage | CategoryPageImage,
+) -> list[str]:
+    """The R2 objects this row owns, if they are ours to delete.
+
+    Only mirror copies (`printify/`) and resized copies (`renditions/`) count. External
+    source URLs and owner uploads (`artworks/`) are never the image pipeline's to remove.
+    """
+    keys: list[str] = []
+    key = r2.key_from_public_url(row.url or "")
+    if key and key.startswith("printify/"):
+        keys.append(key)
+    for rendition in row.renditions or []:
+        if not isinstance(rendition, dict):
+            continue
+        key = r2.key_from_public_url(str(rendition.get("url") or ""))
+        if key and key.startswith("renditions/"):
+            keys.append(key)
+    return list(dict.fromkeys(keys))
+
+
+def reset_renditions(
+    row: ProductImage | CollectionImage | CategoryImage | CategoryPageImage,
+) -> None:
+    """Forget the resized copies and preview of bytes the row no longer points at."""
+    row.renditions = []
+    row.thumbhash = None
+    row.width_px = None
+    row.height_px = None
+    row.rendition_status = "pending"
+    row.rendition_error = None
+    row.rendition_attempts = 0
+
+
+async def key_is_referenced(db: AsyncSession, key: str) -> bool:
+    """Does any picture row still point at this object?
+
+    Keys are content-addressed, so the same mirror or rendition can be shared by more
+    than one row. A failure to prove otherwise keeps the object: deleting a used file is
+    worse than leaving a dead one.
+    """
+    try:
+        url = r2.public_url(key)
+    except StorageError:
+        return True
+    models = (ProductImage, CollectionImage, CategoryImage, CategoryPageImage)
+    for model in models:
+        # Check both shapes: a rendition URL can be an owner-set `url`, and a mirror URL
+        # could theoretically appear in a rendition list. Deleting a used file is worse
+        # than a few extra small queries.
+        if await db.scalar(select(model.id).where(model.url == url).limit(1)):
+            return True
+        if await db.scalar(
+            select(model.id)
+            .where(cast(model.renditions, String).contains(url, autoescape=True))
+            .limit(1)
+        ):
+            return True
+    return False
+
+
+async def enqueue_cleanup(
+    db: AsyncSession,
+    image_id: object | None,
+    keys: list[str],
+    *,
+    keep: set[str] | None = None,
+) -> None:
+    """Queue deletion of objects a changed or removed row no longer uses.
+
+    The outbox runs after the transaction commits, so a rollback can never lose a file.
+    The short grace period lets an in-flight rendition build record the keys it wrote
+    before the task checks what is still referenced.
+    """
+    unique = sorted(set(keys) - (keep or set()))
+    if not unique:
+        return
+    digest = hashlib.sha256("\n".join(unique).encode()).hexdigest()[:16]
+    label = str(image_id) if image_id else "none"
+    await ops_service.enqueue(
+        db,
+        CLEANUP_TASK,
+        {"image_id": label, "keys": unique, "attempt": 0},
+        dedupe_key=f"image-cleanup:{label}:{digest}",
+        run_at=datetime.now(UTC) + timedelta(seconds=CLEANUP_GRACE_SECONDS),
+    )
 
 
 async def fetch_source(url: str) -> bytes:

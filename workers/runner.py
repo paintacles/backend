@@ -13,6 +13,7 @@ from workers.tasks.sync import (
     run_forget_gift_email,
     run_gift_check_in,
     run_gift_reminder,
+    run_image_cleanup,
     run_image_renditions,
     run_printify_availability_sweep,
     run_printify_publish,
@@ -33,11 +34,12 @@ _LOCAL = {
     "gift.recipient_check_in",
     "gift.forget_recipient_email",
     "catalog.image_renditions",
+    "catalog.image_cleanup",
 }
 
 
 async def _run_printify_refresh(db: AsyncSession, payload: dict) -> None:
-    """Execute a publish-triggered content refresh (outbox row)."""
+    """Execute a provider-triggered content refresh (outbox row)."""
     from uuid import UUID
 
     from domains.admin import service as admin_service
@@ -45,7 +47,7 @@ async def _run_printify_refresh(db: AsyncSession, payload: dict) -> None:
     await admin_service.printify_refresh(
         db,
         UUID(str(payload["product_id"])),
-        reason="printify product:publish:succeeded",
+        reason="printify product event",
         confirmed=True,
         actor="provider:printify",
     )
@@ -81,6 +83,8 @@ async def run_pulled(db: AsyncSession, worker_id: str, limit: int = 10) -> dict:
                 await run_forget_gift_email(**row.payload)
             elif row.task_name == "catalog.image_renditions":
                 await run_image_renditions(db)
+            elif row.task_name == "catalog.image_cleanup":
+                await run_image_cleanup(db, **row.payload)
             elif row.task_name == "sync.printify_publish":
                 await run_printify_publish(db, **row.payload)
             else:

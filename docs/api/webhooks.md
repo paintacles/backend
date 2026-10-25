@@ -224,8 +224,10 @@ ours during the handshake is treated the same way (logged with its traceback, pa
 writes rolled back, `publishing_failed.json` with `channel error: <ExceptionType>`, a
 warning). A Printify or network failure in the task decides nothing: the task is
 queued again after 1, 2, 4 and 8 minutes (or Printify's `Retry-After`) and
-dead-letters after the fifth attempt. `succeeded` queues a refresh of the linked
-product, other product topics are only recorded.
+dead-letters after the fifth attempt. `succeeded` and `updated` each queue a
+refresh of the linked product (one per delivery); every other product topic is only
+recorded. `updated` is the event Printify sends for an edit to an already-published
+product, so a changed default variant, mockup or placement reaches the storefront.
 
 A redelivery that arrives while the first delivery of the same event is still being
 processed answers `202` with `"note": "duplicate acknowledged"`, like any other
@@ -684,7 +686,7 @@ use the parsed event, not the stored copy). A request body over 256 KiB is refus
 Claims (`defect`/`lost`) open automatically on matching refunds and carry
 evidence refs for the provider ticket.
 
-Printify product events (`product:publish:*`) carry no order. `started` closes
+Printify product events (`product:*`) carry no order. `started` closes
 Printify's publish handshake the way the channel contract requires: publish locks
 the listing until this channel reports the outcome. The webhook answers `202` at
 once and queues one `sync.printify_publish` outbox row per product (dedupe key
@@ -703,9 +705,11 @@ partial writes are rolled back. A Printify/network failure decides nothing: the 
 re-queues itself with backoff (1, 2, 4, 8 minutes, or Printify's `Retry-After`) and
 dead-letters after five attempts. A redelivery that loses the race to record the
 event answers `202 duplicate acknowledged`, never `500`.
-`succeeded` enqueues a `sync.printify_refresh` outbox row for the linked local product
-(executed by the route pull / worker relay; no-op when the hash matches). All other
-product topics record-only.
+`succeeded` and `updated` enqueue a `sync.printify_refresh` outbox row for the linked
+local product (executed by the route pull / worker relay; no-op when the hash matches).
+`updated` is the event Printify sends for an edit to an already-published product, so a
+changed default variant, mockup or placement reaches the storefront. All other product
+topics record-only.
 
 ### Flutterwave (payments)
 

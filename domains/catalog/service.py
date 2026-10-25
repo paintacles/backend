@@ -286,6 +286,10 @@ async def delete_draft(db: AsyncSession, product_id: UUID) -> None:
     product = await get_by_id(db, product_id, for_update=True)
     if product.status != ProductStatus.DRAFT:
         raise IllegalStatusTransitionError(product.status.value, "deleted")
+    # The rows disappear with the product; queue their R2 objects now so the outbox can
+    # remove the ones nothing else references after the commit.
+    for image in product.images:
+        await image_service.enqueue_cleanup(db, image.id, image_service.asset_keys(image))
     await repository.delete(db, product)
 
 

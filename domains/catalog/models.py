@@ -199,6 +199,9 @@ class ProductImage(IdMixin, Base):
     # colour, which a single `variant_id` cannot say; empty means the image is shared.
     provider_variant_ids: Mapped[list] = mapped_column(JSONB, nullable=False, server_default="[]")
     url: Mapped[str] = mapped_column(Text, nullable=False)
+    # The supplier URL this row was last synced from. `url` may be our R2 mirror, so it
+    # cannot say whether the supplier's picture changed; this can.
+    source_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     alt: Mapped[str | None] = mapped_column(String(255), nullable=True)
     position: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     created_at: Mapped[datetime] = mapped_column(

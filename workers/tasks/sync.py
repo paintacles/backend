@@ -190,7 +190,7 @@ async def run_refresh_wrapper(product_id: str) -> dict:
             _, report = await admin_service.printify_refresh(
                 session,
                 UUID(product_id),
-                reason="printify product:publish:succeeded",
+                reason="printify product event",
                 confirmed=True,
                 actor="provider:printify",
             )
@@ -739,6 +739,98 @@ async def run_image_renditions_wrapper() -> dict:
 
 
 image_renditions = broker.task(task_name="catalog.image_renditions")(run_image_renditions_wrapper)
+
+
+async def run_image_cleanup(
+    db: AsyncSession,
+    image_id: str = "",
+    keys: list[str] | None = None,
+    attempt: int = 0,
+) -> dict:
+    """Delete the R2 objects a changed or removed image row no longer uses.
+
+    The row guards a rebuild in flight: while it is pending, its new renditions may still
+    be written, so wait (bounded) before checking references. Only exact keys the image
+    pipeline owns are deleted, and only when no picture row still points at them. A
+    storage failure is retried and then dead-lettered: leaving a file behind is safer
+    than deleting one that is still used.
+    """
+    from domains.catalog import image_service
+    from domains.catalog.models import ProductImage
+    from shared.storage import r2
+    from shared.storage.errors import StorageError
+
+    keys = sorted(set(keys or []))
+    if not keys:
+        return {"deleted": 0, "kept": 0, "deferred": 0}
+
+    row = None
+    if image_id:
+        try:
+            row = await db.get(ProductImage, UUID(image_id))
+        except ValueError:
+            row = None
+    if (
+        row is not None
+        and row.rendition_status == "pending"
+        and row.rendition_attempts < image_service.MAX_ATTEMPTS
+        and attempt < 10
+    ):
+        await ops_service.enqueue(
+            db,
+            image_service.CLEANUP_TASK,
+            {"image_id": image_id, "keys": keys, "attempt": attempt + 1},
+            dedupe_key=f"image-cleanup:{image_id}:wait:{attempt + 1}",
+            run_at=datetime.now(UTC) + timedelta(seconds=image_service.CLEANUP_GRACE_SECONDS),
+        )
+        return {"deleted": 0, "kept": 0, "deferred": 1}
+
+    deleted = kept = 0
+    try:
+        for key in keys:
+            if await image_service.key_is_referenced(db, key):
+                kept += 1
+                continue
+            await r2.adelete_object(key)
+            deleted += 1
+    except StorageError as exc:
+        if attempt < 4:
+            await ops_service.enqueue(
+                db,
+                image_service.CLEANUP_TASK,
+                {"image_id": image_id, "keys": keys, "attempt": attempt + 1},
+                dedupe_key=f"image-cleanup:{image_id}:retry:{attempt + 1}",
+                run_at=datetime.now(UTC) + timedelta(seconds=60 * 2**attempt),
+            )
+            return {"deleted": deleted, "kept": kept, "deferred": 1, "error": str(exc)}
+        raise
+    return {"deleted": deleted, "kept": kept, "deferred": 0}
+
+
+async def run_image_cleanup_wrapper(
+    image_id: str = "", keys: list[str] | None = None, attempt: int = 0
+) -> dict:
+    from domains.catalog import image_service
+
+    async with async_session_factory() as session:
+        try:
+            report = await run_image_cleanup(session, image_id, keys, attempt)
+            await session.commit()
+            return report
+        except Exception as exc:
+            await session.rollback()
+            await ops_service.record_failure(
+                session,
+                image_service.CLEANUP_TASK,
+                image_id or "unknown",
+                f"{type(exc).__name__}: {exc}",
+                {"image_id": image_id, "keys": keys or [], "attempt": attempt},
+            )
+            await session.commit()
+            raise
+
+
+image_cleanup = broker.task(task_name="catalog.image_cleanup")(run_image_cleanup_wrapper)
 
 
 async def run_recommendations_refresh(db: AsyncSession) -> dict:

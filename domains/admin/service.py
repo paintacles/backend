@@ -428,7 +428,9 @@ async def printify_refresh_all(
 
     Each product is its own task, so one slow or failing product cannot hold up or undo the
     rest, and the request answers at once however big the catalog is. A product that already
-    has a refresh waiting (from this button or a publish webhook) is not queued twice."""
+    has a refresh waiting from this button is not queued twice. Webhook refreshes use their
+    own per-delivery key, so they never swallow a newer edit.
+    """
     from domains.ops import service as ops_service
 
     _need_confirmation(confirmed)

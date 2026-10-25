@@ -1452,3 +1452,7 @@ source that can never work (wrong type, too large, host not allowed) is marked f
 image row (`rendition_status`, `rendition_error`), and `POST /catalog/products/{id}/images/renditions` resets
 a product's images. In serverless mode each run resizes inline, so the pull request that executes it takes a
 few seconds per image.
+
+A changed or removed supplier image queues one `catalog.image_cleanup` outbox row after 60 seconds. It
+deletes the old R2 mirror and resized copies only when no picture row still references them; a storage
+failure is retried and then dead-lettered, leaving the files in place.
