@@ -28,7 +28,7 @@ from domains.notify.samples import SAMPLE_CONTEXTS
 
 
 def test_there_are_thirty_nine_templates_and_each_is_described():
-    assert len(TEMPLATES) == 39
+    assert len(TEMPLATES) == 42
     assert set(TEMPLATES) == set(TEMPLATE_META) == set(SAMPLE_CONTEXTS)
 
 
@@ -146,6 +146,9 @@ SUBJECTS = {
     "admin_gift_waiting": "Gift order PT-10042 is waiting for you",
     "admin_gift_paid": "New gift order PT-10042",
     "gift_check_in": "Have you received your gift?",
+    "quote_received": "We received your quote request for Harbour at Dusk Hoodie",
+    "admin_quote_waiting": "New personalisation quote waiting for review",
+    "quote_declined": "Update on your quote request for Harbour at Dusk Hoodie",
 }
 
 

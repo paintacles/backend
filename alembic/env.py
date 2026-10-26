@@ -53,6 +53,7 @@ MODELS_MODULES: tuple[str, ...] = (
     "domains.webhooks.models",
     "domains.reviews.models",  # after orders and catalog: it references both
     "domains.wishlist.models",  # after catalog and customers: it references both
+    "domains.quotes.models",  # after catalog and customers: it references both
     "domains.analytics.models",  # references nothing
 )
 

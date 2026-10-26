@@ -53,6 +53,8 @@ from domains.payments.admin_router import router as payments_admin_router
 from domains.payments.router import router as payments_router
 from domains.promotions.router import admin_router as promotions_admin_router
 from domains.promotions.router import customer_router as promotions_customer_router
+from domains.quotes.admin_router import router as quotes_admin_router
+from domains.quotes.router import router as quotes_router
 from domains.reviews.admin_router import router as reviews_admin_router
 from domains.reviews.router import router as reviews_router
 from domains.webhooks.router import router as webhooks_router
@@ -168,6 +170,8 @@ app.include_router(account_router, prefix="/api/v1")
 app.include_router(meta_router, prefix="/api/v1")
 app.include_router(orders_router, prefix="/api/v1")
 app.include_router(wishlist_router, prefix="/api/v1")
+app.include_router(quotes_router, prefix="/api/v1")
+app.include_router(quotes_admin_router, prefix="/api/v1")
 app.include_router(reviews_router, prefix="/api/v1")
 app.include_router(reviews_admin_router, prefix="/api/v1")
 # Admin first: the literal /payments/admin/... must win over /payments/{payment_id}/...

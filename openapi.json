@@ -10157,6 +10157,433 @@
         }
       }
     },
+    "/api/v1/quotes/personalisation": {
+      "post": {
+        "tags": [
+          "quotes"
+        ],
+        "summary": "Create Personalisation Quote",
+        "description": "Submit an assisted-sales inquiry to add custom text, change color, or transfer artwork to an exact variant.",
+        "operationId": "create_personalisation_quote_api_v1_quotes_personalisation_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PersonalisationQuoteCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonalisationQuoteResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/quotes/bulk": {
+      "post": {
+        "tags": [
+          "quotes"
+        ],
+        "summary": "Create Bulk Quote",
+        "description": "Submit an assisted-sales inquiry for a bulk volume order (20+ units).",
+        "operationId": "create_bulk_quote_api_v1_quotes_bulk_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkQuoteCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkQuoteResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/quotes/me": {
+      "get": {
+        "tags": [
+          "quotes"
+        ],
+        "summary": "List My Quotes",
+        "description": "List all customisation and bulk quote requests submitted by the logged-in customer.",
+        "operationId": "list_my_quotes_api_v1_quotes_me_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerQuotesListResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/admin/quotes": {
+      "get": {
+        "tags": [
+          "admin-quotes"
+        ],
+        "summary": "List Quotes",
+        "description": "List quotes waiting for staff review or previously handled, paginated.",
+        "operationId": "list_quotes_api_v1_admin_quotes_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "quote_type",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "all",
+                "personalisation",
+                "bulk"
+              ],
+              "type": "string",
+              "default": "all",
+              "title": "Quote Type"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QuoteStatus"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": "pending",
+              "title": "Status"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1,
+              "title": "Page"
+            }
+          },
+          {
+            "name": "page_size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 20,
+              "title": "Page Size"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminQuotePageResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/quotes/personalisation/{quote_id}": {
+      "get": {
+        "tags": [
+          "admin-quotes"
+        ],
+        "summary": "Get Personalisation Quote",
+        "description": "Fetch details of a specific personalisation quote.",
+        "operationId": "get_personalisation_quote_api_v1_admin_quotes_personalisation__quote_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "quote_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Quote Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonalisationQuoteResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "admin-quotes"
+        ],
+        "summary": "Update Personalisation Quote",
+        "description": "Update personalisation quote status (completed or declined), add internal notes, or decline with notice.",
+        "operationId": "update_personalisation_quote_api_v1_admin_quotes_personalisation__quote_id__patch",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "quote_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Quote Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QuoteAdminUpdateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonalisationQuoteResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/quotes/bulk/{quote_id}": {
+      "get": {
+        "tags": [
+          "admin-quotes"
+        ],
+        "summary": "Get Bulk Quote",
+        "description": "Fetch details of a specific bulk order quote.",
+        "operationId": "get_bulk_quote_api_v1_admin_quotes_bulk__quote_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "quote_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Quote Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkQuoteResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "admin-quotes"
+        ],
+        "summary": "Update Bulk Quote",
+        "description": "Update bulk quote status (completed or declined), add internal notes, or decline with notice.",
+        "operationId": "update_bulk_quote_api_v1_admin_quotes_bulk__quote_id__patch",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "quote_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Quote Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QuoteAdminUpdateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkQuoteResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/reviews/requests": {
       "get": {
         "tags": [
@@ -15341,6 +15768,164 @@
         ],
         "title": "AdminProfile"
       },
+      "AdminQuoteListItem": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "quote_type": {
+            "type": "string",
+            "enum": [
+              "personalisation",
+              "bulk"
+            ],
+            "title": "Quote Type"
+          },
+          "status": {
+            "$ref": "#/components/schemas/QuoteStatus"
+          },
+          "customer_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Customer Id"
+          },
+          "customer_email": {
+            "type": "string",
+            "title": "Customer Email"
+          },
+          "customer_name": {
+            "type": "string",
+            "title": "Customer Name"
+          },
+          "details": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Details"
+          },
+          "admin_notes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Admin Notes"
+          },
+          "decline_reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/QuoteDeclineReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "customer_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Customer Message"
+          },
+          "handled_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Handled By"
+          },
+          "handled_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Handled At"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "quote_type",
+          "status",
+          "customer_id",
+          "customer_email",
+          "customer_name",
+          "details",
+          "admin_notes",
+          "decline_reason",
+          "customer_message",
+          "handled_by",
+          "handled_at",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "AdminQuoteListItem"
+      },
+      "AdminQuotePageResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AdminQuoteListItem"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "page": {
+            "type": "integer",
+            "title": "Page"
+          },
+          "page_size": {
+            "type": "integer",
+            "title": "Page Size"
+          },
+          "pages": {
+            "type": "integer",
+            "title": "Pages"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "page",
+          "page_size",
+          "pages"
+        ],
+        "title": "AdminQuotePageResponse"
+      },
       "AdminRefresh": {
         "properties": {
           "refresh_token": {
@@ -16607,6 +17192,139 @@
           "result"
         ],
         "title": "BulkLine"
+      },
+      "BulkQuoteCreateRequest": {
+        "properties": {
+          "product_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Product Id"
+          },
+          "quantity": {
+            "type": "integer",
+            "maximum": 10000.0,
+            "minimum": 20.0,
+            "title": "Quantity"
+          },
+          "target_delivery_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Delivery Date"
+          },
+          "destination_country": {
+            "type": "string",
+            "maxLength": 2,
+            "minLength": 2,
+            "title": "Destination Country"
+          },
+          "breakdown_notes": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 5,
+            "title": "Breakdown Notes"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "product_id",
+          "quantity",
+          "destination_country",
+          "breakdown_notes"
+        ],
+        "title": "BulkQuoteCreateRequest"
+      },
+      "BulkQuoteResponse": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "status": {
+            "$ref": "#/components/schemas/QuoteStatus"
+          },
+          "product": {
+            "$ref": "#/components/schemas/FrozenProductSnapshot"
+          },
+          "quantity": {
+            "type": "integer",
+            "title": "Quantity"
+          },
+          "target_delivery_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Delivery Date"
+          },
+          "destination_country": {
+            "type": "string",
+            "title": "Destination Country"
+          },
+          "breakdown_notes": {
+            "type": "string",
+            "title": "Breakdown Notes"
+          },
+          "decline_reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/QuoteDeclineReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "customer_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Customer Message"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "product",
+          "quantity",
+          "target_delivery_date",
+          "destination_country",
+          "breakdown_notes",
+          "decline_reason",
+          "customer_message",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "BulkQuoteResponse"
       },
       "BulkResult": {
         "properties": {
@@ -18894,6 +19612,30 @@
         ],
         "title": "CustomerProfileResponse"
       },
+      "CustomerQuotesListResponse": {
+        "properties": {
+          "personalisation": {
+            "items": {
+              "$ref": "#/components/schemas/PersonalisationQuoteResponse"
+            },
+            "type": "array",
+            "title": "Personalisation"
+          },
+          "bulk": {
+            "items": {
+              "$ref": "#/components/schemas/BulkQuoteResponse"
+            },
+            "type": "array",
+            "title": "Bulk"
+          }
+        },
+        "type": "object",
+        "required": [
+          "personalisation",
+          "bulk"
+        ],
+        "title": "CustomerQuotesListResponse"
+      },
       "CustomerUpdate": {
         "properties": {
           "first_name": {
@@ -19313,6 +20055,112 @@
           "email"
         ],
         "title": "ForgotPasswordRequest"
+      },
+      "FrozenProductSnapshot": {
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "slug": {
+            "type": "string",
+            "title": "Slug"
+          },
+          "base_price_minor": {
+            "type": "integer",
+            "title": "Base Price Minor"
+          },
+          "currency": {
+            "type": "string",
+            "title": "Currency"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "slug",
+          "base_price_minor",
+          "currency"
+        ],
+        "title": "FrozenProductSnapshot"
+      },
+      "FrozenVariantSnapshot": {
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "sku": {
+            "type": "string",
+            "title": "Sku"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "product_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Product Id"
+          },
+          "product_title": {
+            "type": "string",
+            "title": "Product Title"
+          },
+          "price_minor": {
+            "type": "integer",
+            "title": "Price Minor"
+          },
+          "currency": {
+            "type": "string",
+            "title": "Currency"
+          },
+          "attributes": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Attributes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "sku",
+          "title",
+          "product_id",
+          "product_title",
+          "price_minor",
+          "currency",
+          "attributes"
+        ],
+        "title": "FrozenVariantSnapshot"
       },
       "FulfillmentResponse": {
         "properties": {
@@ -22564,6 +23412,108 @@
         ],
         "title": "PaymentReviewStatus"
       },
+      "PersonalisationCategory": {
+        "type": "string",
+        "enum": [
+          "text_or_graphic",
+          "specific_color",
+          "different_product",
+          "other"
+        ],
+        "title": "PersonalisationCategory"
+      },
+      "PersonalisationQuoteCreateRequest": {
+        "properties": {
+          "variant_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Variant Id"
+          },
+          "category": {
+            "$ref": "#/components/schemas/PersonalisationCategory"
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 300,
+            "minLength": 3,
+            "title": "Note"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "variant_id",
+          "category",
+          "note"
+        ],
+        "title": "PersonalisationQuoteCreateRequest"
+      },
+      "PersonalisationQuoteResponse": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "status": {
+            "$ref": "#/components/schemas/QuoteStatus"
+          },
+          "category": {
+            "$ref": "#/components/schemas/PersonalisationCategory"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note"
+          },
+          "variant": {
+            "$ref": "#/components/schemas/FrozenVariantSnapshot"
+          },
+          "decline_reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/QuoteDeclineReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "customer_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Customer Message"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "category",
+          "note",
+          "variant",
+          "decline_reason",
+          "customer_message",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "PersonalisationQuoteResponse"
+      },
       "PinOrder": {
         "properties": {
           "related_ids": {
@@ -24765,6 +25715,71 @@
         ],
         "title": "QualityList"
       },
+      "QuoteAdminUpdateRequest": {
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/QuoteStatus"
+          },
+          "admin_notes": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Admin Notes"
+          },
+          "decline_reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/QuoteDeclineReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "customer_message": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Customer Message"
+          },
+          "notify_customer": {
+            "type": "boolean",
+            "title": "Notify Customer",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "title": "QuoteAdminUpdateRequest"
+      },
+      "QuoteDeclineReason": {
+        "type": "string",
+        "enum": [
+          "infeasible",
+          "content_policy",
+          "timeline",
+          "out_of_stock",
+          "price_rejected",
+          "unresponsive",
+          "other"
+        ],
+        "title": "QuoteDeclineReason"
+      },
       "QuoteDestination": {
         "properties": {
           "country": {
@@ -24989,6 +26004,15 @@
         ],
         "title": "QuoteResponse",
         "description": "The price before an order exists. Nothing internal: no provider, routing rationale,\nor how shipping was priced."
+      },
+      "QuoteStatus": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "completed",
+          "declined"
+        ],
+        "title": "QuoteStatus"
       },
       "ReasonedRequest": {
         "properties": {

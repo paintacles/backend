@@ -1,0 +1,13 @@
+{% set subject = "Update on your quote request for " ~ item_title %}
+{% set preheader = "We were unable to fulfill your quote request for " ~ item_title ~ "." %}
+Hi {{ name }},
+
+Thank you for your interest in {{ item_title }}.
+
+After careful review, we are unable to fulfill this custom request.
+{% if customer_message %}
+
+{{ customer_message }}
+{% endif %}
+
+If you have questions or would like to discuss alternative options, reply to this email and our team will be happy to assist.

@@ -437,3 +437,83 @@ async def enqueue_admin_email(
         to_name,
         {"name": to_name, **context},
     )
+
+
+async def enqueue_quote_received(
+    db: AsyncSession,
+    *,
+    quote_id: object,
+    quote_type: str,
+    item_title: str,
+    details: str,
+    to_email: str,
+    to_name: str,
+    customer_id: uuid.UUID | None = None,
+) -> bool:
+    """Confirmation receipt to customer for a submitted quote request."""
+    return await _send(
+        db,
+        f"quote:{quote_id}:received",
+        "quote_received",
+        to_email,
+        to_name,
+        {
+            "name": to_name,
+            "quote_type": quote_type,
+            "item_title": item_title,
+            "details": details,
+        },
+        customer_id=customer_id,
+    )
+
+
+async def enqueue_admin_quote_alert(
+    db: AsyncSession,
+    *,
+    quote_id: object,
+    quote_type: str,
+    item_title: str,
+    customer_name: str,
+    customer_email: str,
+    details: str,
+) -> int:
+    """Alert staff inboxes about a new quote waiting for review."""
+    from core.config import admin_base_url
+
+    return await enqueue_staff_alert(
+        db,
+        kind="quote_waiting",
+        dedupe=f"quote:{quote_id}:staff",
+        quote_type=quote_type,
+        item_title=item_title,
+        customer_name=customer_name,
+        customer_email=customer_email,
+        details=details,
+        link=f"{admin_base_url()}/quotes",
+    )
+
+
+async def enqueue_quote_declined(
+    db: AsyncSession,
+    *,
+    quote_id: object,
+    item_title: str,
+    customer_message: str | None,
+    to_email: str,
+    to_name: str,
+    customer_id: uuid.UUID | None = None,
+) -> bool:
+    """Polite notice to customer when a quote cannot be fulfilled."""
+    return await _send(
+        db,
+        f"quote:{quote_id}:declined",
+        "quote_declined",
+        to_email,
+        to_name,
+        {
+            "name": to_name,
+            "item_title": item_title,
+            "customer_message": customer_message or "",
+        },
+        customer_id=customer_id,
+    )

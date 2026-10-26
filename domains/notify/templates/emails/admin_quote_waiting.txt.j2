@@ -1,0 +1,14 @@
+{% set subject = "New " ~ quote_type ~ " quote waiting for review" %}
+{% set preheader = customer_email ~ " requested a quote for " ~ item_title ~ "." %}
+Hi {{ name }},
+
+A new {{ quote_type }} quote request has arrived for {{ item_title }}.
+
+Customer: {{ customer_name }} ({{ customer_email }})
+Details:
+{{ details }}
+{% if link|safe_url %}
+
+Review and reply in the admin console:
+{{ link|safe_url }}
+{% endif %}

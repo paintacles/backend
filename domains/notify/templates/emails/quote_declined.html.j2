@@ -1,0 +1,13 @@
+{% extends "layouts/message.html.j2" %}
+{% import "macros/ui.html.j2" as ui with context %}
+{% set eyebrow = "Quote update" %}
+{% set heading = "Update on your request for " ~ item_title %}
+{% block body %}
+{% call ui.paragraph() %}Hi {{ name }},{% endcall %}
+{% call ui.paragraph() %}Thank you for your interest in <strong>{{ item_title }}</strong>.{% endcall %}
+{% call ui.paragraph() %}After careful review, we are unable to fulfill this custom request.{% endcall %}
+{% if customer_message %}
+{% call ui.meta() %}{{ customer_message }}{% endcall %}
+{% endif %}
+{% call ui.paragraph() %}If you have questions or would like to discuss alternative options, reply to this email and our team will be happy to assist.{% endcall %}
+{% endblock %}

@@ -114,6 +114,29 @@ TEMPLATE_META: dict[str, TemplateMeta] = {
     "gift_check_in": TemplateMeta(RECIPIENT, GIFTS, True, {**_NAME, "keep_days": 90}),
     "admin_gift_paid": TemplateMeta(STAFF, ADMIN, True, {**_NAME, "release_at": ""}),
     "admin_gift_waiting": TemplateMeta(STAFF, ADMIN, True, _NAME),
+    "quote_received": TemplateMeta(
+        CUSTOMER,
+        ORDER_UPDATES,
+        True,
+        {**_NAME, "quote_type": "personalisation", "item_title": "", "details": ""},
+    ),
+    "admin_quote_waiting": TemplateMeta(
+        STAFF,
+        ADMIN,
+        True,
+        {
+            **_NAME,
+            "quote_type": "personalisation",
+            "item_title": "",
+            "customer_email": "",
+            "customer_name": "",
+            "details": "",
+            **_LINK,
+        },
+    ),
+    "quote_declined": TemplateMeta(
+        CUSTOMER, ORDER_UPDATES, True, {**_NAME, "item_title": "", "customer_message": ""}
+    ),
 }
 TEMPLATES = tuple(TEMPLATE_META)
 

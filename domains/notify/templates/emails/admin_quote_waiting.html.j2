@@ -1,0 +1,11 @@
+{% extends "layouts/message.html.j2" %}
+{% import "macros/ui.html.j2" as ui with context %}
+{% set eyebrow = "Admin console" %}
+{% set heading = "A " ~ quote_type ~ " quote is waiting" %}
+{% set action_label = "Open in admin console" %}
+{% set action_url = link | safe_url %}
+{% block body %}
+{% call ui.paragraph() %}Hi {{ name }},{% endcall %}
+{% call ui.paragraph() %}A new {{ quote_type }} quote request has arrived from <strong>{{ customer_name }}</strong> ({{ customer_email }}) for <strong>{{ item_title }}</strong>.{% endcall %}
+{% call ui.meta() %}Details: {{ details }}{% endcall %}
+{% endblock %}

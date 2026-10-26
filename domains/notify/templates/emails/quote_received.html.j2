@@ -1,0 +1,10 @@
+{% extends "layouts/message.html.j2" %}
+{% import "macros/ui.html.j2" as ui with context %}
+{% set eyebrow = "Quote request" %}
+{% set heading = "We received your request for " ~ item_title %}
+{% block body %}
+{% call ui.paragraph() %}Hi {{ name }},{% endcall %}
+{% call ui.paragraph() %}We received your {{ quote_type }} request for <strong>{{ item_title }}</strong>.{% endcall %}
+{% call ui.meta() %}Request details: {{ details }}{% endcall %}
+{% call ui.paragraph() %}This is a quote request, not a purchase. Customized and bulk items are quoted individually and cannot be purchased through standard checkout. We will email you with pricing, proofing details, and estimated turnaround within 1–2 business days.{% endcall %}
+{% endblock %}

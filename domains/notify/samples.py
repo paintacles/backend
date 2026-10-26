@@ -203,4 +203,24 @@ SAMPLE_CONTEXTS: dict[str, dict[str, Any]] = {
         "release_at": "2026-10-17 15:00 UTC",
     },
     "admin_gift_waiting": {"name": "Sam", "order_number": "PT-10042", "hours": 6},
+    "quote_received": {
+        "name": "Ada",
+        "quote_type": "personalisation",
+        "item_title": "Harbour at Dusk Hoodie",
+        "details": "Text: Ada 2019 under artwork",
+    },
+    "admin_quote_waiting": {
+        "name": "Sam",
+        "quote_type": "personalisation",
+        "item_title": "Harbour at Dusk Hoodie",
+        "customer_name": "Ada Lovelace",
+        "customer_email": "ada@example.com",
+        "details": "Text: Ada 2019 under artwork",
+        "link": _ADMIN_LINK,
+    },
+    "quote_declined": {
+        "name": "Ada",
+        "item_title": "Harbour at Dusk Hoodie",
+        "customer_message": "Print area is too small to fit the requested lines.",
+    },
 }

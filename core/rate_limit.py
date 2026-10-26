@@ -96,6 +96,7 @@ SHARED_SURFACES = frozenset(
         "promo",
         "review_write",
         "gift_write",
+        "quote_write",
         "visits",
     }
 )
@@ -326,6 +327,8 @@ LIMITS = {
     # Editing the gift message on a cart, per customer: it is free text that ends up in front
     # of staff and a stranger, so it is throttled well below the general allowance.
     "gift_write": "20/minute",
+    # Submitting assisted-sales quotes (personalisation, bulk): per customer, stops queue/email spam.
+    "quote_write": "10/hour",
     # The public visit beacon, per caller address: one source cannot inflate the daily tallies.
     "visits": "30/minute",
     "default": "200/minute",
@@ -337,6 +340,7 @@ _KEY_FUNCS: dict[str, Callable[[Request], str]] = {
     "promo": _customer_or_ip,
     "review_write": _customer_or_ip,
     "gift_write": _customer_or_ip,
+    "quote_write": _customer_or_ip,
 }
 
 _NEVER_REACHED = "1000000/minute"
@@ -358,7 +362,7 @@ _LIMIT_VALUES: dict[str, Callable[[], str]] = {"card_ip": _card_ip_limit}
 # Counters are scoped by request path unless told otherwise, and the card routes carry an order
 # or payment id in theirs: left alone, every order would get its own allowance and a tester
 # would only need more orders. These surfaces count under one name across all their routes.
-_NAMED_SCOPE = frozenset({"card", "card_ip", "promo", "review_write", "gift_write"})
+_NAMED_SCOPE = frozenset({"card", "card_ip", "promo", "review_write", "gift_write", "quote_write"})
 
 
 def limit(surface: str) -> Callable[..., Any]:

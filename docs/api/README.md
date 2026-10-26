@@ -25,6 +25,7 @@ Two unversioned probes sit outside `/api/v1`: `GET /health` answers `{"status": 
 | admin | [admin.md](admin.md) — review queue, overrides, force actions, Printify sync |
 | admin-auth | [admin-auth.md](admin-auth.md): invite-only admin accounts, sign-in with authenticator, team, audit log |
 | wishlist | [wishlist.md](wishlist.md): saved variants, move to cart with spec confirmation, the weekly back-in-stock email |
+| quotes | [quotes.md](quotes.md): assisted-sales requests for custom variant personalisation and bulk volume orders |
 | reviews | [reviews.md](reviews.md): verified-buyer reviews and ratings, the 60 day window, the one edit, moderation, store replies |
 | analytics | [analytics.md](analytics.md): anonymous insights for admins (sales by collection, orders and refunds, ship and delivery days, visits by device and country) and the public visit beacon |
 | account | [account.md](account.md): export all data, delete the account |
