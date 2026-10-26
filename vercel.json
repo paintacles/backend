@@ -1,5 +1,8 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "regions": [
+    "lhr1"
+  ],
   "functions": {
     "main.py": {
       "excludeFiles": "{tests/**,docs/**,scripts/**,.printify_raw/**,.github/**,.agents/**,.claude/**,openapi.json}"
