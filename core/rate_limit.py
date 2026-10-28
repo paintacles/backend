@@ -119,6 +119,9 @@ class RateLimitExceeded(Exception):
     """The ceiling that fired. Carries the parsed limit so the handler can render both
     `meta.limit` and `Retry-After` without re-parsing anything."""
 
+    item: RateLimitItem
+    detail: str
+
     def __init__(self, item: RateLimitItem) -> None:
         super().__init__(str(item))
         self.item = item
@@ -131,6 +134,14 @@ class Limiter:
     Deliberately small: `limits` performs the hit, this class decides which store it
     lands in, what happens when that store is unreachable, and how often to re-check.
     """
+
+    _strategy: FixedWindowRateLimiter
+    _key_prefix: str
+    _fallback: FixedWindowRateLimiter | None
+    enabled: bool
+    _storage_dead: bool
+    _next_probe: float
+    _probe_delay: float
 
     def __init__(
         self,
@@ -179,15 +190,27 @@ class Limiter:
         dynamic = callable(value)
         fixed_item = None if dynamic else _item(value)
 
-        def decorate(func):
+        def decorate(func: Any) -> Any:
+            """Wrap a route handler with dynamic or fixed rate limiting checks."""
             name, index = _request_parameter(func)
             bucket = scope or f"{func.__module__}.{func.__name__}"
 
             @wraps(func)
-            async def wrapper(*args, **kwargs):
+            async def wrapper(*args: Any, **kwargs: Any) -> Any:
+                """Execute rate limiting check before invoking route handler."""
                 if self.enabled:
-                    request = kwargs[name] if name in kwargs else args[index]
-                    item = _item(value()) if dynamic else fixed_item
+                    request: Request = (
+                        kwargs[name]
+                        if name in kwargs
+                        else (
+                            args[index] if index is not None and index < len(args) else kwargs[name]
+                        )
+                    )
+                    if callable(value):
+                        limit_str = value()
+                        item: RateLimitItem = _item(limit_str)
+                    else:
+                        item = fixed_item if fixed_item is not None else _item(value)
                     if not await self._hit(item, keyfun(request), bucket):
                         log.warning("rate limit %s exceeded at %s", item, bucket)
                         raise RateLimitExceeded(item)
@@ -198,6 +221,7 @@ class Limiter:
         return decorate
 
     async def _hit(self, item: RateLimitItem, identifier: str, bucket: str) -> bool:
+        """Attempt to consume a rate limit token and return True if allowed."""
         # The identifiers mirror the layout the old wrapper wrote (prefix, caller, scope),
         # so a deploy neither splits buckets nor leaves keys behind.
         identifiers = (identifier, bucket)

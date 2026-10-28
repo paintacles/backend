@@ -10,6 +10,7 @@ import logging
 import re
 import sys
 from datetime import UTC, datetime
+from typing import override
 
 request_id_ctx: contextvars.ContextVar[str] = contextvars.ContextVar("request_id", default="-")
 
@@ -21,11 +22,16 @@ _URL_SECRET = re.compile(r"(/webhooks/(?:printful|brevo)/)[^\s/?\"']+")
 
 
 def redact(text: str) -> str:
+    """Scrub sensitive webhook secret tokens from logged request URLs."""
     return _URL_SECRET.sub(r"\1[Filtered]", text)
 
 
 class JsonFormatter(logging.Formatter):
+    """Format log records into compact, single-line JSON entries."""
+
+    @override
     def format(self, record: logging.LogRecord) -> str:
+        """Format the specified log record into a single JSON line."""
         entry = {
             "ts": datetime.now(UTC).isoformat(),
             "level": record.levelname,
@@ -43,6 +49,7 @@ class JsonFormatter(logging.Formatter):
 
 
 def configure(level: str = "INFO") -> None:
+    """Configure stdout root handler with JSON formatter once at application startup."""
     global _configured
     if _configured:
         return
@@ -55,4 +62,5 @@ def configure(level: str = "INFO") -> None:
 
 
 def get_logger(name: str) -> logging.Logger:
+    """Return a standard library logger configured under the application hierarchy."""
     return logging.getLogger(name)

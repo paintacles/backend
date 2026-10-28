@@ -28,6 +28,7 @@ _bearer = HTTPBearer(auto_error=False)
 
 
 def _error(status_code: int, code: str, message: str) -> AppError:
+    """Convenience helper constructing an AppError instance."""
     return AppError(status_code=status_code, code=code, message=message)
 
 

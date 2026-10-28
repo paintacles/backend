@@ -106,9 +106,9 @@ elif ENV == "production":
         "a non-local redis:// or rediss:// URL): limits count per process, which on "
         "serverless means per instance (approximate, not a hard ceiling)"
     )
-app.add_exception_handler(RateLimitExceeded, rate_limit_handler)  # type: ignore[arg-type]
-app.add_exception_handler(AppError, app_error_handler)
-app.add_exception_handler(RequestValidationError, validation_error_handler)  # type: ignore[arg-type]
+app.add_exception_handler(RateLimitExceeded, rate_limit_handler)  # type: ignore[arg-type] # pyright: ignore[reportArgumentType]
+app.add_exception_handler(AppError, app_error_handler)  # pyright: ignore[reportArgumentType]
+app.add_exception_handler(RequestValidationError, validation_error_handler)  # type: ignore[arg-type] # pyright: ignore[reportArgumentType]
 
 origins = [o.strip() for o in os.getenv("CORS_ORIGINS", "").split(",") if o.strip()]
 try:
@@ -143,17 +143,20 @@ if _STATIC_DIR.is_dir():
 
 @app.get("/", include_in_schema=False, response_class=HTMLResponse)
 def landing() -> HTMLResponse:
+    """Serve the public backend landing HTML page."""
     return HTMLResponse(landing_html(), headers={"Cache-Control": "public, max-age=300"})
 
 
 @app.get("/robots.txt", include_in_schema=False, response_class=PlainTextResponse)
 @app.get("/robot.txt", include_in_schema=False, response_class=PlainTextResponse)
 def robots() -> PlainTextResponse:
+    """Serve robots.txt disallowing web crawler indexing."""
     return PlainTextResponse(_ROBOTS_TXT, headers={"Cache-Control": "public, max-age=86400"})
 
 
 @app.get("/favicon.ico", include_in_schema=False, response_class=FileResponse)
 def favicon_ico() -> Response:
+    """Serve the binary favicon.ico asset if present."""
     if not _FAVICON_ICO.is_file():
         return Response(status_code=status.HTTP_404_NOT_FOUND)
     return FileResponse(
@@ -165,6 +168,7 @@ def favicon_ico() -> Response:
 
 @app.get("/favicon.svg", include_in_schema=False, response_class=FileResponse)
 def favicon_svg() -> Response:
+    """Serve the vector favicon.svg asset if present."""
     if not _FAVICON_SVG.is_file():
         return Response(status_code=status.HTTP_404_NOT_FOUND)
     return FileResponse(
@@ -176,14 +180,16 @@ def favicon_svg() -> Response:
 
 @app.get("/health", tags=["health"])
 def health() -> dict[str, str]:
+    """Liveness probe reporting process health."""
     return {"status": "ok"}
 
 
 @app.get("/ready", tags=["health"])
 async def ready(response: Response) -> dict[str, str]:
+    """Readiness probe verifying database connectivity."""
     try:
         async with engine.connect() as conn:
-            await conn.execute(text("SELECT 1"))
+            _ = await conn.execute(text("SELECT 1"))
     except Exception:
         log.exception("readiness db check failed")
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE

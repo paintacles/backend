@@ -14,12 +14,13 @@ from core.rate_limit import client_ip
 def assert_admin_networks_valid() -> None:
     """Startup guard: a typo here must stop the boot, not silently open (or lock) the console."""
     try:
-        admin_allowed_networks()
+        _ = admin_allowed_networks()
     except ValueError as exc:
         raise ConfigError(f"ADMIN_ALLOWED_IPS is not a list of IPs or CIDR ranges: {exc}") from exc
 
 
 def admin_network_guard(request: Request) -> None:
+    """FastAPI dependency enforcing that the caller IP is within ADMIN_ALLOWED_IPS if set."""
     networks = admin_allowed_networks()
     if not networks:
         return

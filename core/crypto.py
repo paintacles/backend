@@ -24,10 +24,21 @@ class DecryptionError(Exception):
 
 
 def is_encrypted(value: str) -> bool:
+    """Return True if the value begins with the encryption version prefix.
+
+    :param value: Candidate string to inspect for encryption prefix.
+    :return: True if the string starts with the encryption version prefix.
+    """
     return value.startswith(PREFIX)
 
 
 def encrypt_field(plaintext: str, label: str) -> str:
+    """Encrypt a plaintext string using AES-GCM with authenticated label.
+
+    :param plaintext: Sensitive string to encrypt at rest.
+    :param label: Column label bound as additional authenticated data.
+    :return: Serialized versioned ciphertext token.
+    """
     key_id, key = pii_encryption_keys()[0]
     nonce = os.urandom(_NONCE_BYTES)
     ciphertext = AESGCM(key).encrypt(nonce, plaintext.encode(), label.encode())
@@ -35,6 +46,12 @@ def encrypt_field(plaintext: str, label: str) -> str:
 
 
 def decrypt_field(token: str, label: str) -> str:
+    """Decrypt an encrypted field token using AES-GCM and verified label.
+
+    :param token: Versioned ciphertext token to decrypt.
+    :param label: Column label bound as additional authenticated data.
+    :return: Decrypted plaintext string.
+    """
     if not is_encrypted(token):
         raise DecryptionError("value is not encrypted")
     try:

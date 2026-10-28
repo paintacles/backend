@@ -1,5 +1,7 @@
 """Uniform error envelope. Every 4xx/5xx response uses this shape."""
 
+from typing import Any
+
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
@@ -10,7 +12,7 @@ class ErrorDetail(BaseModel):
     code: str  # machine-readable snake_case, e.g. "order_not_found"
     message: str  # human-readable
     field: str | None = None
-    meta: dict | None = None
+    meta: dict[str, Any] | None = None
 
 
 class ErrorResponse(BaseModel):
@@ -20,13 +22,19 @@ class ErrorResponse(BaseModel):
 class AppError(Exception):
     """Domain/HTTP failure rendered as the envelope — never nested."""
 
+    status_code: int
+    code: str
+    message: str
+    field: str | None
+    meta: dict[str, Any] | None
+
     def __init__(
         self,
         status_code: int,
         code: str,
         message: str,
         field: str | None = None,
-        meta: dict | None = None,
+        meta: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(message)
         self.status_code = status_code
@@ -37,6 +45,12 @@ class AppError(Exception):
 
 
 async def app_error_handler(request: Request, exc: AppError) -> JSONResponse:
+    """Render an AppError exception as a structured JSON error response.
+
+    :param request: Incoming Starlette/FastAPI request.
+    :param exc: Raised application domain error instance.
+    :return: Formatted JSONResponse containing error envelope.
+    """
     _ = request
     return JSONResponse(
         status_code=exc.status_code,
@@ -46,7 +60,12 @@ async def app_error_handler(request: Request, exc: AppError) -> JSONResponse:
     )
 
 
-def _loc(loc: tuple) -> str:
+def _loc(loc: tuple[Any, ...]) -> str:
+    """Format validation error location tuple as a dot-separated string.
+
+    :param loc: Location path tuple from Pydantic error dictionary.
+    :return: Dot-delimited field path string.
+    """
     return ".".join(str(part) for part in loc)
 
 
@@ -56,6 +75,10 @@ async def validation_error_handler(request: Request, exc: RequestValidationError
     FastAPI's default body includes each error's `input`, which for the card
     route is the customer's card number and CVV. We keep only where and why
     (location, rule, message), never what was submitted.
+
+    :param request: Incoming Starlette/FastAPI request.
+    :param exc: Pydantic validation error instance.
+    :return: Formatted 422 JSONResponse omitting sensitive input values.
     """
     _ = request
     errors = [

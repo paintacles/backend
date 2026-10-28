@@ -44,11 +44,22 @@ _ran = False
 
 
 def _get(env: Mapping[str, str], name: str) -> str:
+    """Fetch and strip a string configuration value from environment mapping.
+
+    :param env: Source environment mapping.
+    :param name: Variable key to retrieve.
+    :return: Stripped string value or empty string.
+    """
     return (env.get(name) or "").strip()
 
 
 def _secret_problem(env: Mapping[str, str], name: str) -> str | None:
-    """A secret must be set, long enough, and not the .env.example placeholder."""
+    """A secret must be set, long enough, and not the .env.example placeholder.
+
+    :param env: Source environment mapping.
+    :param name: Secret environment variable name.
+    :return: Problem description string if invalid, or None if valid.
+    """
     value = _get(env, name)
     if not value:
         return f"{name} is not set"
@@ -60,7 +71,12 @@ def _secret_problem(env: Mapping[str, str], name: str) -> str | None:
 
 
 def _guard(check: Callable[[Mapping[str, str]], None], env: Mapping[str, str]) -> list[str]:
-    """Run an existing fail-closed assertion and report its failure as a problem."""
+    """Run an existing fail-closed assertion and report its failure as a problem.
+
+    :param check: Guard function accepting environment mapping.
+    :param env: Source environment mapping.
+    :return: List of error messages captured from ConfigError.
+    """
     try:
         check(env)
     except ConfigError as exc:
@@ -69,7 +85,11 @@ def _guard(check: Callable[[Mapping[str, str]], None], env: Mapping[str, str]) -
 
 
 def problems(env: Mapping[str, str]) -> list[str]:
-    """Everything that must be right in production. Outside it these are warnings."""
+    """Everything that must be right in production. Outside it these are warnings.
+
+    :param env: Source environment mapping to validate.
+    :return: List of fatal production configuration problem descriptions.
+    """
     out: list[str] = []
 
     if msg := _secret_problem(env, "SECRET_KEY"):
@@ -125,7 +145,7 @@ def problems(env: Mapping[str, str]) -> list[str]:
     # Settings that already carry their own guard (each also runs lazily at first use). The
     # payment guard covers Flutterwave's credentials and, in production, a sandbox mode.
     try:
-        admin_allowed_networks(env)
+        _ = admin_allowed_networks(env)
     except ValueError as exc:
         out.append(f"ADMIN_ALLOWED_IPS is not a list of IPs or CIDR ranges: {exc}")
     for check in (
@@ -140,7 +160,11 @@ def problems(env: Mapping[str, str]) -> list[str]:
 
 
 def advisories(env: Mapping[str, str]) -> list[str]:
-    """Worth knowing, never fatal, reported in every environment."""
+    """Worth knowing, never fatal, reported in every environment.
+
+    :param env: Source environment mapping to inspect.
+    :return: List of non-fatal advisory strings.
+    """
     out: list[str] = []
     if not _get(env, "SENTRY_DSN"):
         out.append("SENTRY_DSN is not set: exceptions are not reported")
@@ -178,7 +202,11 @@ def advisories(env: Mapping[str, str]) -> list[str]:
 def _flutterwave_conflict(env: Mapping[str, str]) -> str | None:
     """ENV and FLUTTERWAVE_ENV disagree, for an app that actually uses Flutterwave. In
     production the load guard already refuses the sandbox direction; this adds the other one
-    (production credentials on a non-production app) as a warning."""
+    (production credentials on a non-production app) as a warning.
+
+    :param env: Source environment mapping.
+    :return: Conflict description string if settings disagree, or None.
+    """
     if (env.get("PAYMENT_PROVIDER") or "test").strip().lower() != "flutterwave":
         return None
     try:
@@ -188,7 +216,11 @@ def _flutterwave_conflict(env: Mapping[str, str]) -> str | None:
 
 
 def run_boot_checks(environ: Mapping[str, str] | None = None) -> list[str]:
-    """Validate the environment. Returns the warnings; raises ConfigError in production."""
+    """Validate the environment. Returns the warnings; raises ConfigError in production.
+
+    :param environ: Optional environment mapping; defaults to os.environ if omitted.
+    :return: List of warning advisory messages.
+    """
     global _ran
     if environ is None:
         if _ran:

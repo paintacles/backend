@@ -29,6 +29,7 @@ ALGORITHM = "HS256"
 
 
 def _secret_key() -> str:
+    """Return configured SECRET_KEY after verifying minimum length."""
     key = os.getenv("SECRET_KEY", "")
     if not key:
         raise RuntimeError("SECRET_KEY is not set — refusing to sign tokens")
@@ -38,10 +39,12 @@ def _secret_key() -> str:
 
 
 def hash_password(password: str) -> str:
+    """Hash a plaintext password using Argon2id."""
     return _ph.hash(password)
 
 
 def verify_password(password_hash: str, password: str) -> bool:
+    """Verify a plaintext password against an Argon2id hash."""
     try:
         return _ph.verify(password_hash, password)
     except VerifyMismatchError, InvalidHash:
@@ -49,10 +52,12 @@ def verify_password(password_hash: str, password: str) -> bool:
 
 
 async def ahash_password(password: str) -> str:
+    """Asynchronously hash a plaintext password off the main event loop thread."""
     return await asyncio.to_thread(hash_password, password)
 
 
 async def averify_password(password_hash: str, password: str) -> bool:
+    """Asynchronously verify a password hash off the main event loop thread."""
     return await asyncio.to_thread(verify_password, password_hash, password)
 
 
@@ -93,6 +98,7 @@ def issue_token(
 
 
 def verify_token(token: str) -> TokenPayload:
+    """Decode and validate a JWT bearer token, returning its parsed payload."""
     try:
         data = jwt.decode(
             token,

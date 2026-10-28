@@ -8,6 +8,8 @@ Defence in depth for the card routes. Three layers:
 
 from typing import Any
 
+from sentry_sdk.types import Event, Hint
+
 from core.logging import redact
 
 FILTERED = "[Filtered]"
@@ -59,9 +61,14 @@ def _walk(value: Any) -> Any:
     return value
 
 
-def scrub_event(event: dict, hint: dict | None = None) -> dict:
+def scrub_event(event: Event, hint: Hint | None = None) -> Event | None:
     """before_send hook. Returns the event with request bodies, frame variables and
-    sensitive keys removed. Never raises (a scrub bug must not drop error reports)."""
+    sensitive keys removed. Never raises (a scrub bug must not drop error reports).
+
+    :param event: The raw Sentry error event dictionary.
+    :param hint: Optional metadata dictionary accompanying the error report.
+    :return: Sanitized event payload ready for transmission, or None.
+    """
     _ = hint
     try:
         request = event.get("request")

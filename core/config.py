@@ -10,6 +10,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
+from typing import Any
 
 from core.env_file import load_env_file
 
@@ -20,6 +21,12 @@ load_env_file()
 
 
 def getenv(name: str, default: str = "") -> str:
+    """Retrieve an environment variable value, falling back to a default if unset.
+
+    :param name: Environment variable key.
+    :param default: Default string value when key is missing or unset.
+    :return: Environment variable string or default.
+    """
     return os.getenv(name, default)
 
 
@@ -29,7 +36,7 @@ if DATABASE_URL.startswith("postgresql://"):
     # needs the asyncpg driver qualifier.
     DATABASE_URL = "postgresql+asyncpg://" + DATABASE_URL[len("postgresql://") :]
 
-DB_CONNECT_ARGS: dict = {}
+DB_CONNECT_ARGS: dict[str, Any] = {}
 if "sslmode=" in DATABASE_URL or "channel_binding=" in DATABASE_URL:
     # asyncpg takes `ssl`, not libpq keywords (`sslmode`, `channel_binding`)
     # — translate them here so provider URLs connect in every environment.
@@ -63,7 +70,11 @@ _ENV_ALIASES = {
 
 
 def app_env(environ: Mapping[str, str] | None = None) -> str:
-    """The canonical environment: production | staging | local | test."""
+    """The canonical environment: production | staging | local | test.
+
+    :param environ: Optional environment mapping; defaults to os.environ if omitted.
+    :return: Canonical environment name string.
+    """
     env_map = os.environ if environ is None else environ
     raw = (env_map.get("ENV") or "local").strip().lower()
     try:
@@ -75,6 +86,11 @@ def app_env(environ: Mapping[str, str] | None = None) -> str:
 
 
 def is_production(environ: Mapping[str, str] | None = None) -> bool:
+    """Check if the active environment is production.
+
+    :param environ: Optional environment mapping; defaults to os.environ if omitted.
+    :return: True if environment resolves to 'production'.
+    """
     return app_env(environ) == "production"
 
 
@@ -95,14 +111,21 @@ _REDIS_SCHEMES = ("redis", "rediss")
 
 
 def broker_url() -> str:
-    """The task queue's Redis URL (local default when unset)."""
+    """The task queue's Redis URL (local default when unset).
+
+    :return: Resolved Redis broker URL string.
+    """
     return getenv("TASK_BROKER_URL").strip() or DEFAULT_BROKER_URL
 
 
 def _redis_identity(url: str) -> tuple | None:
     """What makes two Redis URLs the same server: scheme (TLS or not), credentials,
     host, port and database number. Spelling differences (host case, a trailing
-    slash, an omitted default port or `/0`) do not matter. None if not a Redis URL."""
+    slash, an omitted default port or `/0`) do not matter. None if not a Redis URL.
+
+    :param url: Redis connection URL string to parse.
+    :return: Normalized identity tuple or None if scheme is unrecognized.
+    """
     from urllib.parse import unquote, urlsplit
 
     parts = urlsplit(url.strip())
@@ -120,7 +143,11 @@ def _redis_identity(url: str) -> tuple | None:
 
 def _is_shared_redis(url: str) -> bool:
     """A Redis URL to a real host. A loopback one (the .env.example default) cannot
-    be shared by separate serverless instances, and on one machine memory is exact."""
+    be shared by separate serverless instances, and on one machine memory is exact.
+
+    :param url: Redis URL string to test.
+    :return: True if host is non-loopback and recognizable as external Redis.
+    """
     identity = _redis_identity(url)
     return identity is not None and identity[3] not in _LOOPBACK_HOSTS
 
@@ -134,6 +161,8 @@ def rate_limit_storage() -> tuple[str, str]:
     or `memory://` to force per-process counters. If it names the same Redis as the
     broker, in any spelling, the two settings are one and the broker is the source.
     `source` names the variable used, never its value (URLs carry passwords).
+
+    :return: Tuple of (storage_uri, configuration_source_variable_name).
     """
     explicit = getenv("RATE_LIMIT_STORAGE_URI").strip()
     broker = getenv("TASK_BROKER_URL").strip()
@@ -180,7 +209,11 @@ _FLW_MODE_ALIASES = {
 
 
 def flutterwave_mode(environ: Mapping[str, str] | None = None) -> str:
-    """sandbox | production, from FLUTTERWAVE_ENV (default sandbox)."""
+    """sandbox | production, from FLUTTERWAVE_ENV (default sandbox).
+
+    :param environ: Optional environment mapping; defaults to os.environ if omitted.
+    :return: Canonical Flutterwave mode string ('sandbox' or 'production').
+    """
     env_map = os.environ if environ is None else environ
     raw = (env_map.get("FLUTTERWAVE_ENV") or "sandbox").strip().lower()
     try:
@@ -198,7 +231,11 @@ def flutterwave_env_conflict(environ: Mapping[str, str] | None = None) -> str | 
     The two directions are not equally bad, and callers treat them differently: ENV=production
     on sandbox credentials approves fake charges (refused at boot and at load), while a
     non-production ENV on production credentials moves real money from a dev box (loud
-    boot warning)."""
+    boot warning).
+
+    :param environ: Optional environment mapping; defaults to os.environ if omitted.
+    :return: Human-readable warning description if environments conflict, or None.
+    """
     env_map = os.environ if environ is None else environ
     env, mode = app_env(env_map), flutterwave_mode(env_map)
     if env == "production" and mode != "production":
@@ -215,10 +252,18 @@ def load_flutterwave_settings(environ: Mapping[str, str] | None = None) -> Flutt
     production app refuses sandbox credentials, so it can never silently approve fake
     charges. The reverse (production credentials outside production) loads, because
     that is a warning at boot (flutterwave_env_conflict), not a reason to stop a dev box.
+
+    :param environ: Optional environment mapping; defaults to os.environ if omitted.
+    :return: Validated immutable FlutterwaveSettings configuration instance.
     """
     env_map = os.environ if environ is None else environ
 
     def get(name: str) -> str:
+        """Fetch and strip a string configuration value from the environment map.
+
+        :param name: Variable key to look up.
+        :return: Stripped string value or empty string.
+        """
         return env_map.get(name, "").strip()
 
     mode = flutterwave_mode(env_map)
@@ -271,7 +316,10 @@ def load_flutterwave_settings(environ: Mapping[str, str] | None = None) -> Flutt
 
 
 def assert_payment_provider_safe(environ: Mapping[str, str] | None = None) -> None:
-    """Startup guard: no TestProvider in production; Flutterwave must be fully configured."""
+    """Startup guard: no TestProvider in production; Flutterwave must be fully configured.
+
+    :param environ: Optional environment mapping; defaults to os.environ if omitted.
+    """
     env_map = os.environ if environ is None else environ
     provider = (env_map.get("PAYMENT_PROVIDER") or "test").lower()
     if provider == "test":
@@ -289,6 +337,14 @@ def assert_payment_provider_safe(environ: Mapping[str, str] | None = None) -> No
 
 
 def _env_int(name: str, default: int, low: int, high: int) -> int:
+    """Parse and validate an integer from an environment variable within bounds.
+
+    :param name: Environment variable name.
+    :param default: Default integer value when unset.
+    :param low: Minimum permissible value (inclusive).
+    :param high: Maximum permissible value (inclusive).
+    :return: Validated integer value.
+    """
     raw = os.environ.get(name, "").strip()
     if not raw:
         return default
@@ -302,6 +358,14 @@ def _env_int(name: str, default: int, low: int, high: int) -> int:
 
 
 def _env_decimal(name: str, default: str, low: str, high: str) -> Decimal:
+    """Parse and validate a Decimal from an environment variable within bounds.
+
+    :param name: Environment variable name.
+    :param default: Default decimal string value when unset.
+    :param low: Minimum permissible value string (inclusive).
+    :param high: Maximum permissible value string (inclusive).
+    :return: Validated Decimal value.
+    """
     raw = os.environ.get(name, "").strip() or default
     try:
         value = Decimal(raw)
@@ -465,21 +529,36 @@ def refresh_token_days() -> int:
 
 
 def admin_access_minutes() -> int:
+    """Lifetime of an admin access token in minutes.
+
+    :return: Minutes before an admin access token expires.
+    """
     return _env_int("ADMIN_ACCESS_MINUTES", 15, 1, 120)
 
 
 def admin_session_hours() -> int:
-    """An admin session lapses after this many idle hours (each refresh renews it)."""
+    """An admin session lapses after this many idle hours (each refresh renews it).
+
+    :return: Hours an admin session remains valid without activity.
+    """
     return _env_int("ADMIN_SESSION_HOURS", 12, 1, 24 * 14)
 
 
 def admin_invite_hours() -> int:
+    """Hours an admin invitation token remains valid before expiring.
+
+    :return: Invitation validity window in hours.
+    """
     return _env_int("ADMIN_INVITE_HOURS", 72, 1, 24 * 14)
 
 
 def admin_base_url(environ: Mapping[str, str] | None = None) -> str:
     """Where the admin console lives; invite and reset links point here. Defaults to /admin
-    under the storefront, so it only needs setting when the console is on its own host."""
+    under the storefront, so it only needs setting when the console is on its own host.
+
+    :param environ: Optional environment mapping; defaults to os.environ if omitted.
+    :return: Fully qualified base URL for the admin frontend.
+    """
     env_map = os.environ if environ is None else environ
     raw = (env_map.get("ADMIN_BASE_URL") or "").strip().rstrip("/")
     return raw or f"{frontend_base_url(environ)}/admin"
@@ -488,7 +567,11 @@ def admin_base_url(environ: Mapping[str, str] | None = None) -> str:
 def api_base_url(environ: Mapping[str, str] | None = None) -> str:
     """Where this API is reachable from the internet. Optional: it is only needed for the
     one-click unsubscribe header on optional emails, which mail clients POST to. Empty means
-    those emails go without the header (their body link still works). https outside local/test."""
+    those emails go without the header (their body link still works). https outside local/test.
+
+    :param environ: Optional environment mapping; defaults to os.environ if omitted.
+    :return: Fully qualified base URL for this API, or empty string if unset.
+    """
     env_map = os.environ if environ is None else environ
     raw = (env_map.get("API_BASE_URL") or "").strip().rstrip("/")
     if raw and app_env(env_map) not in ("local", "test") and not raw.startswith("https://"):
@@ -587,21 +670,36 @@ def sync_warning_retention_days() -> int:
 
 
 def email_verify_hours() -> int:
+    """Hours an email verification token remains valid.
+
+    :return: Expiration window in hours.
+    """
     return _env_int("EMAIL_VERIFY_HOURS", 24, 1, 168)
 
 
 def password_reset_minutes() -> int:
+    """Minutes a password reset token remains valid before expiring.
+
+    :return: Expiration window in minutes.
+    """
     return _env_int("PASSWORD_RESET_MINUTES", 60, 5, 1440)
 
 
 def require_verified_email() -> bool:
-    """Checkout needs a confirmed email address (default on)."""
+    """Checkout needs a confirmed email address (default on).
+
+    :return: True if checkout requires a verified customer email.
+    """
     return os.getenv("REQUIRE_VERIFIED_EMAIL", "true").strip().lower() not in ("0", "false", "no")
 
 
 def frontend_base_url(environ: Mapping[str, str] | None = None) -> str:
     """Where the storefront lives: emailed links (verify email, reset password) point here.
-    Local and test default to localhost; anywhere else it must be set and use https."""
+    Local and test default to localhost; anywhere else it must be set and use https.
+
+    :param environ: Optional environment mapping; defaults to os.environ if omitted.
+    :return: Normalized storefront base URL string.
+    """
     env_map = os.environ if environ is None else environ
     raw = (env_map.get("FRONTEND_BASE_URL") or "").strip().rstrip("/")
     env = app_env(env_map)
@@ -617,7 +715,10 @@ def frontend_base_url(environ: Mapping[str, str] | None = None) -> str:
 def image_rendition_widths() -> tuple[int, ...]:
     """Widths (px) product images are resized to, smallest first (IMAGE_RENDITION_WIDTHS,
     comma separated). An image is never enlarged: only widths below its own are made, plus the
-    largest width at most its own."""
+    largest width at most its own.
+
+    :return: Sorted tuple of integer rendition widths.
+    """
     raw = os.environ.get("IMAGE_RENDITION_WIDTHS", "").strip() or "320,640,1024,1600"
     try:
         widths = sorted({int(part) for part in raw.split(",") if part.strip()})
@@ -629,39 +730,66 @@ def image_rendition_widths() -> tuple[int, ...]:
 
 
 def image_max_source_bytes() -> int:
+    """Maximum byte size allowed for an uploaded source image.
+
+    :return: Size limit in bytes.
+    """
     return _env_int("IMAGE_MAX_SOURCE_BYTES", 25 * 1024 * 1024, 1024 * 1024, 200 * 1024 * 1024)
 
 
 def image_max_pixels() -> int:
-    """Decoded pixel ceiling for a product image (a small file can still decode to gigabytes)."""
+    """Decoded pixel ceiling for a product image (a small file can still decode to gigabytes).
+
+    :return: Maximum decoded pixel count.
+    """
     return _env_int("IMAGE_MAX_PIXELS", 60_000_000, 1_000_000, 400_000_000)
 
 
 def fx_max_age_hours() -> int:
-    """A rate older than this makes its currency unavailable (never a stale price)."""
+    """A rate older than this makes its currency unavailable (never a stale price).
+
+    :return: Maximum allowable foreign exchange rate age in hours.
+    """
     return _env_int("FX_MAX_AGE_HOURS", 72, 1, 24 * 30)
 
 
 def shipping_max_age_hours() -> int:
-    """Saved Printify shipping rates older than this are not used as a fallback."""
+    """Saved Printify shipping rates older than this are not used as a fallback.
+
+    :return: Maximum allowable cached shipping rate age in hours.
+    """
     return _env_int("SHIPPING_MAX_AGE_HOURS", 72, 1, 24 * 30)
 
 
 def shipping_markup_percent() -> Decimal:
-    """Percentage added to the provider's shipping price (default 20)."""
+    """Percentage added to the provider's shipping price (default 20).
+
+    :return: Shipping markup percentage as a Decimal.
+    """
     return _env_decimal("SHIPPING_MARKUP_PERCENT", "20", "0", "100")
 
 
 def shipping_quote_timeout_seconds() -> Decimal:
+    """Timeout in seconds for requesting real-time shipping quotes from provider.
+
+    :return: Timeout duration in seconds as Decimal.
+    """
     return _env_decimal("SHIPPING_QUOTE_TIMEOUT_SECONDS", "3", "0.5", "10")
 
 
 def shipping_quote_cache_seconds() -> int:
+    """TTL in seconds for caching computed shipping quotes.
+
+    :return: Cache TTL duration in seconds.
+    """
     return _env_int("SHIPPING_QUOTE_CACHE_SECONDS", 300, 0, 900)
 
 
 def free_shipping_at_usd_minor() -> int:
-    """USD subtotal (minor units) at or above which shipping is free; 0 = never."""
+    """USD subtotal (minor units) at or above which shipping is free; 0 = never.
+
+    :return: Threshold amount in USD cents, or 0.
+    """
     return _env_int("FREE_SHIPPING_AT_USD_MINOR", 0, 0, 100_000_000)
 
 
@@ -674,6 +802,9 @@ def pii_encryption_keys(environ: Mapping[str, str] | None = None) -> tuple[tuple
     The first key encrypts; every key decrypts, so keys rotate without downtime. In
     local and test environments an unset variable falls back to a fixed development
     key; anywhere else it is a startup error (see assert_pii_key_safe).
+
+    :param environ: Optional environment mapping; defaults to os.environ if omitted.
+    :return: Tuple of (key_id, key_bytes) pairs.
     """
     env_map = os.environ if environ is None else environ
     raw = (env_map.get("PII_ENCRYPTION_KEYS") or "").strip()
@@ -700,10 +831,16 @@ def pii_encryption_keys(environ: Mapping[str, str] | None = None) -> tuple[tuple
 
 
 def assert_frontend_url_safe(environ: Mapping[str, str] | None = None) -> None:
-    """Startup guard: emailed links must not point at nothing (or at plain http)."""
+    """Startup guard: emailed links must not point at nothing (or at plain http).
+
+    :param environ: Optional environment mapping; defaults to os.environ if omitted.
+    """
     frontend_base_url(environ)
 
 
 def assert_pii_key_safe(environ: Mapping[str, str] | None = None) -> None:
-    """Startup guard: refuse to boot outside local/test without valid PII keys."""
+    """Startup guard: refuse to boot outside local/test without valid PII keys.
+
+    :param environ: Optional environment mapping; defaults to os.environ if omitted.
+    """
     pii_encryption_keys(environ)

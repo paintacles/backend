@@ -19,6 +19,7 @@ async_session_factory = async_sessionmaker(engine, class_=AsyncSession, expire_o
 
 
 async def get_db() -> AsyncGenerator[AsyncSession]:
+    """Yield an async database session for the request scope, committing on success or rolling back on error."""
     async with async_session_factory() as session:
         try:
             yield session

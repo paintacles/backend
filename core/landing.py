@@ -76,7 +76,10 @@ _PAGE = """<!doctype html>
 
 
 def landing_html() -> str:
-    """The page, with a link to the storefront when FRONTEND_BASE_URL is usable."""
+    """The page, with a link to the storefront when FRONTEND_BASE_URL is usable.
+
+    :return: Formatted HTML document string.
+    """
     try:
         shop = frontend_base_url()
     except ConfigError:
