@@ -142,6 +142,13 @@ async def cancel_after_route(
 
 
 def _sync_report(product_id: UUID, slug: str, report: dict) -> SyncReport:
+    """Format a sync execution report into a SyncReport response envelope.
+
+    :param product_id: Synced product UUID.
+    :param slug: Product URL handle slug.
+    :param report: Dictionary summary of synchronization metrics and actions.
+    :return: Formatted SyncReport instance.
+    """
     return SyncReport(product_id=str(product_id), slug=slug, report=report)
 
 

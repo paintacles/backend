@@ -19,7 +19,14 @@ class BootstrapError(Exception):
 
 async def create_first_owner(db: AsyncSession, email: str, name: str, password: str) -> Admin:
     """The first owner, only while no admin exists. Signs in with the password; the
-    authenticator is theirs to switch on from their profile."""
+    authenticator is theirs to switch on from their profile.
+
+    :param db: Active asynchronous database session.
+    :param email: Owner email address.
+    :param name: Owner display name.
+    :param password: Owner initial password.
+    :return: Newly created owner Admin instance.
+    """
     email = email.strip().lower()
     if "@" not in email or not name.strip():
         raise BootstrapError("give a valid email and a name")
@@ -42,7 +49,12 @@ async def create_first_owner(db: AsyncSession, email: str, name: str, password: 
 async def reset_mfa(db: AsyncSession, email: str) -> Admin:
     """Switch off the authenticator of an admin who lost it (the same reset an owner can do
     from the console). Sessions end; they sign in with their password and can set it up again
-    from their profile."""
+    from their profile.
+
+    :param db: Active asynchronous database session.
+    :param email: Admin email address.
+    :return: Updated Admin instance with MFA disabled.
+    """
     admin = await repo.get_by_email(db, email.strip().lower())
     if admin is None:
         raise BootstrapError("no admin with that email")
@@ -52,6 +64,11 @@ async def reset_mfa(db: AsyncSession, email: str) -> Admin:
 
 
 async def unlock(db: AsyncSession, email: str) -> None:
+    """Clear failed login counters and lockout state for an admin account.
+
+    :param db: Active asynchronous database session.
+    :param email: Admin email address.
+    """
     admin = await repo.get_by_email(db, email.strip().lower())
     if admin is None:
         raise BootstrapError("no admin with that email")

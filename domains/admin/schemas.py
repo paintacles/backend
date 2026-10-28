@@ -82,6 +82,10 @@ class SyncWarningResponse(BaseModel):
     @computed_field
     @property
     def unread(self) -> bool:
+        """Indicate whether the warning has not yet been marked as read.
+
+        :return: True if read_at is None, False otherwise.
+        """
         return self.read_at is None
 
 
@@ -97,6 +101,10 @@ class MarkWarningsRead(BaseModel):
 
     @model_validator(mode="after")
     def _one_of(self) -> MarkWarningsRead:
+        """Validate that either a list of IDs or the all flag is supplied, but not both.
+
+        :return: The validated MarkWarningsRead instance.
+        """
         if self.all == (self.ids is not None):
             raise ValueError("give either ids or all: true")
         return self

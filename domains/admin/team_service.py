@@ -18,11 +18,22 @@ from domains.admin.models import ACTIVE, DISABLED, INVITE, OWNER, Admin, AdminTo
 
 
 def need_confirmation(confirmed: bool) -> None:
+    """Raise UnconfirmedError if explicit confirmation is missing.
+
+    :param confirmed: Boolean flag indicating explicit confirmation.
+    :return: None.
+    """
     if not confirmed:
         raise UnconfirmedError()
 
 
 async def _target(db: AsyncSession, admin_id: UUID) -> Admin:
+    """Retrieve an admin by ID or raise AdminNotFoundError.
+
+    :param db: Database session.
+    :param admin_id: Admin UUID.
+    :return: Admin model instance.
+    """
     admin = await repo.get_admin(db, admin_id)
     if admin is None:
         raise AdminNotFoundError(admin_id)
@@ -30,12 +41,24 @@ async def _target(db: AsyncSession, admin_id: UUID) -> Admin:
 
 
 async def _keeps_an_owner(db: AsyncSession, target: Admin) -> None:
-    """The console must always have at least one active owner left."""
+    """Ensure that an operation leaves at least one active owner in the system.
+
+    The console must always have at least one active owner left.
+
+    :param db: Database session.
+    :param target: Admin model being evaluated.
+    :return: None.
+    """
     if target.role == OWNER and target.status == ACTIVE and await repo.count_active_owners(db) <= 1:
         raise TeamRuleError("last_owner", "There must always be at least one active owner")
 
 
 async def list_team(db: AsyncSession) -> tuple[list[Admin], list[AdminToken]]:
+    """Retrieve all existing admin records and pending unexpired invites.
+
+    :param db: Database session.
+    :return: Tuple containing lists of admins and pending invite tokens.
+    """
     return await repo.list_admins(db), await repo.list_pending_invites(db, datetime.now(UTC))
 
 

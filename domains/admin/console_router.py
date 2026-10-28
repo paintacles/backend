@@ -1,6 +1,7 @@
 """Admin console routes that span domains: orders, customer support actions, the dashboard and
 background-job health. All need an admin; reads are free, writes are reasoned + confirmed."""
 
+from collections.abc import Awaitable
 from datetime import datetime
 from uuid import UUID
 
@@ -37,10 +38,21 @@ _STATUSES = {s.value for s in OrderStatus}
 
 
 def _unconfirmed(exc: UnconfirmedError) -> AppError:
+    """Build a 422 AppError for actions requiring explicit confirmation.
+
+    :param exc: Raised UnconfirmedError instance.
+    :return: AppError with status 422 Unprocessable Content.
+    """
     return AppError(status.HTTP_422_UNPROCESSABLE_CONTENT, "unconfirmed", str(exc))
 
 
 def _not_found(code: str, exc: Exception) -> AppError:
+    """Build a 404 AppError with a custom machine-readable code.
+
+    :param code: Domain error code string.
+    :param exc: Raised exception instance.
+    :return: AppError with status 404 Not Found.
+    """
     return AppError(status.HTTP_404_NOT_FOUND, code, str(exc))
 
 
@@ -126,7 +138,11 @@ async def cancel_order(
 # -- customer support -----------------------------------------------------------------------
 
 
-async def _customer_action(call) -> None:
+async def _customer_action(call: Awaitable[None]) -> None:
+    """Execute a customer support action coroutine, translating common domain errors.
+
+    :param call: Awaitable coroutine to execute.
+    """
     try:
         await call
     except UnconfirmedError as exc:

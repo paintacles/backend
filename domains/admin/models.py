@@ -64,6 +64,10 @@ class Admin(IdMixin, TimestampMixin, Base):
 
     @property
     def mfa_enabled(self) -> bool:
+        """True if the admin has confirmed multi-factor authentication setup.
+
+        :return: Boolean indicating whether MFA is active.
+        """
         return self.totp_confirmed_at is not None
 
 

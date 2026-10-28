@@ -50,16 +50,28 @@ from shared.notify import mask_email
 
 class CustomerNotFoundError(Exception):
     def __init__(self, customer_id: object) -> None:
+        """Initialize with missing customer identifier.
+
+        :param customer_id: Customer identifier.
+        """
         super().__init__(f"customer not found: {customer_id}")
 
 
 class DeadLetterNotFoundError(Exception):
     def __init__(self, dead_letter_id: object) -> None:
+        """Initialize with missing dead letter identifier.
+
+        :param dead_letter_id: Dead letter task identifier.
+        """
         super().__init__(f"dead letter not found: {dead_letter_id}")
 
 
 class SuppressionNotFoundError(Exception):
     def __init__(self, suppression_id: object) -> None:
+        """Initialize with missing suppression entry identifier.
+
+        :param suppression_id: Email suppression identifier.
+        """
         super().__init__(f"suppression not found: {suppression_id}")
 
 
@@ -68,6 +80,10 @@ class ReplayUnavailableError(Exception):
 
 
 def _confirm(confirmed: bool) -> None:
+    """Ensure explicit action confirmation flag was passed.
+
+    :param confirmed: Confirmation boolean flag.
+    """
     if not confirmed:
         raise UnconfirmedError()
 
@@ -131,6 +147,13 @@ async def list_orders(
 
 
 async def get_order(db: AsyncSession, admin: Admin, order_id: UUID) -> AdminOrderDetail:
+    """Retrieve full order details including line items, payments, shipments, and notes.
+
+    :param db: Active asynchronous database session.
+    :param admin: Acting admin model instance.
+    :param order_id: Order primary key UUID.
+    :return: Detailed AdminOrderDetail model.
+    """
     order = await db.get(Order, order_id)
     if order is None:
         raise OrderNotFoundError(order_id)
@@ -265,6 +288,12 @@ async def cancel_order(
 
 
 async def _customer(db: AsyncSession, customer_id: UUID) -> Customer:
+    """Retrieve active customer record or raise CustomerNotFoundError.
+
+    :param db: Active asynchronous database session.
+    :param customer_id: Customer UUID.
+    :return: Customer model instance.
+    """
     customer = await customers_repo.get_customer(db, customer_id)
     if customer is None or customer.deleted_at is not None:
         raise CustomerNotFoundError(customer_id)
@@ -308,6 +337,12 @@ async def confirm_customer_email(
 
 
 async def dashboard(db: AsyncSession, days: int) -> DashboardResponse:
+    """Aggregate storefront sales metrics, order counts, and issues over a time window.
+
+    :param db: Active asynchronous database session.
+    :param days: Lookback window in days.
+    :return: Populated DashboardResponse metrics container.
+    """
     now = datetime.now(UTC)
     start = now - timedelta(days=days)
     by_status = dict(
@@ -481,6 +516,11 @@ async def lift_suppression(
 
 
 async def outbox_summary(db: AsyncSession) -> OutboxSummary:
+    """Calculate counts of transactional outbox tasks by status and find oldest pending task.
+
+    :param db: Active asynchronous database session.
+    :return: OutboxSummary model with status counts and oldest pending timestamp.
+    """
     counts = dict(
         (
             await db.execute(select(TaskOutbox.status, func.count()).group_by(TaskOutbox.status))

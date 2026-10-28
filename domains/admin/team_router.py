@@ -40,6 +40,11 @@ class TeamResponse(BaseModel):
 
 
 def _errors(exc: Exception) -> AppError:
+    """Map domain exceptions to corresponding AppError HTTP responses.
+
+    :param exc: Caught domain exception.
+    :return: Formatted AppError instance.
+    """
     if isinstance(exc, UnconfirmedError):
         return AppError(status.HTTP_422_UNPROCESSABLE_CONTENT, "unconfirmed", str(exc))
     if isinstance(exc, AdminNotFoundError):
@@ -101,6 +106,12 @@ async def revoke_invite(
 
 
 async def _run(call, db_error=(UnconfirmedError, AdminNotFoundError, TeamRuleError)):
+    """Execute an awaitable administrative call and translate caught domain errors into AppErrors.
+
+    :param call: Awaitable coroutine to run.
+    :param db_error: Tuple of exception classes to intercept.
+    :return: Result of the awaited coroutine.
+    """
     try:
         return await call
     except db_error as exc:

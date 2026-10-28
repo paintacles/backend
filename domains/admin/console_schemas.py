@@ -137,6 +137,11 @@ class SuppressionRow(BaseModel):
     @field_validator("reason", mode="before")
     @classmethod
     def _reason_value(cls, value: object) -> object:
+        """Extract enum string value if value is an Enum member.
+
+        :param value: Input reason object or enum.
+        :return: String value or original object.
+        """
         return getattr(value, "value", value)
 
 

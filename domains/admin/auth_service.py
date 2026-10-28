@@ -95,21 +95,38 @@ class Enrolment:
 
 
 def _digest(secret: str) -> str:
+    """Compute the SHA-256 hexadecimal digest of a secret string.
+
+    :param secret: Raw secret string to hash.
+    :return: Hexadecimal SHA-256 digest string.
+    """
     return hashlib.sha256(secret.encode()).hexdigest()
 
 
 def _new_secret() -> str:
+    """Generate a high-entropy URL-safe random secret string.
+
+    :return: URL-safe random string.
+    """
     return secrets.token_urlsafe(32)
 
 
 def _new_backup_code() -> str:
+    """Generate a formatted 10-character backup code with hyphen.
+
+    :return: Formatted backup code string in 'xxxxx-xxxxx' shape.
+    """
     pick = "".join(secrets.choice(_BACKUP_ALPHABET) for _ in range(10))
     return f"{pick[:5]}-{pick[5:]}"
 
 
 def _backup_form(raw: str) -> str | None:
     """The canonical `xxxxx-xxxxx` of something typed as a backup code, or None if it is not
-    one (so a six-digit authenticator code never gets here)."""
+    one (so a six-digit authenticator code never gets here).
+
+    :param raw: Raw user-provided code string.
+    :return: Canonical hyphenated backup code string, or None if invalid.
+    """
     flat = "".join(ch for ch in raw.lower() if ch not in " -")
     if len(flat) != 10 or any(ch not in _BACKUP_ALPHABET for ch in flat):
         return None
@@ -117,7 +134,11 @@ def _backup_form(raw: str) -> str | None:
 
 
 def _network(ip: str | None) -> str:
-    """The caller's /24 (IPv4) or /48 (IPv6): a changing last octet is not a new place."""
+    """The caller's /24 (IPv4) or /48 (IPv6): a changing last octet is not a new place.
+
+    :param ip: Client IP address string or None.
+    :return: CIDR network string or 'unknown'.
+    """
     try:
         addr = ipaddress.ip_address(ip or "")
     except ValueError:
@@ -126,16 +147,29 @@ def _network(ip: str | None) -> str:
 
 
 def fingerprint(client: ClientInfo | None) -> str:
+    """Build a device and network fingerprint string from client information.
+
+    :param client: Optional client information container.
+    :return: Compound fingerprint string.
+    """
     client = client or ClientInfo()
     return f"{client.device or 'unknown'}|{_network(client.ip)}"
 
 
 def _aware(moment: datetime) -> datetime:
+    """Ensure a datetime object has UTC timezone information.
+
+    :param moment: Datetime instance.
+    :return: UTC-aware datetime instance.
+    """
     return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
 
 
 async def _burn(password: str) -> None:
-    """Spend the time of a real check so unknown emails cannot be told apart by timing."""
+    """Spend the time of a real check so unknown emails cannot be told apart by timing.
+
+    :param password: Provided password candidate.
+    """
     global _dummy_hash
     if _dummy_hash is None:
         _dummy_hash = await ahash_password("not-a-real-password")
@@ -143,6 +177,11 @@ async def _burn(password: str) -> None:
 
 
 def _enrolment(admin: Admin) -> Enrolment:
+    """Build an Enrolment container with secret and provisioning URI for an admin.
+
+    :param admin: Admin model instance with totp_secret configured.
+    :return: Enrolment container instance.
+    """
     assert admin.totp_secret
     return Enrolment(
         email=admin.email,
@@ -243,6 +282,14 @@ async def send_invite(
 
 
 async def accept_invite(db: AsyncSession, raw_token: str, name: str, password: str) -> Admin:
+    """Consume an invitation token to create and activate a new admin account.
+
+    :param db: Active asynchronous database session.
+    :param raw_token: Plaintext token string from invitation link.
+    :param name: Admin display name.
+    :param password: Chosen account password.
+    :return: Newly created Admin record.
+    """
     now = datetime.now(UTC)
     row = await repo.consume_token(db, _digest(raw_token), INVITE, now)
     if row is None:
@@ -265,7 +312,13 @@ async def accept_invite(db: AsyncSession, raw_token: str, name: str, password: s
 async def begin_mfa(db: AsyncSession, admin: Admin, password: str) -> Enrolment:
     """Start switching the authenticator on: a fresh secret to add to an app (shown once). It is
     not asked for at sign-in until `confirm_mfa` proves a code from it; starting again replaces
-    an unconfirmed secret."""
+    an unconfirmed secret.
+
+    :param db: Active asynchronous database session.
+    :param admin: Admin model instance.
+    :param password: Current admin password for verification.
+    :return: Enrolment container with secret and provisioning URI.
+    """
     if admin.totp_confirmed_at is not None:
         raise AdminMfaAlreadyEnabledError()
     await _check_password_only(db, admin, password)
@@ -278,7 +331,13 @@ async def begin_mfa(db: AsyncSession, admin: Admin, password: str) -> Enrolment:
 
 async def confirm_mfa(db: AsyncSession, admin: Admin, code: str) -> list[str]:
     """Prove a code from the pending secret: the authenticator is on from now, and the admin
-    gets their backup codes (returned once)."""
+    gets their backup codes (returned once).
+
+    :param db: Active asynchronous database session.
+    :param admin: Admin model instance.
+    :param code: Six-digit authenticator code to verify.
+    :return: List of generated plaintext recovery backup codes.
+    """
     if admin.totp_confirmed_at is not None:
         raise AdminMfaAlreadyEnabledError()
     if not admin.totp_secret:
@@ -326,7 +385,11 @@ async def disable_mfa(
 async def reset_mfa(db: AsyncSession, admin: Admin) -> None:
     """Switch someone's authenticator off for them (an owner, or the bootstrap script, for an
     admin who lost it). They are signed out everywhere and told by email; they sign in with
-    their password and can set the authenticator up again from their profile."""
+    their password and can set the authenticator up again from their profile.
+
+    :param db: Active asynchronous database session.
+    :param admin: Target Admin model instance.
+    """
     await _switch_off_mfa(db, admin)
     await repo.revoke_sessions(db, admin.id, datetime.now(UTC), "mfa_reset")
     await dispatch.enqueue_admin_email(
@@ -339,6 +402,11 @@ async def reset_mfa(db: AsyncSession, admin: Admin) -> None:
 
 
 async def _switch_off_mfa(db: AsyncSession, admin: Admin) -> None:
+    """Clear MFA secret, step, confirmation timestamp, and delete backup codes.
+
+    :param db: Active asynchronous database session.
+    :param admin: Admin model instance.
+    """
     admin.totp_secret = None
     admin.totp_last_step = None
     admin.totp_confirmed_at = None
@@ -370,6 +438,12 @@ async def _check_second_factor(
 
 
 async def _check_password_only(db: AsyncSession, admin: Admin, password: str) -> None:
+    """Verify an admin's password without affecting TOTP state.
+
+    :param db: Active asynchronous database session.
+    :param admin: Admin model instance.
+    :param password: Password candidate string.
+    """
     await password_guard.check_password(
         db,
         admin,
@@ -400,7 +474,11 @@ async def change_password(
 
 async def forgot_password(db: AsyncSession, email: str) -> None:
     """Always quiet: an unknown or disabled address gets nothing, and so does a request within a
-    minute of the last."""
+    minute of the last.
+
+    :param db: Active asynchronous database session.
+    :param email: Admin email address string.
+    """
     admin = await repo.get_by_email(db, email)
     if admin is None or admin.status == DISABLED:
         return
@@ -425,7 +503,12 @@ async def forgot_password(db: AsyncSession, email: str) -> None:
 
 async def reset_password(db: AsyncSession, raw_token: str, new_password: str) -> None:
     """Needs the emailed link. An admin with the authenticator on still needs a code (or a
-    backup code) to sign in afterwards."""
+    backup code) to sign in afterwards.
+
+    :param db: Active asynchronous database session.
+    :param raw_token: Plaintext token received in reset email.
+    :param new_password: New password string to set.
+    """
     now = datetime.now(UTC)
     row = await repo.consume_token(db, _digest(raw_token), PASSWORD_RESET, now)
     if row is None or row.admin_id is None:
@@ -452,7 +535,12 @@ async def reset_password(db: AsyncSession, raw_token: str, new_password: str) ->
 
 async def issue_backup_codes(db: AsyncSession, admin: Admin) -> list[str]:
     """A fresh set of single-use recovery codes; any older codes stop working. Returned once,
-    stored only as hashes."""
+    stored only as hashes.
+
+    :param db: Active asynchronous database session.
+    :param admin: Admin model instance.
+    :return: List of generated plaintext recovery backup codes.
+    """
     codes = [_new_backup_code() for _ in range(BACKUP_CODE_COUNT)]
     await repo.replace_backup_codes(db, admin.id, [_digest(c) for c in codes], datetime.now(UTC))
     return codes
@@ -496,6 +584,7 @@ async def login(
         raise AdminInvalidCredentialsError() from None  # sign-in never says which accounts exist
 
     async def on_lock() -> None:
+        """Record an audit log entry when account reaches maximum failed attempts."""
         await audit.record(db, admin, "account_locked", "admin", admin.id)
 
     if not await averify_password(admin.password_hash, password):
@@ -536,7 +625,12 @@ async def login(
 
 async def _announce_device(db: AsyncSession, admin: Admin, client: ClientInfo | None) -> None:
     """Remember where this sign-in came from; a place never seen before (other than on the very
-    first sign-in) earns the admin an email, so a stolen credential does not go unnoticed."""
+    first sign-in) earns the admin an email, so a stolen credential does not go unnoticed.
+
+    :param db: Active asynchronous database session.
+    :param admin: Admin model instance.
+    :param client: Client device and IP metadata.
+    """
     seen = list(admin.known_devices or [])
     current = fingerprint(client)
     if current in seen:
@@ -556,6 +650,12 @@ async def _announce_device(db: AsyncSession, admin: Admin, client: ClientInfo | 
 
 
 def _access(admin_id: UUID, session_id: UUID) -> tuple[str, int]:
+    """Issue a signed JWT access token for an admin session.
+
+    :param admin_id: Admin account UUID.
+    :param session_id: Session UUID.
+    :return: Tuple of (encoded_jwt_token, expires_in_seconds).
+    """
     lifetime = timedelta(minutes=admin_access_minutes())
     token = issue_token(admin_id, Role.ADMIN, expires_in=lifetime, session_id=session_id)
     return token, int(lifetime.total_seconds())
@@ -616,6 +716,12 @@ async def refresh_session(
 
 
 async def end_session(db: AsyncSession, admin_id: UUID, session_id: UUID) -> None:
+    """Revoke a specific active admin session on logout.
+
+    :param db: Active asynchronous database session.
+    :param admin_id: Admin account UUID.
+    :param session_id: Session UUID to revoke.
+    """
     await repo.revoke_sessions(db, admin_id, datetime.now(UTC), "logout", only=session_id)
 
 
@@ -626,11 +732,23 @@ async def end_all_sessions(
 
 
 async def list_sessions(db: AsyncSession, admin_id: UUID) -> list:
+    """List all currently active sessions for an admin account.
+
+    :param db: Active asynchronous database session.
+    :param admin_id: Admin account UUID.
+    :return: List of active AdminSession records.
+    """
     return await repo.list_sessions(db, admin_id, datetime.now(UTC))
 
 
 async def revoke_device(db: AsyncSession, admin: Admin, session_id: UUID) -> bool:
-    """End one of the admin's own sign-ins. False when it is not one of their live sessions."""
+    """End one of the admin's own sign-ins. False when it is not one of their live sessions.
+
+    :param db: Active asynchronous database session.
+    :param admin: Admin model instance.
+    :param session_id: Session UUID to revoke.
+    :return: True if session was revoked, False if not found or already inactive.
+    """
     now = datetime.now(UTC)
     row = await repo.get_session(db, session_id, admin.id)
     if row is None or row.revoked_at is not None or _aware(row.expires_at) <= now:

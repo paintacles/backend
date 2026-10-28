@@ -25,6 +25,11 @@ async def current_admin(
 
 
 async def require_owner(admin: Admin = Depends(current_admin)) -> Admin:
+    """FastAPI route dependency ensuring the authenticated admin has the owner role.
+
+    :param admin: Authenticated current admin model instance.
+    :return: Admin model instance with owner role confirmed.
+    """
     if admin.role != OWNER:
         raise AppError(status.HTTP_403_FORBIDDEN, "owner_required", "Only an owner can do this")
     return admin

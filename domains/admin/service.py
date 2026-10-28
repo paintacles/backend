@@ -29,11 +29,21 @@ STALE_UNPAID_HOURS = 24
 
 
 def _need_confirmation(confirmed: bool) -> None:
+    """Raise an UnconfirmedError if the confirmed flag is not True.
+
+    :param confirmed: Boolean flag indicating explicit administrative confirmation.
+    :return: None.
+    """
     if confirmed is not True:
         raise UnconfirmedError()
 
 
 async def review_queue(db: AsyncSession) -> list[ReviewItem]:
+    """Assemble action items across domains that require administrative review.
+
+    :param db: Database session.
+    :return: Ordered list of review items.
+    """
     items: list[ReviewItem] = []
     stale_before = datetime.now(UTC) - timedelta(hours=STALE_UNPAID_HOURS)
 
@@ -211,6 +221,9 @@ async def _catalog_money_items(db: AsyncSession) -> list[ReviewItem]:
       provider_price_minor but never moves retail unless sync.manage_price is set).
     - below_cost: retail is at or under the provider's production cost, so each
       sale loses money.
+
+    :param db: Database session.
+    :return: List of catalog pricing review items.
     """
     from domains.catalog import repository as catalog_repo
     from domains.catalog import rules
@@ -328,9 +341,14 @@ async def cancel_after_route(
 
 
 async def _blueprint_enrichment(adapter, raw: dict) -> tuple[dict | None, str | None]:
-    """The size guide and the blueprint title for a supplier product, each None when its call
-    fails: both enrich the sync, and the product still syncs without them (a refresh then keeps
-    the blueprint title it stored last time, so the product type survives)."""
+    """Fetch the size guide and blueprint title for a supplier product.
+
+    Both enrich the sync, and the product still syncs without them.
+
+    :param adapter: Supplier API adapter.
+    :param raw: Raw supplier product payload.
+    :return: Tuple containing the optional size guide dictionary and optional blueprint title.
+    """
     blueprint_id = raw.get("blueprint_id")
     if not isinstance(blueprint_id, int):
         return None, None
@@ -479,6 +497,13 @@ async def printify_availability(
 
 
 async def _availability_pass(db: AsyncSession, product: object, raw: dict) -> dict:
+    """Apply supplier availability changes to a product and its variants.
+
+    :param db: Database session.
+    :param product: Product model instance.
+    :param raw: Raw supplier product payload.
+    :return: Availability sync report dictionary.
+    """
     from domains.catalog import printify_sync
 
     assert isinstance(product, Product)
@@ -489,6 +514,12 @@ MAX_RATE_MOVE_PERCENT = 25.0
 
 
 def _rate_view(rate, now: datetime):
+    """Build a CurrencyRateResponse schema from an FX rate entity.
+
+    :param rate: FxRate entity.
+    :param now: Current UTC timestamp.
+    :return: Formatted CurrencyRateResponse.
+    """
     from domains.admin.schemas import CurrencyRateResponse
     from shared.fx import FxRate
 
@@ -533,6 +564,11 @@ async def set_currency_rate(
 
 
 async def list_currency_rates(db: AsyncSession):
+    """List all configured currency rates, missing currencies, and recent rate changes.
+
+    :param db: Database session.
+    :return: CurrencyRatesResponse containing active rates, missing currencies, and history.
+    """
     from domains.admin.schemas import CurrencyRatesResponse
     from domains.catalog import repository as catalog_repo
 
@@ -547,13 +583,27 @@ async def list_currency_rates(db: AsyncSession):
 
 
 def mask_phone(phone: str | None) -> str | None:
-    """+14155550100 -> +*******0100: enough to recognise, not enough to call."""
+    """Mask a phone number preserving the country prefix and last four digits.
+
+    +14155550100 -> +*******0100: enough to recognise, not enough to call.
+
+    :param phone: Raw E.164 phone string or None.
+    :return: Masked phone string or None.
+    """
     if not phone:
         return None
     return phone[:1] + "*" * max(len(phone) - 5, 0) + phone[-4:]
 
 
 async def list_customers(db: AsyncSession, email_prefix: str | None, page: int, page_size: int):
+    """Search and paginate customer summaries for the admin console.
+
+    :param db: Database session.
+    :param email_prefix: Optional email search prefix.
+    :param page: 1-based page number.
+    :param page_size: Number of customers per page.
+    :return: Tuple of customer summaries list and total count.
+    """
     from domains.admin.schemas import AdminCustomerSummary
     from domains.customers import repository as customers_repo
 
@@ -575,8 +625,16 @@ async def list_customers(db: AsyncSession, email_prefix: str | None, page: int, 
 
 
 async def get_customer_for_admin(db: AsyncSession, customer_id: UUID, actor: str):
-    """Full customer including decrypted phone. The disclosure is logged first, in the same
-    transaction, so no read of personal data can happen without a trace."""
+    """Retrieve full customer details including decrypted phone, logging the disclosure.
+
+    The disclosure is logged first in the same transaction so no read of personal data can
+    happen without a trace.
+
+    :param db: Database session.
+    :param customer_id: Target customer UUID.
+    :param actor: Identifier of the admin performing the disclosure.
+    :return: AdminCustomerDetail with addresses and decrypted phone.
+    """
     from domains.admin.schemas import AdminCustomerDetail
     from domains.customers import repository as customers_repo
     from domains.customers.errors import InvalidCredentialsError

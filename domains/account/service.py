@@ -44,6 +44,12 @@ EXPORT_ORDER_LIMIT = 10_000
 
 
 async def _customer(db: AsyncSession, customer_id: UUID) -> Customer:
+    """Retrieve an active customer record by ID or raise InvalidCredentialsError.
+
+    :param db: Active asynchronous database session.
+    :param customer_id: Customer UUID.
+    :return: Customer model instance.
+    """
     customer = await repository.get_customer(db, customer_id)
     if customer is None or customer.deleted_at is not None:
         raise InvalidCredentialsError()
@@ -51,6 +57,11 @@ async def _customer(db: AsyncSession, customer_id: UUID) -> Customer:
 
 
 def _iso(moment: datetime | None) -> str | None:
+    """Format an optional datetime object to ISO-8601 string representation.
+
+    :param moment: Datetime instance or None.
+    :return: ISO-formatted string or None.
+    """
     return moment.isoformat() if moment else None
 
 
@@ -58,6 +69,13 @@ def _iso(moment: datetime | None) -> str | None:
 
 
 async def export_data(db: AsyncSession, customer_id: UUID, password: str) -> dict:
+    """Compile and export all held customer account data as a structured dictionary.
+
+    :param db: Active asynchronous database session.
+    :param customer_id: Customer UUID.
+    :param password: Customer password for confirmation.
+    :return: Dictionary containing complete customer data export.
+    """
     customer = await _customer(db, customer_id)
     await account_service.check_password(db, customer, password)
 
@@ -255,6 +273,12 @@ async def export_data(db: AsyncSession, customer_id: UUID, password: str) -> dic
 
 
 async def _blocking_orders(db: AsyncSession, customer_id: UUID) -> list[str]:
+    """Find in-flight or defect-window order numbers preventing account deletion.
+
+    :param db: Active asynchronous database session.
+    :param customer_id: Customer UUID.
+    :return: Sorted list of blocking order numbers.
+    """
     cutoff = datetime.now(UTC) - DEFECT_WINDOW
     rows = (await db.execute(select(Order).where(Order.customer_id == customer_id))).scalars().all()
     blocking: list[str] = []
@@ -285,6 +309,12 @@ async def _blocking_orders(db: AsyncSession, customer_id: UUID) -> list[str]:
 
 
 async def delete_account(db: AsyncSession, customer_id: UUID, password: str) -> None:
+    """Anonymize and delete a customer account and associated personal data.
+
+    :param db: Active asynchronous database session.
+    :param customer_id: Customer UUID.
+    :param password: Customer password for confirmation.
+    """
     customer = await _customer(db, customer_id)
     await account_service.check_password(db, customer, password)
     blocking = await _blocking_orders(db, customer.id)

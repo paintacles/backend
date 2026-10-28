@@ -13,6 +13,11 @@ Role = Literal["owner", "admin"]
 
 
 def _lower(value: str) -> str:
+    """Normalize a string by stripping surrounding whitespace and converting to lowercase.
+
+    :param value: Raw string input.
+    :return: Stripped and lowercased string.
+    """
     return value.strip().lower()
 
 

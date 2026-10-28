@@ -30,12 +30,22 @@ class DeleteAccount(PasswordConfirm):
     @field_validator("confirm")
     @classmethod
     def _must_confirm(cls, value: bool) -> bool:
+        """Validate that account deletion confirmation flag is true.
+
+        :param value: Boolean confirmation value.
+        :return: Confirmed boolean value.
+        """
         if not value:
             raise ValueError("confirm must be true to delete the account")
         return value
 
 
 def _password_errors(exc: Exception) -> AppError:
+    """Map password authentication exceptions to standard AppError responses.
+
+    :param exc: Raised exception during password verification.
+    :return: AppError with status 429 for lockouts or 401 for bad credentials.
+    """
     if isinstance(exc, AccountLockedError):
         return AppError(
             status.HTTP_429_TOO_MANY_REQUESTS,

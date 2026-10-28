@@ -20,24 +20,51 @@ from domains.admin.models import (
 
 
 async def get_admin(db: AsyncSession, admin_id: UUID) -> Admin | None:
+    """Fetch an admin account by primary key UUID.
+
+    :param db: Active asynchronous database session.
+    :param admin_id: Admin account UUID.
+    :return: Admin record or None if not found.
+    """
     return await db.get(Admin, admin_id)
 
 
 async def get_by_email(db: AsyncSession, email: str) -> Admin | None:
+    """Fetch an admin account by unique email address.
+
+    :param db: Active asynchronous database session.
+    :param email: Admin email address string.
+    :return: Admin record or None if not found.
+    """
     result = await db.execute(select(Admin).where(Admin.email == email))
     return result.scalar_one_or_none()
 
 
 async def list_admins(db: AsyncSession) -> list[Admin]:
+    """List all admin accounts ordered by creation timestamp and ID.
+
+    :param db: Active asynchronous database session.
+    :return: List of all Admin records.
+    """
     result = await db.execute(select(Admin).order_by(Admin.created_at, Admin.id))
     return list(result.scalars())
 
 
 async def count_admins(db: AsyncSession) -> int:
+    """Count the total number of admin accounts in the database.
+
+    :param db: Active asynchronous database session.
+    :return: Total admin account count.
+    """
     return await db.scalar(select(func.count()).select_from(Admin)) or 0
 
 
 async def count_active_owners(db: AsyncSession) -> int:
+    """Count active admin accounts holding the owner role.
+
+    :param db: Active asynchronous database session.
+    :return: Number of active owner accounts.
+    """
     return (
         await db.scalar(
             select(func.count())
@@ -49,6 +76,11 @@ async def count_active_owners(db: AsyncSession) -> int:
 
 
 async def save(db: AsyncSession, instance: object) -> None:
+    """Add, flush, and refresh a database model instance.
+
+    :param db: Active asynchronous database session.
+    :param instance: SQLAlchemy model instance to persist.
+    """
     db.add(instance)
     await db.flush()
     await db.refresh(instance)
@@ -150,6 +182,12 @@ async def token_issued_since(
 
 
 async def list_pending_invites(db: AsyncSession, now: datetime) -> list[AdminToken]:
+    """List unexpired, unused admin invitation tokens.
+
+    :param db: Active asynchronous database session.
+    :param now: Current UTC timestamp for expiry evaluation.
+    :return: List of pending invitation AdminToken records.
+    """
     result = await db.execute(
         select(AdminToken)
         .where(
@@ -163,6 +201,12 @@ async def list_pending_invites(db: AsyncSession, now: datetime) -> list[AdminTok
 
 
 async def get_token(db: AsyncSession, token_id: UUID) -> AdminToken | None:
+    """Fetch an admin auth or verification token by its primary key UUID.
+
+    :param db: Active asynchronous database session.
+    :param token_id: Token primary key UUID.
+    :return: AdminToken record or None if not found.
+    """
     return await db.get(AdminToken, token_id)
 
 
@@ -194,6 +238,12 @@ async def create_session(
 
 
 async def purge_dead_sessions(db: AsyncSession, admin_id: UUID, now: datetime) -> None:
+    """Delete expired or revoked sessions for a specific admin.
+
+    :param db: Active asynchronous database session.
+    :param admin_id: Admin account UUID.
+    :param now: Current UTC timestamp for expiry evaluation.
+    """
     await db.execute(
         delete(AdminSession).where(
             AdminSession.admin_id == admin_id,
@@ -252,6 +302,12 @@ async def rotate_refresh(
 
 
 async def get_session_by_prev_hash(db: AsyncSession, prev_hash: str) -> AdminSession | None:
+    """Fetch an admin session by its previous refresh token hash.
+
+    :param db: Active asynchronous database session.
+    :param prev_hash: SHA-256 digest of previous refresh token.
+    :return: Matching AdminSession record or None.
+    """
     result = await db.execute(
         select(AdminSession).where(AdminSession.prev_refresh_hash == prev_hash)
     )
@@ -278,6 +334,13 @@ async def revoke_sessions(
 
 
 async def list_sessions(db: AsyncSession, admin_id: UUID, now: datetime) -> list[AdminSession]:
+    """List all active, unrevoked sessions for an admin ordered by last used time.
+
+    :param db: Active asynchronous database session.
+    :param admin_id: Admin account UUID.
+    :param now: Current UTC timestamp for expiry evaluation.
+    :return: List of active AdminSession records.
+    """
     result = await db.execute(
         select(AdminSession)
         .where(
@@ -291,6 +354,13 @@ async def list_sessions(db: AsyncSession, admin_id: UUID, now: datetime) -> list
 
 
 async def get_session(db: AsyncSession, session_id: UUID, admin_id: UUID) -> AdminSession | None:
+    """Fetch a specific session belonging to an admin by session ID.
+
+    :param db: Active asynchronous database session.
+    :param session_id: Session primary key UUID.
+    :param admin_id: Admin account UUID.
+    :return: Matching AdminSession record or None.
+    """
     result = await db.execute(
         select(AdminSession).where(AdminSession.id == session_id, AdminSession.admin_id == admin_id)
     )
@@ -312,6 +382,11 @@ async def replace_backup_codes(
 
 
 async def delete_backup_codes(db: AsyncSession, admin_id: UUID) -> None:
+    """Delete all stored MFA backup codes for an admin.
+
+    :param db: Active asynchronous database session.
+    :param admin_id: Admin account UUID.
+    """
     await db.execute(delete(AdminBackupCode).where(AdminBackupCode.admin_id == admin_id))
 
 
@@ -334,6 +409,12 @@ async def spend_backup_code(
 
 
 async def count_backup_codes(db: AsyncSession, admin_id: UUID) -> int:
+    """Count remaining unused MFA backup codes for an admin.
+
+    :param db: Active asynchronous database session.
+    :param admin_id: Admin account UUID.
+    :return: Number of remaining unused backup codes.
+    """
     return (
         await db.scalar(
             select(func.count())

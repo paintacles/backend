@@ -51,12 +51,21 @@ router = APIRouter(
 
 
 def _client(request: Request) -> auth_service.ClientInfo:
+    """Extract client device label and IP address from incoming request.
+
+    :param request: FastAPI HTTP request.
+    :return: Populated ClientInfo instance.
+    """
     return auth_service.ClientInfo(
         device=device_label(request.headers.get("user-agent")), ip=client_ip(request)
     )
 
 
 def _invalid_link() -> AppError:
+    """Build standard 400 AppError for invalid or expired tokens.
+
+    :return: AppError with 400 Bad Request.
+    """
     return AppError(
         status.HTTP_400_BAD_REQUEST,
         "invalid_or_expired_token",
@@ -65,6 +74,10 @@ def _invalid_link() -> AppError:
 
 
 def _bad_credentials() -> AppError:
+    """Build standard 401 AppError for authentication failures.
+
+    :return: AppError with 401 Unauthorized.
+    """
     return AppError(
         status.HTTP_401_UNAUTHORIZED,
         "invalid_credentials",
@@ -73,6 +86,11 @@ def _bad_credentials() -> AppError:
 
 
 def _locked(exc: AdminLockedError) -> AppError:
+    """Build 429 AppError for locked admin accounts.
+
+    :param exc: Raised AdminLockedError instance.
+    :return: AppError with 429 Too Many Requests and retry header metadata.
+    """
     return AppError(
         status.HTTP_429_TOO_MANY_REQUESTS,
         "too_many_attempts",
@@ -82,10 +100,21 @@ def _locked(exc: AdminLockedError) -> AppError:
 
 
 def _mfa_state(code: str, message: str) -> AppError:
+    """Build 409 AppError for conflicting MFA state transitions.
+
+    :param code: Machine-readable error code string.
+    :param message: Human-readable error message string.
+    :return: AppError with 409 Conflict.
+    """
     return AppError(status.HTTP_409_CONFLICT, code, message)
 
 
 def _enrolment(e: auth_service.Enrolment) -> Enrolment:
+    """Convert service enrolment data to public Enrolment schema.
+
+    :param e: Service-level Enrolment object.
+    :return: Schema Enrolment response model.
+    """
     return Enrolment(email=e.email, totp_secret=e.totp_secret, otpauth_uri=e.otpauth_uri)
 
 
@@ -137,6 +166,7 @@ async def refresh(
 @router.get("/me", response_model=AdminProfile)
 @limit("default")
 async def me(request: Request, admin: Admin = Depends(current_admin)) -> AdminProfile:
+    """Return profile details for the currently authenticated admin account."""
     _ = request
     return AdminProfile.model_validate(admin)
 
