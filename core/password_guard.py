@@ -27,6 +27,11 @@ class Lockable(Protocol):
 
 
 def _aware(moment: datetime) -> datetime:
+    """Ensure a datetime object has UTC timezone information.
+
+    :param moment: Datetime timestamp to make timezone-aware.
+    :return: Timezone-aware datetime instance in UTC.
+    """
     return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
 
 
@@ -40,7 +45,11 @@ def assert_not_locked(
 
 
 def clear(principal: Lockable) -> bool:
-    """Forget past failures. True when anything changed (the caller then saves)."""
+    """Forget past failures. True when anything changed (the caller then saves).
+
+    :param principal: Account or credential principal to reset failure counters for.
+    :return: True if any counter or lock timestamp was cleared, False otherwise.
+    """
     changed = bool(
         principal.failed_login_count or principal.failed_login_at or principal.locked_until
     )

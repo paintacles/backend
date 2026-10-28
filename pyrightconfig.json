@@ -1,5 +1,15 @@
 {
+  "include": [
+    "."
+  ],
+  "exclude": [
+    "**/__pycache__",
+    ".venv"
+  ],
   "venvPath": ".",
   "venv": ".venv",
+  "extraPaths": [
+    ".venv/lib/python3.14/site-packages"
+  ],
   "typeCheckingMode": "standard"
 }

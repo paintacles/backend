@@ -20,7 +20,11 @@ def assert_admin_networks_valid() -> None:
 
 
 def admin_network_guard(request: Request) -> None:
-    """FastAPI dependency enforcing that the caller IP is within ADMIN_ALLOWED_IPS if set."""
+    """FastAPI dependency enforcing that the caller IP is within ADMIN_ALLOWED_IPS if set.
+
+    :param request: The incoming HTTP request to inspect for client IP.
+    :return: None.
+    """
     networks = admin_allowed_networks()
     if not networks:
         return

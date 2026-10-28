@@ -59,8 +59,10 @@ ignore = ["B008"]  # Depends() in defaults is mandatory FastAPI idiom
 [tool.pyright]
 venvPath = "."
 venv = ".venv"
+extraPaths = [".venv/lib/python3.14/site-packages"]
 
 [tool.basedpyright]
 venvPath = "."
 venv = ".venv"
+extraPaths = [".venv/lib/python3.14/site-packages"]
 typeCheckingMode = "standard"

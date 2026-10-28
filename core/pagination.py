@@ -28,6 +28,11 @@ class PaginatedResponse[T](BaseModel):
 
     @classmethod
     def build(cls, items: list[T], total: int, params: PaginationParams) -> Self:
+        """Construct a paginated envelope from items, total count, and pagination params.
+
+        :param items: Items belonging to the current page.
+        :return: Populated page envelope.
+        """
         return cls(
             items=items,
             total=total,
