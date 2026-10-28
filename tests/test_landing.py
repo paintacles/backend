@@ -12,11 +12,44 @@ async def test_the_root_address_serves_the_landing_page(client):
     assert r.headers["content-type"].startswith("text/html")
     assert "Paintacles" in r.text and landing.TAGLINE in r.text
     assert 'href="/health"' in r.text
+    assert 'rel="icon" href="/favicon.ico"' in r.text
+    assert 'rel="icon" href="/favicon.svg"' in r.text
 
 
-async def test_the_landing_page_is_not_in_the_api_schema(client):
+async def test_the_landing_and_static_assets_are_not_in_the_api_schema(client):
     r = await client.get("/openapi.json")
-    assert "/" not in r.json()["paths"]
+    paths = r.json()["paths"]
+    assert "/" not in paths
+    assert "/robots.txt" not in paths
+    assert "/robot.txt" not in paths
+    assert "/favicon.ico" not in paths
+    assert "/favicon.svg" not in paths
+
+
+async def test_robots_txt_and_robot_txt_disallow_all_indexing(client):
+    for path in ("/robots.txt", "/robot.txt"):
+        r = await client.get(path)
+        assert r.status_code == 200
+        assert r.headers["content-type"].startswith("text/plain")
+        assert "User-agent: *" in r.text
+        assert "Disallow: /" in r.text
+        assert "public, max-age=" in r.headers.get("cache-control", "")
+
+
+async def test_favicon_endpoints_serve_static_files(client):
+    r_ico = await client.get("/favicon.ico")
+    assert r_ico.status_code == 200
+    assert "icon" in r_ico.headers["content-type"]
+    assert len(r_ico.content) > 0
+
+    r_svg = await client.get("/favicon.svg")
+    assert r_svg.status_code == 200
+    assert r_svg.headers["content-type"].startswith("image/svg+xml")
+    assert len(r_svg.content) > 0
+
+    r_static = await client.get("/static/favicon.ico")
+    assert r_static.status_code == 200
+    assert r_static.content == r_ico.content
 
 
 def test_the_storefront_link_uses_the_configured_url_and_is_escaped(monkeypatch):

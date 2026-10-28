@@ -38,6 +38,8 @@ _PAGE = """<!doctype html>
 <title>Paintacles</title>
 <meta name="description" content="{tagline}">
 <meta name="robots" content="noindex">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <style>
   :root {{ --bg:#f4f1ec; --fg:#1e1d1c; --muted:#606981; --navy:#2e3a59; --amber:#db7c0c; --line:#e5e3e1; }}
   @media (prefers-color-scheme: dark) {{

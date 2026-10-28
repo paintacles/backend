@@ -6,13 +6,15 @@ security headers, JSON logs, Sentry, readiness probe).
 """
 
 import os
+from pathlib import Path
 
 import sentry_sdk
 from fastapi import FastAPI, Response, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 from sqlalchemy import text
+from starlette.staticfiles import StaticFiles
 
 from core.boot import run_boot_checks
 from core.config import ENV, ConfigError, cors_origin_regex
@@ -130,10 +132,46 @@ app.add_middleware(
 app.add_middleware(SecureHeadersMiddleware)
 app.add_middleware(RequestIDMiddleware)
 
+_STATIC_DIR = Path(__file__).resolve().parent / "static"
+_FAVICON_ICO = _STATIC_DIR / "favicon.ico"
+_FAVICON_SVG = _STATIC_DIR / "favicon.svg"
+_ROBOTS_TXT = "User-agent: *\nDisallow: /\n"
+
+if _STATIC_DIR.is_dir():
+    app.mount("/static", StaticFiles(directory=_STATIC_DIR), name="static")
+
 
 @app.get("/", include_in_schema=False, response_class=HTMLResponse)
 def landing() -> HTMLResponse:
     return HTMLResponse(landing_html(), headers={"Cache-Control": "public, max-age=300"})
+
+
+@app.get("/robots.txt", include_in_schema=False, response_class=PlainTextResponse)
+@app.get("/robot.txt", include_in_schema=False, response_class=PlainTextResponse)
+def robots() -> PlainTextResponse:
+    return PlainTextResponse(_ROBOTS_TXT, headers={"Cache-Control": "public, max-age=86400"})
+
+
+@app.get("/favicon.ico", include_in_schema=False, response_class=FileResponse)
+def favicon_ico() -> Response:
+    if not _FAVICON_ICO.is_file():
+        return Response(status_code=status.HTTP_404_NOT_FOUND)
+    return FileResponse(
+        _FAVICON_ICO,
+        media_type="image/x-icon",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
+@app.get("/favicon.svg", include_in_schema=False, response_class=FileResponse)
+def favicon_svg() -> Response:
+    if not _FAVICON_SVG.is_file():
+        return Response(status_code=status.HTTP_404_NOT_FOUND)
+    return FileResponse(
+        _FAVICON_SVG,
+        media_type="image/svg+xml",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
 
 
 @app.get("/health", tags=["health"])
