@@ -79,7 +79,7 @@ async def override_total(
 ) -> OrderResponse:
     _ = request
     try:
-        return await service.override_total(
+        order = await service.override_total(
             db,
             order_id,
             body.new_total_minor,
@@ -87,6 +87,7 @@ async def override_total(
             body.confirmed,
             actor=f"admin:{payload.sub}",
         )
+        return OrderResponse.model_validate(order)
     except OrderNotFoundError as exc:
         raise AppError(status.HTTP_404_NOT_FOUND, "order_not_found", str(exc)) from exc
     except OverrideNotAllowedError as exc:
@@ -106,9 +107,10 @@ async def force_fulfilled(
 ) -> FulfillmentResponse:
     _ = request
     try:
-        return await service.force_fulfilled(
+        fulfillment = await service.force_fulfilled(
             db, order_id, body.reason, body.confirmed, actor=f"admin:{payload.sub}"
         )
+        return FulfillmentResponse.model_validate(fulfillment)
     except FulfillmentNotFoundError as exc:
         raise AppError(status.HTTP_404_NOT_FOUND, "fulfillment_not_found", str(exc)) from exc
     except IllegalFulfillmentTransitionError as exc:
@@ -128,9 +130,10 @@ async def cancel_after_route(
 ) -> FulfillmentResponse:
     _ = request
     try:
-        return await service.cancel_after_route(
+        fulfillment = await service.cancel_after_route(
             db, order_id, body.reason, body.confirmed, actor=f"admin:{payload.sub}"
         )
+        return FulfillmentResponse.model_validate(fulfillment)
     except FulfillmentNotFoundError as exc:
         raise AppError(status.HTTP_404_NOT_FOUND, "fulfillment_not_found", str(exc)) from exc
     except CancelNotAllowedError as exc:
@@ -268,7 +271,9 @@ async def printify_refresh_all(
         )
     except UnconfirmedError as exc:
         raise AppError(status.HTTP_422_UNPROCESSABLE_CONTENT, "unconfirmed", str(exc)) from exc
-    await audit.record(db, admin, "printify_refresh_all_queued", reason=body.reason, **counts)
+    await audit.record(
+        db, admin, "printify_refresh_all_queued", None, None, reason=body.reason, **counts
+    )
     return RefreshAllReport(**counts)
 
 
@@ -406,7 +411,7 @@ async def list_sync_warnings(
     unread: bool | None = None,
     kind: str | None = Query(None, min_length=1, max_length=64),
     params: PaginationParams = Depends(pagination),
-    _: TokenPayload = Depends(require_admin),
+    payload: TokenPayload = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> PaginatedResponse[SyncWarningResponse]:
     """What provider syncs did that an admin should know about, newest first. `unread=true`
@@ -414,6 +419,7 @@ async def list_sync_warnings(
     (for example `highlight_removed`, a product taken off the store highlights because it can
     no longer be bought)."""
     _ = request
+    _ = payload
     items, total = await ops_service.list_warnings(
         db,
         unread=unread,
@@ -421,18 +427,21 @@ async def list_sync_warnings(
         limit=params.page_size,
         offset=(params.page - 1) * params.page_size,
     )
-    return PaginatedResponse.build(items, total, params)
+    return PaginatedResponse.build(
+        [SyncWarningResponse.model_validate(w) for w in items], total, params
+    )
 
 
 @router.get("/sync-warnings/unread-count", response_model=UnreadWarningCount)
 @limit("default")
 async def unread_sync_warnings(
     request: Request,
-    _: TokenPayload = Depends(require_admin),
+    payload: TokenPayload = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> UnreadWarningCount:
     """How many warnings are unread (for a badge)."""
     _ = request
+    _ = payload
     return UnreadWarningCount(unread=await ops_service.unread_warning_count(db))
 
 
@@ -482,4 +491,4 @@ async def mark_sync_warning_read(
         await audit.record(
             db, admin, "sync_warnings_marked_read", "sync_warning", warning_id, count=1
         )
-    return warning
+    return SyncWarningResponse.model_validate(warning)

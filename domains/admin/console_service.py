@@ -377,7 +377,7 @@ async def dashboard(db: AsyncSession, days: int) -> DashboardResponse:
     return DashboardResponse(
         window_days=days,
         orders_by_status={status.value: n for status, n in by_status.items()},
-        paid_total_minor_by_currency={currency: int(total or 0) for currency, total in paid},
+        paid_total_minor_by_currency={currency: total or 0 for currency, total in paid},
         new_customers=await db.scalar(
             select(func.count())
             .select_from(Customer)

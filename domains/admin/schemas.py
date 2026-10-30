@@ -115,7 +115,7 @@ class WarningsMarked(BaseModel):
 
 
 class CurrencyRateRequest(ReasonedRequest):
-    per_usd: Decimal = Field(..., gt=0, max_digits=18, decimal_places=8)
+    per_usd: Decimal = Field(..., gt=Decimal(0), max_digits=18, decimal_places=8)
     round_step_minor: int = Field(..., ge=1, le=10_000_000)
     allow_large_change: bool = False
 

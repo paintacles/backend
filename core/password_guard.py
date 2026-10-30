@@ -8,7 +8,7 @@ caller's transaction rolls back on the error.
 
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
-from typing import Protocol
+from typing import Any, Protocol
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,10 +20,17 @@ LOCK_FOR = timedelta(minutes=15)
 
 
 class Lockable(Protocol):
-    password_hash: str
-    failed_login_count: int
-    failed_login_at: datetime | None
-    locked_until: datetime | None
+    """Protocol for principals that can be locked out following failed login attempts.
+
+    Attributes use ``Any`` so SQLAlchemy's mapped column descriptors (``Mapped[str]``,
+    ``Mapped[int]``, ``Mapped[datetime | None]``) on model instances satisfy the protocol
+    under static type checkers without descriptor variance errors.
+    """
+
+    password_hash: Any
+    failed_login_count: Any
+    failed_login_at: Any
+    locked_until: Any
 
 
 def _aware(moment: datetime) -> datetime:
@@ -38,6 +45,12 @@ def _aware(moment: datetime) -> datetime:
 def assert_not_locked(
     principal: Lockable, locked: Callable[[int], Exception], now: datetime | None = None
 ) -> None:
+    """Ensure the principal is not locked out; raise `locked(seconds_left)` if it is.
+
+    :param principal: Account or credential principal to check lockout status for.
+    :param locked: Factory producing the exception to raise if locked, receiving seconds remaining.
+    :param now: Optional override for the current UTC timestamp (useful in tests).
+    """
     now = now or datetime.now(UTC)
     if principal.locked_until is not None and _aware(principal.locked_until) > now:
         left = int((_aware(principal.locked_until) - now).total_seconds())
@@ -65,7 +78,13 @@ async def fail(
     wrong: Callable[[], Exception],
     on_lock: Callable[[], Awaitable[None]] | None = None,
 ) -> None:
-    """Count one failure (locking at the fifth), commit the count, raise `wrong()`."""
+    """Count one failure (locking at the fifth), commit the count, raise `wrong()`.
+
+    :param db: Active asynchronous database session.
+    :param principal: Account or credential principal whose failure counters to advance.
+    :param wrong: Factory producing the exception to raise after recording the failure.
+    :param on_lock: Optional async callback invoked when lockout threshold is triggered.
+    """
     now = datetime.now(UTC)
     recent = (
         principal.failed_login_at is not None
@@ -95,6 +114,15 @@ async def check_password(
     locked: Callable[[int], Exception],
     on_lock: Callable[[], Awaitable[None]] | None = None,
 ) -> None:
+    """Verify password against stored hash, enforcing lockout limits on consecutive failures.
+
+    :param db: Active asynchronous database session.
+    :param principal: Account or credential principal to authenticate.
+    :param password: Candidate plaintext password to verify.
+    :param wrong: Factory producing the exception to raise on authentication failure.
+    :param locked: Factory producing the exception to raise if the account is currently locked.
+    :param on_lock: Optional async callback invoked when lockout threshold is triggered.
+    """
     assert_not_locked(principal, locked)
     if await averify_password(principal.password_hash, password):
         if clear(principal):

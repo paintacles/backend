@@ -372,7 +372,7 @@ async def printify_import(
     *,
     mirror_images: bool = False,
     fetch_artwork: bool = True,
-) -> tuple[object, dict]:
+) -> tuple[Product, dict]:
     """Import a Printify shop product as a new local product (content +
     availability in one pass). Provider fetch + size guide included."""
     from domains.catalog import printify_sync
@@ -408,7 +408,7 @@ async def printify_refresh(
     *,
     mirror_images: bool = False,
     fetch_artwork: bool = True,
-) -> tuple[object, dict]:
+) -> tuple[Product, dict]:
     """Content sync for an already-imported product. No merchandising writes."""
     from domains.catalog import printify_sync
     from domains.catalog import service as catalog_service
@@ -476,7 +476,7 @@ async def printify_refresh_all(
 
 async def printify_availability(
     db: AsyncSession, product_id: UUID, reason: str, confirmed: bool, actor: str
-) -> tuple[object, dict]:
+) -> tuple[Product, dict]:
     """Light availability sync: flags + inventory levels only."""
     from domains.catalog import printify_sync
     from domains.catalog import service as catalog_service
@@ -496,7 +496,7 @@ async def printify_availability(
     return product, report
 
 
-async def _availability_pass(db: AsyncSession, product: object, raw: dict) -> dict:
+async def _availability_pass(db: AsyncSession, product: Product, raw: dict) -> dict:
     """Apply supplier availability changes to a product and its variants.
 
     :param db: Database session.
