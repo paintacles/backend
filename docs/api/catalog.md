@@ -6908,6 +6908,15 @@ Every route-specific code this domain returns, with the routes that can return i
 
 ## Changelog
 
+### 2026-10-30 (direct image uploads) NON-BREAKING
+
+**Added**
+- `POST /collections/{collection_id}/images/{slot}/upload`: Upload raw collection banner or card image directly via multipart/form-data. Stores raw image in Cloudflare R2 and triggers background generation of responsive WebP renditions and base64 ThumbHash placeholders.
+- `POST /categories/{category_id}/images/{slot}/upload`: Upload raw category banner or card image directly via multipart/form-data.
+- `POST /categories/page/images/{slot}/upload`: Upload raw all-categories hub page banner or card image directly via multipart/form-data.
+- `POST /products/{product_id}/images/upload`: Upload raw product gallery image directly via multipart/form-data.
+- Old superseded R2 source images and renditions are queued for deletion when an image is replaced or removed.
+
 ### 2026-10-25 (supplier image edits) NON-BREAKING
 
 **Changed**

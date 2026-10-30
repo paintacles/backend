@@ -2540,6 +2540,13 @@ Every route-specific code this domain returns, with the routes that can return i
 
 ## Changelog
 
+### 2026-10-30 (Printify discover skips existing by default) NON-BREAKING
+
+**Added**
+- `POST /sync/printify/discover`: Added optional `refresh_existing` boolean in request body (defaults to `false`) and `skipped_existing` integer in response body.
+- When `refresh_existing` is `false`, existing products in the local catalog are skipped, avoiding unnecessary external Printify API calls, DB row locks, and background worker queue tasks.
+- When `refresh_existing` is `true`, existing products continue to be refreshed as before for disaster recovery or catalog re-syncing.
+
 ### 2026-10-25 (Printify edits reach the storefront) NON-BREAKING
 
 **Changed**

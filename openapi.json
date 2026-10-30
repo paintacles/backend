@@ -1109,6 +1109,65 @@
         }
       }
     },
+    "/api/v1/catalog/products/{product_id}/images/upload": {
+      "post": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Upload Product Image",
+        "description": "Upload a raw photo/mockup directly to a product's gallery.\nValidates untrusted bytes, deposits the original in R2, and kicks background\nWebP rendition generation.",
+        "operationId": "upload_product_image_api_v1_catalog_products__product_id__images_upload_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "product_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Product Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_upload_product_image_api_v1_catalog_products__product_id__images_upload_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImageResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/catalog/products/{product_id}/images/renditions": {
       "post": {
         "tags": [
@@ -2385,6 +2444,78 @@
         }
       }
     },
+    "/api/v1/catalog/collections/{collection_id}/images/{slot}/upload": {
+      "post": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Upload Collection Image",
+        "description": "Upload a raw image file directly for the collection's `banner` or `card`.\nValidates untrusted bytes, deposits the original in R2, and kicks background\nWebP rendition generation. Answers with the whole collection.",
+        "operationId": "upload_collection_image_api_v1_catalog_collections__collection_id__images__slot__upload_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "collection_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Collection Id"
+            }
+          },
+          {
+            "name": "slot",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "enum": [
+                "banner",
+                "card"
+              ],
+              "type": "string",
+              "title": "Slot"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_upload_collection_image_api_v1_catalog_collections__collection_id__images__slot__upload_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollectionResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/catalog/categories": {
       "get": {
         "tags": [
@@ -2598,6 +2729,68 @@
         "responses": {
           "204": {
             "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/catalog/categories/page/images/{slot}/upload": {
+      "post": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Upload Categories Page Image",
+        "description": "Upload a raw image file directly for the `banner` or `card` of the all-categories page.\nValidates untrusted bytes, deposits the original in R2, and kicks background\nWebP rendition generation.",
+        "operationId": "upload_categories_page_image_api_v1_catalog_categories_page_images__slot__upload_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "slot",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "enum": [
+                "banner",
+                "card"
+              ],
+              "type": "string",
+              "title": "Slot"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_upload_categories_page_image_api_v1_catalog_categories_page_images__slot__upload_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CategoriesPageResponse"
+                }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -3151,6 +3344,78 @@
         "responses": {
           "204": {
             "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/catalog/categories/{category_id}/images/{slot}/upload": {
+      "post": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Upload Category Image",
+        "description": "Upload a raw image file directly for the category's `banner` or `card`.\nValidates untrusted bytes, deposits the original in R2, and kicks background\nWebP rendition generation. Answers with the whole category.",
+        "operationId": "upload_category_image_api_v1_catalog_categories__category_id__images__slot__upload_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "category_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Category Id"
+            }
+          },
+          {
+            "name": "slot",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "enum": [
+                "banner",
+                "card"
+              ],
+              "type": "string",
+              "title": "Slot"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_upload_category_image_api_v1_catalog_categories__category_id__images__slot__upload_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CategoryResponse"
+                }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -17254,6 +17519,63 @@
         "title": "BirthdayMonth",
         "description": "It is the customer's birthday month."
       },
+      "Body_upload_categories_page_image_api_v1_catalog_categories_page_images__slot__upload_post": {
+        "properties": {
+          "file": {
+            "type": "string",
+            "contentMediaType": "application/octet-stream",
+            "title": "File"
+          },
+          "alt": {
+            "type": "string",
+            "title": "Alt"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file",
+          "alt"
+        ],
+        "title": "Body_upload_categories_page_image_api_v1_catalog_categories_page_images__slot__upload_post"
+      },
+      "Body_upload_category_image_api_v1_catalog_categories__category_id__images__slot__upload_post": {
+        "properties": {
+          "file": {
+            "type": "string",
+            "contentMediaType": "application/octet-stream",
+            "title": "File"
+          },
+          "alt": {
+            "type": "string",
+            "title": "Alt"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file",
+          "alt"
+        ],
+        "title": "Body_upload_category_image_api_v1_catalog_categories__category_id__images__slot__upload_post"
+      },
+      "Body_upload_collection_image_api_v1_catalog_collections__collection_id__images__slot__upload_post": {
+        "properties": {
+          "file": {
+            "type": "string",
+            "contentMediaType": "application/octet-stream",
+            "title": "File"
+          },
+          "alt": {
+            "type": "string",
+            "title": "Alt"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file",
+          "alt"
+        ],
+        "title": "Body_upload_collection_image_api_v1_catalog_collections__collection_id__images__slot__upload_post"
+      },
       "Body_upload_product_artwork_api_v1_catalog_products__product_id__artwork_post": {
         "properties": {
           "file": {
@@ -17267,6 +17589,48 @@
           "file"
         ],
         "title": "Body_upload_product_artwork_api_v1_catalog_products__product_id__artwork_post"
+      },
+      "Body_upload_product_image_api_v1_catalog_products__product_id__images_upload_post": {
+        "properties": {
+          "file": {
+            "type": "string",
+            "contentMediaType": "application/octet-stream",
+            "title": "File"
+          },
+          "alt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Alt"
+          },
+          "position": {
+            "type": "integer",
+            "title": "Position",
+            "default": 0
+          },
+          "variant_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Variant Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file"
+        ],
+        "title": "Body_upload_product_image_api_v1_catalog_products__product_id__images_upload_post"
       },
       "BulkLine": {
         "properties": {
@@ -23895,6 +24259,11 @@
             "title": "Already Queued",
             "default": 0
           },
+          "skipped_existing": {
+            "type": "integer",
+            "title": "Skipped Existing",
+            "default": 0
+          },
           "failed": {
             "items": {
               "additionalProperties": true,
@@ -23933,6 +24302,12 @@
             "type": "boolean",
             "title": "Sync Now",
             "description": "Run imports synchronously instead of queueing for the background runner.",
+            "default": false
+          },
+          "refresh_existing": {
+            "type": "boolean",
+            "title": "Refresh Existing",
+            "description": "Queue a content refresh for products already in the local catalog. When False (the default), only missing products are imported, saving compute and network requests.",
             "default": false
           }
         },
