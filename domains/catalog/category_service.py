@@ -36,6 +36,7 @@ from domains.catalog.errors import (
     ProductNotSellableError,
 )
 from domains.catalog.models import (
+    CATEGORY_IMAGE_SLOTS,
     Category,
     CategoryImage,
     CategoryPageImage,
@@ -294,12 +295,28 @@ async def set_category_image(
     """Set (or replace) one slot. Works the same while the category is hidden."""
     category = await _locked(db, category_id)
     row = await repo.get_image(db, category.id, slot)
+    old_keys = image_service.asset_keys(row) if row else []
     if row is None:
         row = CategoryImage(category_id=category.id, slot=slot, url=data.url, alt=data.alt)
     _reset_picture(row, data)
     await repository.save(db, row)
+    if old_keys:
+        await image_service.enqueue_cleanup(db, row.id, old_keys)
     await image_service.kick(db)
     return row
+
+
+async def upload_category_image(
+    db: AsyncSession, category_id: UUID, slot: str, data: bytes, alt: str
+) -> CategoryImage:
+    """Validate untrusted image bytes, store to R2, and set the category slot."""
+    alt = alt.strip()
+    if not alt or len(alt) > 255:
+        raise ValueError("alt text must be between 1 and 255 characters")
+    if slot not in CATEGORY_IMAGE_SLOTS:
+        raise ValueError(f"unknown slot: {slot}")
+    _, url = await image_service.validate_and_store_source(data)
+    return await set_category_image(db, category_id, slot, CollectionImageSet(url=url, alt=alt))
 
 
 async def remove_category_image(db: AsyncSession, category_id: UUID, slot: str) -> bool:
@@ -308,8 +325,11 @@ async def remove_category_image(db: AsyncSession, category_id: UUID, slot: str) 
     row = await repo.get_image(db, category.id, slot)
     if row is None:
         return False
+    keys = image_service.asset_keys(row)
     await db.delete(row)
     await db.flush()
+    if keys:
+        await image_service.enqueue_cleanup(db, row.id, keys)
     return True
 
 
@@ -317,20 +337,39 @@ async def set_page_image(
     db: AsyncSession, slot: str, data: CollectionImageSet
 ) -> CategoryPageImage:
     row = await repo.get_page_image(db, slot)
+    old_keys = image_service.asset_keys(row) if row else []
     if row is None:
         row = CategoryPageImage(slot=slot, url=data.url, alt=data.alt)
     _reset_picture(row, data)
     await repository.save(db, row)
+    if old_keys:
+        await image_service.enqueue_cleanup(db, row.id, old_keys)
     await image_service.kick(db)
     return row
+
+
+async def upload_page_image(
+    db: AsyncSession, slot: str, data: bytes, alt: str
+) -> CategoryPageImage:
+    """Validate untrusted image bytes, store to R2, and set the all-categories page slot."""
+    alt = alt.strip()
+    if not alt or len(alt) > 255:
+        raise ValueError("alt text must be between 1 and 255 characters")
+    if slot not in CATEGORY_IMAGE_SLOTS:
+        raise ValueError(f"unknown slot: {slot}")
+    _, url = await image_service.validate_and_store_source(data)
+    return await set_page_image(db, slot, CollectionImageSet(url=url, alt=alt))
 
 
 async def remove_page_image(db: AsyncSession, slot: str) -> bool:
     row = await repo.get_page_image(db, slot)
     if row is None:
         return False
+    keys = image_service.asset_keys(row)
     await db.delete(row)
     await db.flush()
+    if keys:
+        await image_service.enqueue_cleanup(db, row.id, keys)
     return True
 
 

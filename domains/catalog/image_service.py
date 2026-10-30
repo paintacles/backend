@@ -30,7 +30,7 @@ from domains.catalog.models import (
 from domains.catalog.schemas import _allowed_image_hosts
 from domains.ops import service as ops_service
 from shared import images, safe_fetch
-from shared.storage import r2
+from shared.storage import imageinfo, r2
 from shared.storage.errors import StorageError
 
 log = logging.getLogger("paintacles.images")
@@ -102,12 +102,13 @@ def asset_keys(
 ) -> list[str]:
     """The R2 objects this row owns, if they are ours to delete.
 
-    Only mirror copies (`printify/`) and resized copies (`renditions/`) count. External
-    source URLs and owner uploads (`artworks/`) are never the image pipeline's to remove.
+    Only mirror copies (`printify/`), uploaded sources (`uploads/catalog/`) and resized
+    copies (`renditions/`) count. External source URLs and owner uploads (`artworks/`)
+    are never the image pipeline's to remove.
     """
     keys: list[str] = []
     key = r2.key_from_public_url(row.url or "")
-    if key and key.startswith("printify/"):
+    if key and key.startswith(("printify/", "uploads/catalog/")):
         keys.append(key)
     for rendition in row.renditions or []:
         if not isinstance(rendition, dict):
@@ -183,6 +184,36 @@ async def enqueue_cleanup(
         dedupe_key=f"image-cleanup:{label}:{digest}",
         run_at=datetime.now(UTC) + timedelta(seconds=CLEANUP_GRACE_SECONDS),
     )
+
+
+async def validate_and_store_source(data: bytes) -> tuple[str, str]:
+    """Validate untrusted source image bytes and store them to R2 under an immutable key.
+
+    Enforces magic bytes, file size, dimension headers and pixel bounds before storing.
+    Returns (key, public_url).
+    """
+    if not data:
+        raise images.ImageRejected("unsupported_type", "empty file")
+    if len(data) > image_max_source_bytes():
+        raise images.ImageRejected("too_large", f"file exceeds {image_max_source_bytes()} bytes")
+    content_type = images.sniff(data)
+    if content_type is None:
+        raise images.ImageRejected("unsupported_type", "only PNG, JPEG and WebP images are allowed")
+    header = imageinfo.dimensions(
+        imageinfo.buffered(imageinfo.memory_reader(data), len(data)), len(data), content_type
+    )
+    if header is None or min(header) < 1:
+        raise images.ImageRejected("unreadable", "could not read the image dimensions")
+    if header[0] * header[1] > image_max_pixels():
+        raise images.ImageRejected(
+            "too_many_pixels", f"{header[0]}x{header[1]} pixels is over the limit"
+        )
+    ext_map = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}
+    ext = ext_map.get(content_type, "bin")
+    digest = hashlib.sha256(data).hexdigest()
+    key = f"uploads/catalog/{digest}.{ext}"
+    await r2.aput_bytes(key, data, content_type, CACHE_FOREVER)
+    return key, r2.public_url(key)
 
 
 async def fetch_source(url: str) -> bytes:

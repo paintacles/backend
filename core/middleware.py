@@ -53,10 +53,22 @@ WEBHOOK_BODY_LIMIT = 256 * 1024  # provider events; read whole to check their si
 # (catalog.router.MAX_INLINE_ARTWORK_BYTES) plus the multipart framing. Bigger files go straight
 # to storage with an upload grant.
 ARTWORK_BODY_LIMIT = 12 * 1024 * 1024
+# Direct multipart uploads of collection, category and product photos/banners:
+IMAGE_UPLOAD_BODY_LIMIT = 28 * 1024 * 1024
 
 BODY_LIMIT_RULES: tuple[tuple[re.Pattern[str], int], ...] = (
     (re.compile(r"^/api/v1/webhooks(/|$)"), WEBHOOK_BODY_LIMIT),
     (re.compile(r"^/api/v1/catalog/products/[^/]+/artwork$"), ARTWORK_BODY_LIMIT),
+    (
+        re.compile(
+            r"^/api/v1/catalog/(?:collections|categories|products)/[^/]+/images(?:/[^/]+)?/upload$"
+        ),
+        IMAGE_UPLOAD_BODY_LIMIT,
+    ),
+    (
+        re.compile(r"^/api/v1/catalog/categories/page/images/[^/]+/upload$"),
+        IMAGE_UPLOAD_BODY_LIMIT,
+    ),
 )
 
 

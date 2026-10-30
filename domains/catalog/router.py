@@ -8,11 +8,11 @@ storefront view (no provider ids, cost, safety raw, or sync internals).
 from typing import Literal, NamedTuple
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Query, Request, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, UploadFile, status
 from fastapi.encoders import jsonable_encoder
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from core.config import SUPPORTED_CURRENCIES
+from core.config import SUPPORTED_CURRENCIES, image_max_source_bytes
 from core.db import get_db
 from core.dependencies import admin_session_is_live, require_admin
 from core.errors import AppError
@@ -105,10 +105,11 @@ from domains.catalog.schemas import (
     VariantUpdate,
 )
 from domains.catalog.search_repository import InvalidFilterError, SearchFilters
-from shared import handles
+from shared import handles, images
 from shared.colour_family import FAMILIES as COLOUR_FAMILIES
 from shared.fx import FxRate
 from shared.storage import r2
+from shared.storage.errors import StorageError, StorageUnavailableError
 
 router = APIRouter(prefix="/catalog", tags=["catalog"])
 
@@ -119,6 +120,30 @@ MAX_INLINE_ARTWORK_BYTES = 10 * 1024 * 1024
 
 def _error(status_code: int, code: str, message: str) -> AppError:
     return AppError(status_code=status_code, code=code, message=message)
+
+
+async def _read_image_upload(file: UploadFile) -> bytes:
+    max_bytes = image_max_source_bytes()
+    data = await file.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise _error(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "file_too_large",
+            f"file too large: max {max_bytes} bytes",
+        )
+    return data
+
+
+def _handle_image_error(exc: Exception) -> AppError:
+    if isinstance(exc, images.ImageRejected):
+        return _error(status.HTTP_422_UNPROCESSABLE_CONTENT, "image_rejected", str(exc))
+    if isinstance(exc, (r2.StorageUnavailableError, StorageUnavailableError)):
+        return _error(status.HTTP_503_SERVICE_UNAVAILABLE, "storage_unavailable", str(exc))
+    if isinstance(exc, (r2.StorageError, StorageError)):
+        return _error(status.HTTP_422_UNPROCESSABLE_CONTENT, "image_rejected", str(exc))
+    if isinstance(exc, ValueError):
+        return _error(status.HTTP_422_UNPROCESSABLE_CONTENT, "validation_error", str(exc))
+    raise exc
 
 
 async def _optional_admin(request: Request, db: AsyncSession) -> TokenPayload | None:
@@ -674,6 +699,55 @@ async def add_image(
         product_id,
         image_id=str(image.id),
         url=image.url,
+    )
+    return image
+
+
+@router.post("/products/{product_id}/images/upload", response_model=ImageResponse, status_code=201)
+@limit("default")
+async def upload_product_image(
+    request: Request,
+    product_id: UUID,
+    file: UploadFile = File(...),
+    alt: str | None = Form(None),
+    position: int = Form(0),
+    variant_id: UUID | None = Form(None),
+    admin: Admin = Depends(current_admin),
+    db: AsyncSession = Depends(get_db),
+) -> ImageResponse:
+    """Upload a raw photo/mockup directly to a product's gallery.
+    Validates untrusted bytes, deposits the original in R2, and kicks background
+    WebP rendition generation."""
+    _ = request
+    data = await _read_image_upload(file)
+    cleaned_alt = alt.strip() if alt is not None else None
+    if cleaned_alt and len(cleaned_alt) > 255:
+        raise _error(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "validation_error",
+            "alt text cannot exceed 255 characters",
+        )
+    try:
+        image = await service.upload_product_image(
+            db, product_id, data, cleaned_alt, position, variant_id
+        )
+    except ProductNotFoundError as exc:
+        raise _error(status.HTTP_404_NOT_FOUND, "product_not_found", str(exc)) from exc
+    except ImageVariantMismatchError as exc:
+        raise _error(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "image_variant_mismatch", str(exc)
+        ) from exc
+    except Exception as exc:
+        raise _handle_image_error(exc) from exc
+    await audit.record(
+        db,
+        admin,
+        "product_image_uploaded",
+        "product",
+        product_id,
+        image_id=str(image.id),
+        url=image.url,
+        bytes=len(data),
     )
     return image
 
@@ -1283,6 +1357,49 @@ async def set_collection_image(
     return collection
 
 
+@router.post("/collections/{collection_id}/images/{slot}/upload", response_model=CollectionResponse)
+@limit("default")
+async def upload_collection_image(
+    request: Request,
+    collection_id: UUID,
+    slot: Literal["banner", "card"],
+    file: UploadFile = File(...),
+    alt: str = Form(...),
+    admin: Admin = Depends(current_admin),
+    db: AsyncSession = Depends(get_db),
+) -> CollectionResponse:
+    """Upload a raw image file directly for the collection's `banner` or `card`.
+    Validates untrusted bytes, deposits the original in R2, and kicks background
+    WebP rendition generation. Answers with the whole collection."""
+    _ = request
+    cleaned_alt = alt.strip()
+    if not cleaned_alt or len(cleaned_alt) > 255:
+        raise _error(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "validation_error",
+            "alt text must be between 1 and 255 characters",
+        )
+    data = await _read_image_upload(file)
+    try:
+        await service.upload_collection_image(db, collection_id, slot, data, cleaned_alt)
+        collection = await service.get_collection(db, collection_id)
+    except CollectionNotFoundError as exc:
+        raise _error(status.HTTP_404_NOT_FOUND, "collection_not_found", str(exc)) from exc
+    except Exception as exc:
+        raise _handle_image_error(exc) from exc
+    await audit.record(
+        db,
+        admin,
+        "collection_image_uploaded",
+        "collection",
+        collection_id,
+        slot=slot,
+        alt=cleaned_alt,
+        bytes=len(data),
+    )
+    return collection
+
+
 @router.delete("/collections/{collection_id}/images/{slot}", status_code=204)
 @limit("default")
 async def remove_collection_image(
@@ -1401,6 +1518,45 @@ async def set_categories_page_image(
     _ = request
     await category_service.set_page_image(db, slot, body)
     await audit.record(db, admin, "categories_page_image_set", "categories_page", None, slot=slot)
+    return await category_service.get_page(db)
+
+
+@router.post("/categories/page/images/{slot}/upload", response_model=CategoriesPageResponse)
+@limit("default")
+async def upload_categories_page_image(
+    request: Request,
+    slot: Literal["banner", "card"],
+    file: UploadFile = File(...),
+    alt: str = Form(...),
+    admin: Admin = Depends(current_admin),
+    db: AsyncSession = Depends(get_db),
+) -> CategoriesPageResponse:
+    """Upload a raw image file directly for the `banner` or `card` of the all-categories page.
+    Validates untrusted bytes, deposits the original in R2, and kicks background
+    WebP rendition generation."""
+    _ = request
+    cleaned_alt = alt.strip()
+    if not cleaned_alt or len(cleaned_alt) > 255:
+        raise _error(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "validation_error",
+            "alt text must be between 1 and 255 characters",
+        )
+    data = await _read_image_upload(file)
+    try:
+        await category_service.upload_page_image(db, slot, data, cleaned_alt)
+    except Exception as exc:
+        raise _handle_image_error(exc) from exc
+    await audit.record(
+        db,
+        admin,
+        "categories_page_image_uploaded",
+        "categories_page",
+        None,
+        slot=slot,
+        alt=cleaned_alt,
+        bytes=len(data),
+    )
     return await category_service.get_page(db)
 
 
@@ -1630,6 +1786,49 @@ async def set_category_image(
         raise _category_missing(exc) from exc
     await audit.record(
         db, admin, "category_image_set", "category", category_id, slot=slot, alt=body.alt
+    )
+    return category
+
+
+@router.post("/categories/{category_id}/images/{slot}/upload", response_model=CategoryResponse)
+@limit("default")
+async def upload_category_image(
+    request: Request,
+    category_id: UUID,
+    slot: Literal["banner", "card"],
+    file: UploadFile = File(...),
+    alt: str = Form(...),
+    admin: Admin = Depends(current_admin),
+    db: AsyncSession = Depends(get_db),
+) -> CategoryResponse:
+    """Upload a raw image file directly for the category's `banner` or `card`.
+    Validates untrusted bytes, deposits the original in R2, and kicks background
+    WebP rendition generation. Answers with the whole category."""
+    _ = request
+    cleaned_alt = alt.strip()
+    if not cleaned_alt or len(cleaned_alt) > 255:
+        raise _error(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "validation_error",
+            "alt text must be between 1 and 255 characters",
+        )
+    data = await _read_image_upload(file)
+    try:
+        await category_service.upload_category_image(db, category_id, slot, data, cleaned_alt)
+        category = await category_service.get_category(db, category_id)
+    except CategoryNotFoundError as exc:
+        raise _category_missing(exc) from exc
+    except Exception as exc:
+        raise _handle_image_error(exc) from exc
+    await audit.record(
+        db,
+        admin,
+        "category_image_uploaded",
+        "category",
+        category_id,
+        slot=slot,
+        alt=cleaned_alt,
+        bytes=len(data),
     )
     return category
 

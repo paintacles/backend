@@ -3216,6 +3216,74 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 | `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
 | `rate_limited` | 429 | null | `limit` | Too many requests |
 
+### POST /products/{product_id}/images/upload
+
+Admin: upload a raw image file directly to a product's gallery. The file is validated as untrusted bytes (magic bytes, size ceiling, and pixel bounds), deposited in R2 under `uploads/catalog/`, and queued for responsive WebP renditions and ThumbHash generation.
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Path parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `product_id` | UUID string | Yes | - | Identifier of the product. |
+
+Body: `multipart/form-data`
+
+| Field | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `file` | binary file | Yes | Max 25 MiB; PNG, JPEG, WebP | The raw image file to upload. |
+| `alt` | string \| null | No | Max length 255 | Alternative text for screen readers. |
+| `position` | integer | No | Min 0; Max 2147483647; Default `0` | Order among the product's images, 0 first. |
+| `variant_id` | UUID string \| null | No | - | Attach the image to one variant of this product; null for the whole product. |
+
+**Response**
+
+`201` `application/json`
+
+```json
+{
+  "id": "550e8400-e29b-41d4-a716-446655440000",
+  "product_id": "550e8400-e29b-41d4-a716-446655440000",
+  "variant_id": null,
+  "url": "https://cdn.example.com/uploads/catalog/f2894177ad934307058192da4bf240d8b7a891023464e5ab4939d127285c931b.jpg",
+  "alt": "Back angle shot",
+  "position": 0,
+  "created_at": "2026-10-20T12:00:00Z",
+  "width": null,
+  "height": null,
+  "renditions": [],
+  "thumbhash": null
+}
+```
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `201` | Created |
+| `401` | Missing, expired or invalid token |
+| `403` | Token is not an admin token, or the admin lacks the role |
+| `404` | No product with this id exists |
+| `422` | Invalid image type/dimensions, file too large, variant mismatch, or validation error |
+| `429` | Rate limit exceeded (`rate_limited`) |
+| `503` | Storage unavailable (`storage_unavailable`) |
+
+**Error Codes**
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `product_not_found` | 404 | null | - | No product with this id exists. |
+| `image_variant_mismatch` | 422 | null | - | The image is linked to a variant that does not belong to this product. |
+| `file_too_large` | 422 | null | - | The uploaded file exceeds the maximum size ceiling. |
+| `image_rejected` | 422 | null | - | The image bytes could not be decoded, have an unsupported format, or exceed pixel limits. |
+| `validation_error` | 422 | First failing field | `errors` | Form field constraint failure. |
+| `storage_unavailable` | 503 | null | - | Object storage could not be reached. |
+| `rate_limited` | 429 | null | `limit` | Too many requests. |
+
 ### POST /products/{product_id}/images/renditions
 
 Rebuild the resized copies of every image of a product (for example after changing the configured widths, or to retry images that failed).
@@ -5133,6 +5201,58 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 | `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
 | `rate_limited` | 429 | null | `limit` | Too many requests |
 
+### POST /collections/{collection_id}/images/{slot}/upload
+
+Admin: upload a raw image file directly for the collection's `banner` or `card`. Validates untrusted bytes, deposits the original in R2 under `uploads/catalog/`, and queues WebP rendition generation. Answers with the whole collection.
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Path parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `collection_id` | UUID string | Yes | - | Identifier of the collection. |
+| `slot` | enum string | Yes | One of: `banner`, `card` | `banner` (the wide picture on the collection page) or `card` (the tile on the home page and collections list). |
+
+Body: `multipart/form-data`
+
+| Field | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `file` | binary file | Yes | Max 25 MiB; PNG, JPEG, WebP | The raw image file to upload. |
+| `alt` | string | Yes | Min length 1; Max length 255 | Required alternative text for screen readers, not blank. |
+
+**Response**
+
+`200` `application/json`
+
+Answers with the updated `CollectionResponse` object.
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | Missing, expired or invalid token |
+| `403` | Token is not an admin token, or the admin lacks the role |
+| `404` | No collection with this id exists |
+| `422` | Invalid image type/dimensions, file too large, blank alt, or validation error |
+| `429` | Rate limit exceeded (`rate_limited`) |
+| `503` | Storage unavailable (`storage_unavailable`) |
+
+**Error Codes**
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `collection_not_found` | 404 | null | - | No collection with this id or handle exists. |
+| `file_too_large` | 422 | null | - | The uploaded file exceeds the maximum size ceiling. |
+| `image_rejected` | 422 | null | - | The image bytes could not be decoded, have an unsupported format, or exceed pixel limits. |
+| `validation_error` | 422 | First failing field | `errors` | Alt text is blank, too long, or field validation failed. |
+| `storage_unavailable` | 503 | null | - | Object storage could not be reached. |
+| `rate_limited` | 429 | null | `limit` | Too many requests. |
+
 ### DELETE /collections/{collection_id}/images/{slot}
 
 Clear a slot, so its fallback applies again (card: the first product's picture; banner: the card).
@@ -5405,6 +5525,55 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 |---|---|---|---|---|
 | `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
 | `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### POST /categories/page/images/{slot}/upload
+
+Admin: upload a raw image file directly for the `banner` or `card` of the all-categories page. Validates untrusted bytes, deposits the original in R2 under `uploads/catalog/`, and queues WebP rendition generation. Answers with `CategoriesPageResponse`.
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Path parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `slot` | enum string | Yes | One of: `banner`, `card` | `banner` (top of all-categories page) or `card` (its tile). |
+
+Body: `multipart/form-data`
+
+| Field | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `file` | binary file | Yes | Max 25 MiB; PNG, JPEG, WebP | The raw image file to upload. |
+| `alt` | string | Yes | Min length 1; Max length 255 | Required alternative text for screen readers, not blank. |
+
+**Response**
+
+`200` `application/json`
+
+Answers with the updated `CategoriesPageResponse` object.
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | Missing, expired or invalid token |
+| `403` | Token is not an admin token, or the admin lacks the role |
+| `422` | Invalid image type/dimensions, file too large, blank alt, or validation error |
+| `429` | Rate limit exceeded (`rate_limited`) |
+| `503` | Storage unavailable (`storage_unavailable`) |
+
+**Error Codes**
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `file_too_large` | 422 | null | - | The uploaded file exceeds the maximum size ceiling. |
+| `image_rejected` | 422 | null | - | The image bytes could not be decoded, have an unsupported format, or exceed pixel limits. |
+| `validation_error` | 422 | First failing field | `errors` | Alt text is blank, too long, or field validation failed. |
+| `storage_unavailable` | 503 | null | - | Object storage could not be reached. |
+| `rate_limited` | 429 | null | `limit` | Too many requests. |
 
 ### DELETE /categories/page/images/{slot}
 
@@ -6313,6 +6482,58 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 | `category_not_found` | 404 | null | - | No category with this id or handle exists. |
 | `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
 | `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### POST /categories/{category_id}/images/{slot}/upload
+
+Admin: upload a raw image file directly for the category's `banner` or `card`. Validates untrusted bytes, deposits the original in R2 under `uploads/catalog/`, and queues WebP rendition generation. Answers with the whole category.
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Path parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `category_id` | UUID string | Yes | - | Identifier of the category. |
+| `slot` | enum string | Yes | One of: `banner`, `card` | `banner` (its own page) or `card` (its tile). |
+
+Body: `multipart/form-data`
+
+| Field | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `file` | binary file | Yes | Max 25 MiB; PNG, JPEG, WebP | The raw image file to upload. |
+| `alt` | string | Yes | Min length 1; Max length 255 | Required alternative text for screen readers, not blank. |
+
+**Response**
+
+`200` `application/json`
+
+Answers with the updated `CategoryResponse` object.
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | Missing, expired or invalid token |
+| `403` | Token is not an admin token, or the admin lacks the role |
+| `404` | No category with this id exists |
+| `422` | Invalid image type/dimensions, file too large, blank alt, or validation error |
+| `429` | Rate limit exceeded (`rate_limited`) |
+| `503` | Storage unavailable (`storage_unavailable`) |
+
+**Error Codes**
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `category_not_found` | 404 | null | - | No category with this id or handle exists. |
+| `file_too_large` | 422 | null | - | The uploaded file exceeds the maximum size ceiling. |
+| `image_rejected` | 422 | null | - | The image bytes could not be decoded, have an unsupported format, or exceed pixel limits. |
+| `validation_error` | 422 | First failing field | `errors` | Alt text is blank, too long, or field validation failed. |
+| `storage_unavailable` | 503 | null | - | Object storage could not be reached. |
+| `rate_limited` | 429 | null | `limit` | Too many requests. |
 
 ### DELETE /categories/{category_id}/images/{slot}
 

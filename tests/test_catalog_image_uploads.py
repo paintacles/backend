@@ -1,0 +1,286 @@
+"""Direct uploads of collection, category and product photos/banners:
+Validates untrusted bytes, deposits the raw source in R2 under uploads/catalog/,
+and enqueues WebP rendition generation.
+"""
+
+import uuid
+from io import BytesIO
+
+from PIL import Image
+from sqlalchemy import select
+
+from domains.catalog import image_service, router
+from domains.catalog.models import CollectionImage, ProductImage
+from domains.ops.models import TaskOutbox
+from tests.test_catalog_audit import one
+from tests.test_catalog_collections import _collection, _product_api
+
+P = "/api/v1/catalog"
+
+
+def _jpeg_bytes(width: int = 800, height: int = 600) -> bytes:
+    buf = BytesIO()
+    Image.new("RGB", (width, height), (120, 80, 200)).save(buf, "JPEG")
+    return buf.getvalue()
+
+
+def _file_payload(data: bytes, filename: str = "test.jpg", content_type: str = "image/jpeg"):
+    return {"file": (filename, data, content_type)}
+
+
+# --- collection image uploads -----------------------------------------------------------------
+
+
+async def test_upload_collection_banner_and_card(client, admin_headers, source, stored, db):
+    coll = await _collection(client, admin_headers)
+    img_bytes = _jpeg_bytes(1200, 800)
+    files = _file_payload(img_bytes, "banner.jpg")
+    r = await client.post(
+        f"{P}/collections/{coll['id']}/images/banner/upload",
+        files=files,
+        data={"alt": "Sunset on the dunes"},
+        headers=admin_headers,
+    )
+    assert r.status_code == 200, r.text[:300]
+    body = r.json()
+    banner = body["banner"]
+    assert banner["slot"] == "banner"
+    assert banner["source"] == "own"
+    assert banner["alt"] == "Sunset on the dunes"
+    assert "uploads/catalog/" in banner["url"]
+    assert banner["renditions"] == []
+
+    # Check DB row starts in pending status
+    row = await db.scalar(
+        select(CollectionImage).where(
+            CollectionImage.collection_id == uuid.UUID(coll["id"]),
+            CollectionImage.slot == "banner",
+        )
+    )
+    assert row is not None
+    assert row.rendition_status == "pending"
+
+    # Check R2 storage got the source object
+    key = image_service.r2.key_from_public_url(banner["url"])
+    assert key in stored
+    assert stored[key][1] == "image/jpeg"
+    source.put(key, img_bytes)
+
+    # Check audit log recorded the upload
+    entry = await one(db, "collection_image_uploaded", "collection", coll["id"])
+    assert entry.admin_id is not None
+    assert entry.meta["slot"] == "banner"
+    assert entry.meta["alt"] == "Sunset on the dunes"
+    assert entry.meta["bytes"] == len(img_bytes)
+
+    # Process renditions sweep
+    outcomes = await image_service.process_pending(db)
+    assert outcomes["ready"] >= 1
+
+    # Re-fetch collection and verify renditions and thumbhash
+    refreshed = (await client.get(f"{P}/collections/{coll['id']}", headers=admin_headers)).json()
+    assert refreshed["banner"]["thumbhash"] is not None
+    assert len(refreshed["banner"]["renditions"]) > 0
+
+    await db.refresh(row)
+    assert row.rendition_status == "ready"
+
+
+async def test_collection_image_replacement_and_removal_enqueues_cleanup(
+    client, admin_headers, source, stored, db
+):
+    coll = await _collection(client, admin_headers)
+    first_bytes = _jpeg_bytes(800, 600)
+    r1 = await client.post(
+        f"{P}/collections/{coll['id']}/images/banner/upload",
+        files=_file_payload(first_bytes, "first.jpg"),
+        data={"alt": "First"},
+        headers=admin_headers,
+    )
+    assert r1.status_code == 200
+    first_key = image_service.r2.key_from_public_url(r1.json()["banner"]["url"])
+
+    # Replace with second image
+    second_bytes = _jpeg_bytes(900, 700)
+    r2 = await client.post(
+        f"{P}/collections/{coll['id']}/images/banner/upload",
+        files=_file_payload(second_bytes, "second.jpg"),
+        data={"alt": "Second"},
+        headers=admin_headers,
+    )
+    assert r2.status_code == 200
+    second_key = image_service.r2.key_from_public_url(r2.json()["banner"]["url"])
+    assert first_key != second_key
+
+    # Assert cleanup task is enqueued for first_key
+    outbox = (
+        (
+            await db.execute(
+                select(TaskOutbox).where(TaskOutbox.task_name == image_service.CLEANUP_TASK)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    all_keys = [k for row in outbox for k in row.payload.get("keys", [])]
+    assert first_key in all_keys
+
+    # Now remove the banner slot
+    del_r = await client.delete(
+        f"{P}/collections/{coll['id']}/images/banner", headers=admin_headers
+    )
+    assert del_r.status_code == 204
+
+    # Assert cleanup task is enqueued for second_key
+    outbox2 = (
+        (
+            await db.execute(
+                select(TaskOutbox).where(TaskOutbox.task_name == image_service.CLEANUP_TASK)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    all_keys2 = [k for row in outbox2 for k in row.payload.get("keys", [])]
+    assert second_key in all_keys2
+
+
+async def test_collection_upload_validates_file_and_alt(client, admin_headers, source, stored):
+    coll = await _collection(client, admin_headers)
+
+    # Empty file
+    r = await client.post(
+        f"{P}/collections/{coll['id']}/images/banner/upload",
+        files={"file": ("empty.jpg", b"", "image/jpeg")},
+        data={"alt": "Alt"},
+        headers=admin_headers,
+    )
+    assert r.status_code == 422
+    assert r.json()["error"]["code"] == "image_rejected"
+
+    # Fake file (corrupt magic bytes)
+    r = await client.post(
+        f"{P}/collections/{coll['id']}/images/banner/upload",
+        files={"file": ("fake.jpg", b"not a real image", "image/jpeg")},
+        data={"alt": "Alt"},
+        headers=admin_headers,
+    )
+    assert r.status_code == 422
+    assert r.json()["error"]["code"] == "image_rejected"
+
+    # Blank alt
+    r = await client.post(
+        f"{P}/collections/{coll['id']}/images/banner/upload",
+        files=_file_payload(_jpeg_bytes()),
+        data={"alt": "   "},
+        headers=admin_headers,
+    )
+    assert r.status_code == 422
+    assert r.json()["error"]["code"] == "validation_error"
+
+    # Alt too long
+    r = await client.post(
+        f"{P}/collections/{coll['id']}/images/banner/upload",
+        files=_file_payload(_jpeg_bytes()),
+        data={"alt": "x" * 256},
+        headers=admin_headers,
+    )
+    assert r.status_code == 422
+    assert r.json()["error"]["code"] == "validation_error"
+
+
+async def test_collection_upload_oversize_refused(
+    client, admin_headers, source, stored, monkeypatch
+):
+    monkeypatch.setattr(router, "image_max_source_bytes", lambda: 500)
+    coll = await _collection(client, admin_headers)
+    r = await client.post(
+        f"{P}/collections/{coll['id']}/images/banner/upload",
+        files=_file_payload(b"x" * 600, "large.jpg"),
+        data={"alt": "Alt"},
+        headers=admin_headers,
+    )
+    assert r.status_code == 422
+    assert r.json()["error"]["code"] == "file_too_large"
+
+
+async def test_collection_upload_auth_enforced(client, source, stored):
+    coll_id = str(uuid.uuid4())
+    # Unauthenticated
+    r = await client.post(
+        f"{P}/collections/{coll_id}/images/banner/upload",
+        files=_file_payload(_jpeg_bytes()),
+        data={"alt": "Alt"},
+    )
+    assert r.status_code == 401
+
+
+# --- category image uploads -------------------------------------------------------------------
+
+
+async def test_upload_category_and_page_images(client, admin_headers, source, stored, db):
+    # Create a category
+    created = await client.post(
+        f"{P}/categories",
+        json={"name": "Posters", "slug": f"posters-{uuid.uuid4().hex[:6]}", "words": ["poster"]},
+        headers=admin_headers,
+    )
+    assert created.status_code == 201
+    cat_id = created.json()["id"]
+
+    # Upload category banner
+    r = await client.post(
+        f"{P}/categories/{cat_id}/images/banner/upload",
+        files=_file_payload(_jpeg_bytes()),
+        data={"alt": "Posters hero"},
+        headers=admin_headers,
+    )
+    assert r.status_code == 200
+    assert r.json()["banner"]["alt"] == "Posters hero"
+    assert "uploads/catalog/" in r.json()["banner"]["url"]
+
+    # Upload all-categories page card
+    page_r = await client.post(
+        f"{P}/categories/page/images/card/upload",
+        files=_file_payload(_jpeg_bytes()),
+        data={"alt": "All categories card"},
+        headers=admin_headers,
+    )
+    assert page_r.status_code == 200
+    assert page_r.json()["card"]["alt"] == "All categories card"
+    assert "uploads/catalog/" in page_r.json()["card"]["url"]
+
+
+# --- product image uploads --------------------------------------------------------------------
+
+
+async def test_upload_product_gallery_image(client, admin_headers, source, stored, db):
+    product = await _product_api(client, admin_headers)
+    r = await client.post(
+        f"{P}/products/{product['id']}/images/upload",
+        files=_file_payload(_jpeg_bytes()),
+        data={"alt": "Back angle shot", "position": 1},
+        headers=admin_headers,
+    )
+    assert r.status_code == 201
+    image = r.json()
+    assert image["alt"] == "Back angle shot"
+    assert image["position"] == 1
+    assert "uploads/catalog/" in image["url"]
+    assert image["renditions"] == []
+
+    # Check DB row starts in pending status
+    row = await db.scalar(select(ProductImage).where(ProductImage.id == uuid.UUID(image["id"])))
+    assert row is not None
+    assert row.rendition_status == "pending"
+
+    # Variant mismatch check
+    other_var = str(uuid.uuid4())
+    r_bad = await client.post(
+        f"{P}/products/{product['id']}/images/upload",
+        files=_file_payload(_jpeg_bytes()),
+        data={"alt": "Bad variant", "variant_id": other_var},
+        headers=admin_headers,
+    )
+    assert r_bad.status_code == 422
+    assert r_bad.json()["error"]["code"] == "image_variant_mismatch"

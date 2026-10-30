@@ -47,6 +47,7 @@ from domains.catalog.errors import (
     VariantOrderMismatchError,
 )
 from domains.catalog.models import (
+    COLLECTION_IMAGE_SLOTS,
     Collection,
     CollectionExclusion,
     CollectionImage,
@@ -309,6 +310,23 @@ async def add_image(db: AsyncSession, product_id: UUID, data: ImageCreate) -> Pr
     return image
 
 
+async def upload_product_image(
+    db: AsyncSession,
+    product_id: UUID,
+    data: bytes,
+    alt: str | None = None,
+    position: int = 0,
+    variant_id: UUID | None = None,
+) -> ProductImage:
+    """Validate untrusted image bytes, store to R2, and add to the product's pictures."""
+    _, url = await image_service.validate_and_store_source(data)
+    return await add_image(
+        db,
+        product_id,
+        ImageCreate(url=url, alt=alt, position=position, variant_id=variant_id),
+    )
+
+
 async def requeue_renditions(db: AsyncSession, product_id: UUID) -> int:
     """Rebuild the resized copies of all of a product's images (404 for an unknown product)."""
     product = await get_by_id(db, product_id)
@@ -396,6 +414,7 @@ async def set_collection_image(
     cleared and rebuilt from the new source."""
     collection = await _locked_collection(db, collection_id, counts=False)
     row = await repository.get_collection_image(db, collection.id, slot)
+    old_keys = image_service.asset_keys(row) if row else []
     if row is None:
         row = CollectionImage(collection_id=collection.id, slot=slot, url=data.url, alt=data.alt)
     row.url, row.alt = data.url, data.alt
@@ -406,8 +425,23 @@ async def set_collection_image(
     row.rendition_error = None
     row.rendition_attempts = 0
     await repository.save(db, row)
+    if old_keys:
+        await image_service.enqueue_cleanup(db, row.id, old_keys)
     await image_service.kick(db)
     return row
+
+
+async def upload_collection_image(
+    db: AsyncSession, collection_id: UUID, slot: str, data: bytes, alt: str
+) -> CollectionImage:
+    """Validate untrusted image bytes, store to R2, and set the slot."""
+    alt = alt.strip()
+    if not alt or len(alt) > 255:
+        raise ValueError("alt text must be between 1 and 255 characters")
+    if slot not in COLLECTION_IMAGE_SLOTS:
+        raise ValueError(f"unknown slot: {slot}")
+    _, url = await image_service.validate_and_store_source(data)
+    return await set_collection_image(db, collection_id, slot, CollectionImageSet(url=url, alt=alt))
 
 
 async def remove_collection_image(db: AsyncSession, collection_id: UUID, slot: str) -> bool:
@@ -416,8 +450,11 @@ async def remove_collection_image(db: AsyncSession, collection_id: UUID, slot: s
     row = await repository.get_collection_image(db, collection.id, slot)
     if row is None:
         return False
+    keys = image_service.asset_keys(row)
     await db.delete(row)
     await db.flush()
+    if keys:
+        await image_service.enqueue_cleanup(db, row.id, keys)
     return True
 
 
