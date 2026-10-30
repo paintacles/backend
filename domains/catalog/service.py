@@ -319,12 +319,20 @@ async def upload_product_image(
     variant_id: UUID | None = None,
 ) -> ProductImage:
     """Validate untrusted image bytes, store to R2, and add to the product's pictures."""
+    product = await get_by_id(db, product_id)
+    if variant_id is not None and all(v.id != variant_id for v in product.variants):
+        raise ImageVariantMismatchError(variant_id)
     _, url = await image_service.validate_and_store_source(data)
-    return await add_image(
-        db,
-        product_id,
-        ImageCreate(url=url, alt=alt, position=position, variant_id=variant_id),
+    image = ProductImage(
+        product_id=product.id,
+        variant_id=variant_id,
+        url=url,
+        alt=alt,
+        position=position,
     )
+    await repository.save(db, image)
+    await image_service.kick(db)
+    return image
 
 
 async def requeue_renditions(db: AsyncSession, product_id: UUID) -> int:
@@ -440,6 +448,7 @@ async def upload_collection_image(
         raise ValueError("alt text must be between 1 and 255 characters")
     if slot not in COLLECTION_IMAGE_SLOTS:
         raise ValueError(f"unknown slot: {slot}")
+    await _locked_collection(db, collection_id, counts=False)
     _, url = await image_service.validate_and_store_source(data)
     return await set_collection_image(db, collection_id, slot, CollectionImageSet(url=url, alt=alt))
 

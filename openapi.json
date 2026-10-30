@@ -17610,6 +17610,8 @@
           },
           "position": {
             "type": "integer",
+            "maximum": 2147483647.0,
+            "minimum": 0.0,
             "title": "Position",
             "default": 0
           },

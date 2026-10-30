@@ -40,7 +40,7 @@ from domains.catalog.models import Product
 from domains.fulfillment.adapters import registry
 
 
-async def _run_dry_run() -> None:
+async def _run_dry_run(*, refresh_existing: bool = False) -> None:
     adapter = registry.get("printify")
     async with async_session_factory() as db:
         rows = (await db.execute(select(Product.id, Product.metafields))).all()
@@ -50,7 +50,9 @@ async def _run_dry_run() -> None:
             if ((m or {}).get("provider", {}) or {}).get("printify_product_id")
         }
 
-        print("Querying Printify shop catalog...")
+        print(
+            f"Querying Printify shop catalog (mode: dry run, refresh existing: {refresh_existing})..."
+        )
         discovered = 0
         to_import = []
         to_refresh = []
@@ -70,7 +72,12 @@ async def _run_dry_run() -> None:
         print(f"  - Missing from local DB (would import): {len(to_import)}")
         for pid, title in to_import:
             print(f"      • [{pid}] {title}")
-        print(f"  - Already in local DB (would refresh):  {len(to_refresh)}")
+        if refresh_existing:
+            print(f"  - Already in local DB (would refresh):  {len(to_refresh)}")
+        else:
+            print(
+                f"  - Already in local DB (would skip; pass --refresh-existing to refresh): {len(to_refresh)}"
+            )
         for pid, title in to_refresh:
             print(f"      • [{pid}] {title}")
         print("\nNo database changes were made.")
@@ -155,7 +162,7 @@ def main() -> None:
         sys.exit(1)
 
     if args.dry_run:
-        asyncio.run(_run_dry_run())
+        asyncio.run(_run_dry_run(refresh_existing=args.refresh_existing))
     else:
         sync_now = not args.queue
         asyncio.run(

@@ -315,6 +315,7 @@ async def upload_category_image(
         raise ValueError("alt text must be between 1 and 255 characters")
     if slot not in CATEGORY_IMAGE_SLOTS:
         raise ValueError(f"unknown slot: {slot}")
+    await _locked(db, category_id)
     _, url = await image_service.validate_and_store_source(data)
     return await set_category_image(db, category_id, slot, CollectionImageSet(url=url, alt=alt))
 

@@ -710,7 +710,7 @@ async def upload_product_image(
     product_id: UUID,
     file: UploadFile = File(...),
     alt: str | None = Form(None),
-    position: int = Form(0),
+    position: int = Form(0, ge=0, le=INT4_MAX),
     variant_id: UUID | None = Form(None),
     admin: Admin = Depends(current_admin),
     db: AsyncSession = Depends(get_db),
@@ -720,7 +720,7 @@ async def upload_product_image(
     WebP rendition generation."""
     _ = request
     data = await _read_image_upload(file)
-    cleaned_alt = alt.strip() if alt is not None else None
+    cleaned_alt = (alt.strip() or None) if alt is not None else None
     if cleaned_alt and len(cleaned_alt) > 255:
         raise _error(
             status.HTTP_422_UNPROCESSABLE_CONTENT,

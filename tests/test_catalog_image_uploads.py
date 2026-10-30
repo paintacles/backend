@@ -275,6 +275,7 @@ async def test_upload_product_gallery_image(client, admin_headers, source, store
     assert row.rendition_status == "pending"
 
     # Variant mismatch check
+    count_before = len(stored)
     other_var = str(uuid.uuid4())
     r_bad = await client.post(
         f"{P}/products/{product['id']}/images/upload",
@@ -284,3 +285,82 @@ async def test_upload_product_gallery_image(client, admin_headers, source, store
     )
     assert r_bad.status_code == 422
     assert r_bad.json()["error"]["code"] == "image_variant_mismatch"
+    # Ensure no orphaned object was written to R2 storage on validation failure
+    assert len(stored) == count_before
+
+
+async def test_upload_nonexistent_entity_does_not_store_to_r2(
+    client, admin_headers, source, stored
+):
+    unknown_id = str(uuid.uuid4())
+
+    # Product 404
+    r_prod = await client.post(
+        f"{P}/products/{unknown_id}/images/upload",
+        files=_file_payload(_jpeg_bytes()),
+        data={"alt": "Missing product"},
+        headers=admin_headers,
+    )
+    assert r_prod.status_code == 404
+    assert r_prod.json()["error"]["code"] == "product_not_found"
+    assert len(stored) == 0
+
+    # Collection 404
+    r_coll = await client.post(
+        f"{P}/collections/{unknown_id}/images/banner/upload",
+        files=_file_payload(_jpeg_bytes()),
+        data={"alt": "Missing collection"},
+        headers=admin_headers,
+    )
+    assert r_coll.status_code == 404
+    assert r_coll.json()["error"]["code"] == "collection_not_found"
+    assert len(stored) == 0
+
+    # Category 404
+    r_cat = await client.post(
+        f"{P}/categories/{unknown_id}/images/banner/upload",
+        files=_file_payload(_jpeg_bytes()),
+        data={"alt": "Missing category"},
+        headers=admin_headers,
+    )
+    assert r_cat.status_code == 404
+    assert r_cat.json()["error"]["code"] == "category_not_found"
+    assert len(stored) == 0
+
+
+async def test_product_upload_position_bounds_and_alt_normalization(
+    client, admin_headers, source, stored
+):
+    product = await _product_api(client, admin_headers)
+
+    # Negative position rejected before storing to R2
+    r_neg = await client.post(
+        f"{P}/products/{product['id']}/images/upload",
+        files=_file_payload(_jpeg_bytes()),
+        data={"alt": "Negative pos", "position": -1},
+        headers=admin_headers,
+    )
+    assert r_neg.status_code == 422
+    assert r_neg.json()["error"]["code"] == "validation_error"
+    assert len(stored) == 0
+
+    # Overflowing position rejected before storing to R2
+    r_overflow = await client.post(
+        f"{P}/products/{product['id']}/images/upload",
+        files=_file_payload(_jpeg_bytes()),
+        data={"alt": "Overflow pos", "position": 2147483648},
+        headers=admin_headers,
+    )
+    assert r_overflow.status_code == 422
+    assert r_overflow.json()["error"]["code"] == "validation_error"
+    assert len(stored) == 0
+
+    # Whitespace alt normalizes to None
+    r_ws = await client.post(
+        f"{P}/products/{product['id']}/images/upload",
+        files=_file_payload(_jpeg_bytes()),
+        data={"alt": "   ", "position": 0},
+        headers=admin_headers,
+    )
+    assert r_ws.status_code == 201
+    assert r_ws.json()["alt"] is None
