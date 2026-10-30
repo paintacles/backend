@@ -40,12 +40,17 @@ DB_CONNECT_ARGS: dict[str, Any] = {}
 if "sslmode=" in DATABASE_URL or "channel_binding=" in DATABASE_URL:
     # asyncpg takes `ssl`, not libpq keywords (`sslmode`, `channel_binding`)
     # — translate them here so provider URLs connect in every environment.
+    # Preserve the specific sslmode (e.g. 'require', 'prefer') if present,
+    # because passing `ssl=True` forces CERT_REQUIRED and breaks providers
+    # using self-signed or private CA chains with `sslmode=require`.
     from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
     scheme, netloc, path, query, fragment = urlsplit(DATABASE_URL)
-    params = [(k, v) for k, v in parse_qsl(query) if k not in ("sslmode", "channel_binding")]
+    parsed_params = parse_qsl(query)
+    sslmode_val = next((v for k, v in parsed_params if k == "sslmode"), None)
+    params = [(k, v) for k, v in parsed_params if k not in ("sslmode", "channel_binding")]
     DATABASE_URL = urlunsplit((scheme, netloc, path, urlencode(params), fragment))
-    DB_CONNECT_ARGS = {"ssl": True}
+    DB_CONNECT_ARGS = {"ssl": sslmode_val if sslmode_val is not None else True}
 
 
 class ConfigError(RuntimeError):
