@@ -529,8 +529,10 @@ async def printify_discover(
                             actor=actor,
                             mirror_images=mirror_images,
                         )
+                    await db.commit()
                     refreshed += 1
                 except Exception as exc:  # noqa: BLE001
+                    await db.rollback()
                     failed.append(
                         {"printify_product_id": pid, "action": "refresh", "error": str(exc)}
                     )
@@ -557,10 +559,12 @@ async def printify_discover(
                             actor=actor,
                             mirror_images=mirror_images,
                         )
-                        if product is not None:
-                            local_by_pid[pid] = product.id
+                    await db.commit()
+                    if product is not None:
+                        local_by_pid[pid] = product.id
                     imported += 1
                 except Exception as exc:  # noqa: BLE001
+                    await db.rollback()
                     failed.append(
                         {"printify_product_id": pid, "action": "import", "error": str(exc)}
                     )

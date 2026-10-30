@@ -941,3 +941,73 @@ async def price_history(
     if await repository.get_variant(db, variant_id) is None:
         raise VariantNotFoundError(variant_id)
     return await repository.list_price_changes(db, variant_id, page_size, (page - 1) * page_size)
+
+
+async def bulk_publish(
+    db: AsyncSession,
+    product_ids: list[UUID] | None = None,
+    *,
+    dry_run: bool = False,
+) -> dict:
+    """Take draft products live, one by one through the same publish checks as
+    publishing a single product. Commits per product on live runs so completed
+    products stay published even if a subsequent product fails or hits unsellable.
+    Products that fail the checks are skipped and reported with their reasons.
+    """
+    from sqlalchemy import select
+
+    query = select(Product)
+    if product_ids:
+        query = query.where(Product.id.in_(product_ids))
+    else:
+        query = query.where(Product.status == ProductStatus.DRAFT)
+    query = query.order_by(Product.created_at, Product.id)
+
+    products = (await db.execute(query)).scalars().all()
+
+    found_ids = {p.id for p in products}
+    skipped: list[dict] = []
+    if product_ids:
+        seen: set[UUID] = set()
+        for pid in product_ids:
+            if pid not in found_ids and pid not in seen:
+                seen.add(pid)
+                skipped.append(
+                    {
+                        "id": pid,
+                        "title": "Unknown product",
+                        "reasons": ["product not found"],
+                    }
+                )
+
+    published = 0
+    for product in products:
+        if product.status != ProductStatus.DRAFT:
+            skipped.append(
+                {
+                    "id": product.id,
+                    "title": product.title,
+                    "reasons": [
+                        f"product is not in draft status (current status: {product.status.value})"
+                    ],
+                }
+            )
+            continue
+
+        try:
+            if dry_run:
+                full = await get_by_id(db, product.id)
+                await _assert_sellable(db, full)
+            else:
+                async with db.begin_nested():
+                    await transition(db, product.id, ProductStatus.ACTIVE)
+                await db.commit()
+            published += 1
+        except ProductNotSellableError as exc:
+            skipped.append({"id": product.id, "title": product.title, "reasons": exc.reasons})
+        except Exception as exc:  # noqa: BLE001
+            if not dry_run:
+                await db.rollback()
+            skipped.append({"id": product.id, "title": product.title, "reasons": [str(exc)]})
+
+    return {"dry_run": dry_run, "published": published, "skipped": skipped}

@@ -2641,6 +2641,71 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 | `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
 | `rate_limited` | 429 | null | `limit` | Too many requests |
 
+### POST /products/bulk-publish
+
+Take multiple draft products live (or all draft products if `product_ids` is omitted or empty). Each product passes through the same readiness checks as publishing one product (`POST /products/{product_id}/publish`). A product that fails the checks is skipped with its reasons; valid products are committed and taken live individually. With `dry_run: true`, readiness is evaluated without saving changes.
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Body: `application/json`
+
+| Field | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `product_ids` | array of UUID string | No | Default `[]` | Products to publish. If empty or omitted, publishes all draft products. |
+| `dry_run` | boolean | No | Default `false` | Report what would be published; write nothing. |
+
+**Example**
+
+```json
+{
+  "product_ids": ["550e8400-e29b-41d4-a716-446655440000"],
+  "dry_run": false
+}
+```
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "dry_run": false,
+  "published": 1,
+  "skipped": []
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `dry_run` | boolean | Whether this was only a preview. |
+| `published` | integer | Products published (or that would be). |
+| `skipped` | array of object | Drafts that failed the publish checks. |
+| `skipped[].id` | UUID string | The product. |
+| `skipped[].title` | string | Its title. |
+| `skipped[].reasons` | array of string | What is missing, as in `product_not_sellable`. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role |
+| `422` | Request body validation error (`validation_error`) |
+| `429` | Rate limit exceeded (`rate_limited`) |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
 ### POST /products/{product_id}/publish
 
 Admin: makes a draft product live, after checking that every variant that would be sold can be fulfilled and does not lose money.

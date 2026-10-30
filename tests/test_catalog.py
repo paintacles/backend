@@ -86,3 +86,76 @@ async def test_list_paginates(client, admin_headers):
     assert r.status_code == 200
     assert set(body) == {"items", "total", "page", "page_size", "pages"}
     assert len(body["items"]) == 1 and body["total"] >= 1
+
+
+async def test_bulk_publish_products(client, admin_headers):
+    p1 = await _product(client, admin_headers, "bulk-1")
+    p2 = await _product(client, admin_headers, "bulk-2")
+    p3 = await _product(client, admin_headers, "bulk-unsellable")
+
+    # Map variants for p1 and p2 so they are sellable; leave p3 unmapped
+    await map_variant(client, admin_headers, p1["variants"][0]["id"])
+    await map_variant(client, admin_headers, p2["variants"][0]["id"])
+
+    # Dry run
+    res = await client.post(
+        "/api/v1/catalog/products/bulk-publish",
+        json={"product_ids": [p1["id"], p2["id"], p3["id"]], "dry_run": True},
+        headers=admin_headers,
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["dry_run"] is True
+    assert data["published"] == 2
+    assert len(data["skipped"]) == 1
+    assert data["skipped"][0]["id"] == p3["id"]
+
+    # Products should still be draft after dry run
+    r1 = await client.get(f"/api/v1/catalog/products/handle/{p1['handle']}", headers=admin_headers)
+    assert r1.json()["status"] == "draft"
+
+    # Live run
+    res = await client.post(
+        "/api/v1/catalog/products/bulk-publish",
+        json={"product_ids": [p1["id"], p2["id"], p3["id"]]},
+        headers=admin_headers,
+    )
+    assert res.status_code == 200, res.text
+    data = res.json()
+    assert data["dry_run"] is False
+    assert data["published"] == 2
+    assert len(data["skipped"]) == 1
+    assert data["skipped"][0]["id"] == p3["id"]
+
+    # Test missing/unknown product IDs and non-draft product in product_ids
+    unknown_id = str(uuid.uuid4())
+    res_edge = await client.post(
+        "/api/v1/catalog/products/bulk-publish",
+        json={"product_ids": [unknown_id, p1["id"]]},
+        headers=admin_headers,
+    )
+    assert res_edge.status_code == 200
+    edge_data = res_edge.json()
+    assert edge_data["published"] == 0
+    assert len(edge_data["skipped"]) == 2
+    reasons_by_id = {s["id"]: s["reasons"] for s in edge_data["skipped"]}
+    assert "product not found" in reasons_by_id[unknown_id]
+    assert any("not in draft status" in r for r in reasons_by_id[p1["id"]])
+
+    # Test omitting product_ids publishes all remaining drafts
+    # p3 is still draft and unsellable; create p4 which is sellable
+    p4 = await _product(client, admin_headers, "bulk-4")
+    await map_variant(client, admin_headers, p4["variants"][0]["id"])
+
+    res_all = await client.post(
+        "/api/v1/catalog/products/bulk-publish",
+        json={},
+        headers=admin_headers,
+    )
+    assert res_all.status_code == 200
+    all_data = res_all.json()
+    assert all_data["published"] >= 1
+    # p4 was published, p3 was skipped
+    assert any(s["id"] == p3["id"] for s in all_data["skipped"])
+    r4 = await client.get(f"/api/v1/catalog/products/handle/{p4['handle']}")
+    assert r4.status_code == 200

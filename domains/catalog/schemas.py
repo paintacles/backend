@@ -856,3 +856,22 @@ class CategoryPublishReport(BaseModel):
     dry_run: bool
     published: int
     skipped: list[SkippedProduct]
+
+
+class BulkPublishRequest(BaseModel):
+    product_ids: list[UUID] = Field(
+        default_factory=list,
+        description="List of product IDs to publish. If empty or omitted, publishes all draft products.",
+    )
+    dry_run: bool = Field(
+        default=False,
+        description="If true, tests readiness and reports outcomes without writing changes.",
+    )
+
+
+class BulkPublishReport(BaseModel):
+    """Draft products taken live through the same checks as publishing one by one."""
+
+    dry_run: bool
+    published: int
+    skipped: list[SkippedProduct]

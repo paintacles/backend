@@ -68,6 +68,8 @@ from domains.catalog.schemas import (
     INT4_MAX,
     ArchiveRequest,
     AvailableWord,
+    BulkPublishReport,
+    BulkPublishRequest,
     CategoriesPageResponse,
     CategoryCreate,
     CategoryOrder,
@@ -214,6 +216,34 @@ async def list_products(
         None if artwork is None else artwork == "present",
     )
     return PaginatedResponse.build([_view(p, is_admin, fx) for p in items], total, params)
+
+
+@router.post("/products/bulk-publish", response_model=BulkPublishReport)
+@limit("default")
+async def bulk_publish_products(
+    request: Request,
+    body: BulkPublishRequest | None = None,
+    admin: Admin = Depends(current_admin),
+    db: AsyncSession = Depends(get_db),
+) -> BulkPublishReport:
+    """Take multiple draft products live (or all drafts if product_ids is omitted or empty).
+    Each product passes through the same publish checks as publishing one by one.
+    Updates and commits each product individually so valid products go live even if
+    some fail."""
+    _ = request
+    req = body or BulkPublishRequest()
+    report = await service.bulk_publish(db, req.product_ids or None, dry_run=req.dry_run)
+    if not req.dry_run:
+        await audit.record(
+            db,
+            admin,
+            "products_bulk_published",
+            "product",
+            None,
+            published=report["published"],
+            skipped=len(report["skipped"]),
+        )
+    return BulkPublishReport(**report)
 
 
 MAX_SEARCH_TAGS = 4

@@ -188,6 +188,60 @@
         }
       }
     },
+    "/api/v1/catalog/products/bulk-publish": {
+      "post": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Bulk Publish Products",
+        "description": "Take multiple draft products live (or all drafts if product_ids is omitted or empty).\nEach product passes through the same publish checks as publishing one by one.\nUpdates and commits each product individually so valid products go live even if\nsome fail.",
+        "operationId": "bulk_publish_products_api_v1_catalog_products_bulk_publish_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/BulkPublishRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkPublishReport"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/catalog/search": {
       "get": {
         "tags": [
@@ -17242,6 +17296,54 @@
           "result"
         ],
         "title": "BulkLine"
+      },
+      "BulkPublishReport": {
+        "properties": {
+          "dry_run": {
+            "type": "boolean",
+            "title": "Dry Run"
+          },
+          "published": {
+            "type": "integer",
+            "title": "Published"
+          },
+          "skipped": {
+            "items": {
+              "$ref": "#/components/schemas/SkippedProduct"
+            },
+            "type": "array",
+            "title": "Skipped"
+          }
+        },
+        "type": "object",
+        "required": [
+          "dry_run",
+          "published",
+          "skipped"
+        ],
+        "title": "BulkPublishReport",
+        "description": "Draft products taken live through the same checks as publishing one by one."
+      },
+      "BulkPublishRequest": {
+        "properties": {
+          "product_ids": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "title": "Product Ids",
+            "description": "List of product IDs to publish. If empty or omitted, publishes all draft products."
+          },
+          "dry_run": {
+            "type": "boolean",
+            "title": "Dry Run",
+            "description": "If true, tests readiness and reports outcomes without writing changes.",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "BulkPublishRequest"
       },
       "BulkQuoteCreateRequest": {
         "properties": {
