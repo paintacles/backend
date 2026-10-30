@@ -65,6 +65,27 @@ class RefreshAllReport(BaseModel):
     not_linked: int  # products with no Printify link; nothing to refresh
 
 
+class PrintifyDiscoverRequest(ReasonedRequest):
+    mirror_images: bool = Field(
+        default=False,
+        description="Copy Printify mockups to R2 storage for newly imported products.",
+    )
+    sync_now: bool = Field(
+        default=False,
+        description="Run imports synchronously instead of queueing for the background runner.",
+    )
+
+
+class PrintifyDiscoverReport(BaseModel):
+    discovered: int  # total products found in the Printify shop
+    imported: int = 0  # new products imported immediately (when sync_now=True)
+    imported_queued: int = 0  # new products queued for import
+    refreshed: int = 0  # existing products refreshed immediately (when sync_now=True)
+    refreshed_queued: int = 0  # existing products queued for refresh
+    already_queued: int = 0  # products that already had an import or refresh task queued
+    failed: list[dict] = Field(default_factory=list)  # failures if sync_now=True
+
+
 class SyncWarningResponse(BaseModel):
     id: UUID
     kind: str  # for example highlight_removed

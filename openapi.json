@@ -11,6 +11,7 @@
           "health"
         ],
         "summary": "Health",
+        "description": "Liveness probe reporting process health.",
         "operationId": "health_health_get",
         "responses": {
           "200": {
@@ -36,6 +37,7 @@
           "health"
         ],
         "summary": "Ready",
+        "description": "Readiness probe verifying database connectivity.",
         "operationId": "ready_ready_get",
         "responses": {
           "200": {
@@ -4244,6 +4246,7 @@
           "admin-auth"
         ],
         "summary": "Me",
+        "description": "Return profile details for the currently authenticated admin account.",
         "operationId": "me_api_v1_admin_auth_me_get",
         "responses": {
           "200": {
@@ -6432,6 +6435,53 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/RefreshAllReport"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/admin/sync/printify/discover": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Printify Discover",
+        "description": "Discover all products from Printify: import missing items and refresh existing ones.",
+        "operationId": "printify_discover_api_v1_admin_sync_printify_discover_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PrintifyDiscoverRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrintifyDiscoverReport"
                 }
               }
             }
@@ -23712,6 +23762,85 @@
         "title": "PriceSpan",
         "description": "The cheapest buyable price of the lowest and highest priced matches, in minor units."
       },
+      "PrintifyDiscoverReport": {
+        "properties": {
+          "discovered": {
+            "type": "integer",
+            "title": "Discovered"
+          },
+          "imported": {
+            "type": "integer",
+            "title": "Imported",
+            "default": 0
+          },
+          "imported_queued": {
+            "type": "integer",
+            "title": "Imported Queued",
+            "default": 0
+          },
+          "refreshed": {
+            "type": "integer",
+            "title": "Refreshed",
+            "default": 0
+          },
+          "refreshed_queued": {
+            "type": "integer",
+            "title": "Refreshed Queued",
+            "default": 0
+          },
+          "already_queued": {
+            "type": "integer",
+            "title": "Already Queued",
+            "default": 0
+          },
+          "failed": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Failed"
+          }
+        },
+        "type": "object",
+        "required": [
+          "discovered"
+        ],
+        "title": "PrintifyDiscoverReport"
+      },
+      "PrintifyDiscoverRequest": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 10,
+            "title": "Reason"
+          },
+          "confirmed": {
+            "type": "boolean",
+            "title": "Confirmed",
+            "description": "Explicit second intent; must be true"
+          },
+          "mirror_images": {
+            "type": "boolean",
+            "title": "Mirror Images",
+            "description": "Copy Printify mockups to R2 storage for newly imported products.",
+            "default": false
+          },
+          "sync_now": {
+            "type": "boolean",
+            "title": "Sync Now",
+            "description": "Run imports synchronously instead of queueing for the background runner.",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "reason",
+          "confirmed"
+        ],
+        "title": "PrintifyDiscoverRequest"
+      },
       "PrintifyImportRequest": {
         "properties": {
           "reason": {
@@ -27625,6 +27754,7 @@
           "unread": {
             "type": "boolean",
             "title": "Unread",
+            "description": "Indicate whether the warning has not yet been marked as read.\n\n:return: True if read_at is None, False otherwise.",
             "readOnly": true
           }
         },

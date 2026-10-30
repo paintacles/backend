@@ -211,6 +211,58 @@ async def run_refresh_wrapper(product_id: str) -> dict:
 printify_refresh = broker.task(task_name="sync.printify_refresh")(run_refresh_wrapper)
 
 
+async def run_printify_import(
+    db: AsyncSession,
+    printify_product_id: str,
+    mirror_images: bool = False,
+    reason: str = "printify import task",
+    actor: str = "sync:discovery",
+) -> dict:
+    from domains.admin import service as admin_service
+
+    _, report = await admin_service.printify_import(
+        db,
+        printify_product_id,
+        reason=reason,
+        confirmed=True,
+        actor=actor,
+        mirror_images=mirror_images,
+    )
+    return report
+
+
+async def run_import_wrapper(
+    printify_product_id: str,
+    mirror_images: bool = False,
+    reason: str = "printify import task",
+    actor: str = "sync:discovery",
+) -> dict:
+    async with async_session_factory() as session:
+        try:
+            report = await run_printify_import(
+                session,
+                printify_product_id,
+                mirror_images=mirror_images,
+                reason=reason,
+                actor=actor,
+            )
+            await session.commit()
+            return report
+        except Exception as exc:
+            await ops_service.record_failure(
+                session,
+                "sync.printify_import",
+                printify_product_id,
+                f"{type(exc).__name__}: {exc}",
+                {"printify_product_id": printify_product_id},
+            )
+            await session.commit()
+            raise
+
+
+printify_import = broker.task(task_name="sync.printify_import")(run_import_wrapper)
+
+
 PUBLISH_ATTEMPTS = 5
 
 

@@ -32,6 +32,8 @@ from domains.admin.schemas import (
     ForceFulfillRequest,
     MarkWarningsRead,
     OverrideTotalRequest,
+    PrintifyDiscoverReport,
+    PrintifyDiscoverRequest,
     PrintifyImportRequest,
     ReasonedRequest,
     RefreshAllReport,
@@ -275,6 +277,49 @@ async def printify_refresh_all(
         db, admin, "printify_refresh_all_queued", None, None, reason=body.reason, **counts
     )
     return RefreshAllReport(**counts)
+
+
+@router.post("/sync/printify/discover", response_model=PrintifyDiscoverReport)
+@limit("default")
+async def printify_discover(
+    request: Request,
+    body: PrintifyDiscoverRequest,
+    admin: Admin = Depends(current_admin),
+    db: AsyncSession = Depends(get_db),
+) -> PrintifyDiscoverReport:
+    """Discover all products from Printify: import missing items and refresh existing ones."""
+    _ = request
+    try:
+        report = await service.printify_discover(
+            db,
+            body.reason,
+            body.confirmed,
+            actor=f"admin:{admin.id}",
+            mirror_images=body.mirror_images,
+            sync_now=body.sync_now,
+        )
+    except UnconfirmedError as exc:
+        raise AppError(status.HTTP_422_UNPROCESSABLE_CONTENT, "unconfirmed", str(exc)) from exc
+    except RuntimeError as exc:
+        raise AppError(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "provider_unconfigured", str(exc)
+        ) from exc
+    await audit.record(
+        db,
+        admin,
+        "printify_discovered",
+        None,
+        None,
+        reason=body.reason,
+        discovered=report["discovered"],
+        imported=report["imported"],
+        imported_queued=report["imported_queued"],
+        refreshed=report["refreshed"],
+        refreshed_queued=report["refreshed_queued"],
+        already_queued=report["already_queued"],
+        sync_now=body.sync_now,
+    )
+    return PrintifyDiscoverReport(**report)
 
 
 @router.post("/sync/printify/products/{product_id}/availability", response_model=SyncReport)

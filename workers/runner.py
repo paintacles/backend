@@ -16,6 +16,7 @@ from workers.tasks.sync import (
     run_image_cleanup,
     run_image_renditions,
     run_printify_availability_sweep,
+    run_printify_import,
     run_printify_publish,
     run_printify_shipping_sync,
     run_reconcile_fulfillments,
@@ -26,6 +27,7 @@ _LOCAL = {
     "notify.send_email",
     "sync.reconcile_fulfillments",
     "sync.printify_availability",
+    "sync.printify_import",
     "sync.printify_refresh",
     "sync.printify_publish",
     "sync.printify_shipping",
@@ -87,6 +89,8 @@ async def run_pulled(db: AsyncSession, worker_id: str, limit: int = 10) -> dict:
                 await run_image_cleanup(db, **row.payload)
             elif row.task_name == "sync.printify_publish":
                 await run_printify_publish(db, **row.payload)
+            elif row.task_name == "sync.printify_import":
+                await run_printify_import(db, **row.payload)
             else:
                 await _run_printify_refresh(db, row.payload)
             await ops_service.complete(db, row.id, ok=True)

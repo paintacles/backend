@@ -17,6 +17,7 @@ to None: recorded, never transitioned.
 
 import hashlib
 import hmac
+from collections.abc import AsyncIterator
 
 import httpx2
 
@@ -358,6 +359,24 @@ class PrintifyAdapter:
         )
         data = response.json()
         return data if isinstance(data, dict) else {}
+
+    async def iter_shop_products(self, *, limit: int = 50) -> AsyncIterator[dict]:
+        """Yield each product dictionary across all pages from the shop catalog."""
+        page = 1
+        while True:
+            payload = await self.list_shop_products(page=page, limit=limit)
+            items = payload.get("data") if isinstance(payload, dict) else payload
+            if not isinstance(items, list) or not items:
+                break
+            for item in items:
+                if isinstance(item, dict):
+                    yield item
+            last_page = payload.get("last_page") if isinstance(payload, dict) else None
+            if isinstance(last_page, int) and page >= last_page:
+                break
+            if len(items) < limit:
+                break
+            page += 1
 
     async def get_shop_product(self, *, printify_product_id: str) -> dict:
         response = await call(

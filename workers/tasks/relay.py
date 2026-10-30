@@ -14,6 +14,7 @@ _TASKS = {
     "notify.send_email": "notify.send_email",
     "sync.reconcile_fulfillments": "sync.reconcile_fulfillments",
     "sync.printify_availability": "sync.printify_availability",
+    "sync.printify_import": "sync.printify_import",
     "sync.printify_refresh": "sync.printify_refresh",
     "sync.printify_publish": "sync.printify_publish",
     "sync.printify_shipping": "sync.printify_shipping",

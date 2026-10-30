@@ -14,7 +14,7 @@ All routes in this document are relative to this base unless a path starts with 
 
 ## Authentication
 
-28 route(s) need an admin access token (from `POST /api/v1/admin/auth/login`). Admin requests can also be refused by the network allowlist.
+29 route(s) need an admin access token (from `POST /api/v1/admin/auth/login`). Admin requests can also be refused by the network allowlist.
 
 Every route states its requirement in its **Access** line. A missing, expired or invalid token returns `401`; a valid token of the wrong kind returns `403 forbidden_role`. Codes are listed under Domain-Wide Codes.
 
@@ -1695,6 +1695,84 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 **Notes**
 
 A refresh that finds nothing changed writes nothing, so running this twice is cheap. A product whose refresh fails does not stop the others; its failure is recorded for an operator.
+
+### POST /sync/printify/discover
+
+Discover all products from Printify: import missing products into the local catalog and refresh existing ones. Useful after clearing the database or during initial setup.
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Body: `application/json`
+
+| Field | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `reason` | string | Yes | Min length 10; Max length 1000 | Why the discovery is being run. Audited. |
+| `confirmed` | boolean | Yes | - | Explicit second intent; must be true |
+| `mirror_images` | boolean | No | Default `false` | Copy Printify mockups to our storage for new products (slow). |
+| `sync_now` | boolean | No | Default `false` | Run imports inline rather than queueing in the outbox. |
+
+**Example**
+
+```json
+{
+  "reason": "Initial catalog discovery after clearing DB",
+  "confirmed": true,
+  "mirror_images": false,
+  "sync_now": false
+}
+```
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "discovered": 25,
+  "imported": 0,
+  "imported_queued": 20,
+  "refreshed": 0,
+  "refreshed_queued": 5,
+  "already_queued": 0,
+  "failed": []
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `discovered` | integer | Total products discovered across all pages in the Printify shop. |
+| `imported` | integer | Products imported immediately (when `sync_now: true`). |
+| `imported_queued` | integer | Products queued for outbox import. |
+| `refreshed` | integer | Existing products refreshed immediately (when `sync_now: true`). |
+| `refreshed_queued` | integer | Existing products queued for outbox refresh. |
+| `already_queued` | integer | Products that already had an import or refresh task pending. |
+| `failed` | array of object | Failures during inline execution (`sync_now: true`). |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `422` | `confirmed` was not `true`, or the `reason` is too short |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+| `503` | The provider's secret or credentials are not configured on the server |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `unconfirmed` | 422 | null | - | `confirmed` was not `true`, or the `reason` is too short. Unsafe actions need an explicit second intent. |
+| `provider_unconfigured` | 503 | null | - | The provider's secret or credentials are not configured on the server (fail closed). |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
 
 ### POST /sync/printify/products/{product_id}/availability
 

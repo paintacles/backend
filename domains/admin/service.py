@@ -474,6 +474,124 @@ async def printify_refresh_all(
     return {"queued": queued, "already_queued": already, "not_linked": not_linked}
 
 
+async def printify_discover(
+    db: AsyncSession,
+    reason: str,
+    confirmed: bool,
+    actor: str,
+    *,
+    mirror_images: bool = False,
+    sync_now: bool = False,
+) -> dict:
+    """Discover all products from Printify: import missing products and refresh existing ones.
+
+    If sync_now is True, imports and refreshes run inline (suitable for CLI or immediate recovery).
+    If sync_now is False, missing items are queued as `sync.printify_import` and existing ones as
+    `sync.printify_refresh`, returning immediate counts for the admin UI.
+    """
+    from domains.fulfillment.adapters import registry
+    from domains.ops import service as ops_service
+
+    _need_confirmation(confirmed)
+
+    adapter = registry.get("printify")
+    rows = (await db.execute(select(Product.id, Product.metafields))).all()
+    local_by_pid: dict[str, UUID] = {}
+    for product_id, metafields in rows:
+        pid = ((metafields or {}).get("provider", {}) or {}).get("printify_product_id")
+        if pid:
+            local_by_pid[str(pid)] = product_id
+
+    discovered = 0
+    imported = 0
+    imported_queued = 0
+    refreshed = 0
+    refreshed_queued = 0
+    already_queued = 0
+    failed: list[dict] = []
+
+    async for item in adapter.iter_shop_products(limit=50):
+        discovered += 1
+        pid = str(item.get("id", ""))
+        if not pid:
+            continue
+
+        if pid in local_by_pid:
+            product_id = local_by_pid[pid]
+            if sync_now:
+                try:
+                    async with db.begin_nested():
+                        await printify_refresh(
+                            db,
+                            product_id,
+                            reason=reason,
+                            confirmed=True,
+                            actor=actor,
+                            mirror_images=mirror_images,
+                        )
+                    refreshed += 1
+                except Exception as exc:  # noqa: BLE001
+                    failed.append(
+                        {"printify_product_id": pid, "action": "refresh", "error": str(exc)}
+                    )
+            else:
+                row = await ops_service.enqueue_once(
+                    db,
+                    "sync.printify_refresh",
+                    {"product_id": str(product_id)},
+                    dedupe_key=f"printify-refresh:{pid}",
+                )
+                if row is None:
+                    already_queued += 1
+                else:
+                    refreshed_queued += 1
+        else:
+            if sync_now:
+                try:
+                    async with db.begin_nested():
+                        product, _ = await printify_import(
+                            db,
+                            pid,
+                            reason=reason,
+                            confirmed=True,
+                            actor=actor,
+                            mirror_images=mirror_images,
+                        )
+                        if product is not None:
+                            local_by_pid[pid] = product.id
+                    imported += 1
+                except Exception as exc:  # noqa: BLE001
+                    failed.append(
+                        {"printify_product_id": pid, "action": "import", "error": str(exc)}
+                    )
+            else:
+                row = await ops_service.enqueue_once(
+                    db,
+                    "sync.printify_import",
+                    {
+                        "printify_product_id": pid,
+                        "mirror_images": mirror_images,
+                        "reason": reason,
+                        "actor": actor,
+                    },
+                    dedupe_key=f"printify-import:{pid}",
+                )
+                if row is None:
+                    already_queued += 1
+                else:
+                    imported_queued += 1
+
+    return {
+        "discovered": discovered,
+        "imported": imported,
+        "imported_queued": imported_queued,
+        "refreshed": refreshed,
+        "refreshed_queued": refreshed_queued,
+        "already_queued": already_queued,
+        "failed": failed,
+    }
+
+
 async def printify_availability(
     db: AsyncSession, product_id: UUID, reason: str, confirmed: bool, actor: str
 ) -> tuple[Product, dict]:
