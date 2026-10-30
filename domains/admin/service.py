@@ -482,12 +482,15 @@ async def printify_discover(
     *,
     mirror_images: bool = False,
     sync_now: bool = False,
+    refresh_existing: bool = False,
 ) -> dict:
-    """Discover all products from Printify: import missing products and refresh existing ones.
+    """Discover products from Printify: import missing products and optionally refresh existing ones.
 
+    If refresh_existing is False (the default), existing products in the local catalog are skipped,
+    avoiding redundant network I/O and worker tasks.
     If sync_now is True, imports and refreshes run inline (suitable for CLI or immediate recovery).
-    If sync_now is False, missing items are queued as `sync.printify_import` and existing ones as
-    `sync.printify_refresh`, returning immediate counts for the admin UI.
+    If sync_now is False, missing items are queued as `sync.printify_import` and existing ones (when
+    refresh_existing is True) as `sync.printify_refresh`, returning immediate counts for the admin UI.
     """
     from domains.fulfillment.adapters import registry
     from domains.ops import service as ops_service
@@ -508,6 +511,7 @@ async def printify_discover(
     refreshed = 0
     refreshed_queued = 0
     already_queued = 0
+    skipped_existing = 0
     failed: list[dict] = []
 
     async for item in adapter.iter_shop_products(limit=50):
@@ -517,6 +521,9 @@ async def printify_discover(
             continue
 
         if pid in local_by_pid:
+            if not refresh_existing:
+                skipped_existing += 1
+                continue
             product_id = local_by_pid[pid]
             if sync_now:
                 try:
@@ -592,6 +599,7 @@ async def printify_discover(
         "refreshed": refreshed,
         "refreshed_queued": refreshed_queued,
         "already_queued": already_queued,
+        "skipped_existing": skipped_existing,
         "failed": failed,
     }
 

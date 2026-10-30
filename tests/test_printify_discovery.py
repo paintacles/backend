@@ -73,8 +73,8 @@ async def test_discover_missing_products_when_db_empty(client, admin_headers, mo
     assert outbox_rows[1].payload["printify_product_id"] == "printify_prod_2"
 
 
-async def test_discover_routes_existing_products_to_refresh(client, admin_headers, mock_shop, db):
-    """Products already in the local DB are routed to refresh, missing ones to import."""
+async def test_discover_skips_existing_products_by_default(client, admin_headers, mock_shop, db):
+    """By default, products already in the local DB are skipped to save compute/bandwidth."""
     existing = Product(
         id=uuid4(),
         title="Existing Spring Poster",
@@ -85,7 +85,35 @@ async def test_discover_routes_existing_products_to_refresh(client, admin_header
     await db.commit()
 
     url = "/api/v1/admin/sync/printify/discover"
-    body = {"reason": "Reconcile catalog against Printify", "confirmed": True}
+    body = {"reason": "Discover only missing products", "confirmed": True}
+
+    res = await client.post(url, json=body, headers=admin_headers)
+    assert res.status_code == 200, res.text
+    data = res.json()
+    assert data["discovered"] == 2
+    assert data["imported_queued"] == 1  # prod_2
+    assert data["refreshed_queued"] == 0  # prod_1 skipped
+    assert data["skipped_existing"] == 1
+    assert data["already_queued"] == 0
+
+
+async def test_discover_routes_existing_products_to_refresh(client, admin_headers, mock_shop, db):
+    """When refresh_existing=True, products already in the local DB are routed to refresh."""
+    existing = Product(
+        id=uuid4(),
+        title="Existing Spring Poster",
+        slug="existing-spring-poster",
+        metafields={"provider": {"printify_product_id": "printify_prod_1"}},
+    )
+    db.add(existing)
+    await db.commit()
+
+    url = "/api/v1/admin/sync/printify/discover"
+    body = {
+        "reason": "Reconcile catalog against Printify",
+        "confirmed": True,
+        "refresh_existing": True,
+    }
 
     res = await client.post(url, json=body, headers=admin_headers)
     assert res.status_code == 200, res.text
@@ -93,6 +121,7 @@ async def test_discover_routes_existing_products_to_refresh(client, admin_header
     assert data["discovered"] == 2
     assert data["imported_queued"] == 1  # prod_2
     assert data["refreshed_queued"] == 1  # prod_1
+    assert data["skipped_existing"] == 0
     assert data["already_queued"] == 0
 
     # Calling a second time leaves already-queued items intact
@@ -187,7 +216,12 @@ async def test_discover_sync_now_updates_local_cache(client, admin_headers, monk
     monkeypatch.setattr(registry, "get", lambda name: stub if name == "printify" else None)
 
     url = "/api/v1/admin/sync/printify/discover"
-    body = {"reason": "Test duplicate handling inline", "confirmed": True, "sync_now": True}
+    body = {
+        "reason": "Test duplicate handling inline",
+        "confirmed": True,
+        "sync_now": True,
+        "refresh_existing": True,
+    }
 
     res = await client.post(url, json=body, headers=admin_headers)
     assert res.status_code == 200, res.text

@@ -76,10 +76,16 @@ async def _run_dry_run() -> None:
         print("\nNo database changes were made.")
 
 
-async def _run_sync(sync_now: bool, mirror_images: bool, reason: str) -> None:
+async def _run_sync(
+    sync_now: bool,
+    mirror_images: bool,
+    reason: str,
+    *,
+    refresh_existing: bool = False,
+) -> None:
     async with async_session_factory() as db:
         print(
-            f"Starting catalog discovery (mode: {'sync inline' if sync_now else 'queue outbox'})..."
+            f"Starting catalog discovery (mode: {'sync inline' if sync_now else 'queue outbox'}, refresh existing: {refresh_existing})..."
         )
         report = await admin_service.printify_discover(
             db,
@@ -88,6 +94,7 @@ async def _run_sync(sync_now: bool, mirror_images: bool, reason: str) -> None:
             actor="cli:sync_printify_catalog",
             mirror_images=mirror_images,
             sync_now=sync_now,
+            refresh_existing=refresh_existing,
         )
         await db.commit()
 
@@ -100,6 +107,8 @@ async def _run_sync(sync_now: bool, mirror_images: bool, reason: str) -> None:
             print(f"  • Queued for import:    {report['imported_queued']}")
             print(f"  • Queued for refresh:   {report['refreshed_queued']}")
             print(f"  • Already queued:       {report['already_queued']}")
+        if report.get("skipped_existing"):
+            print(f"  • Skipped existing:     {report['skipped_existing']}")
 
         if report.get("failed"):
             print(f"\n[WARNING] {len(report['failed'])} product(s) failed:")
@@ -129,6 +138,11 @@ def main() -> None:
         help="Mirror product mockup images into R2 storage.",
     )
     parser.add_argument(
+        "--refresh-existing",
+        action="store_true",
+        help="Also refresh products already present in the catalog.",
+    )
+    parser.add_argument(
         "--reason",
         default="CLI catalog discovery sync",
         help="Audit reason for the discovery sync (minimum 10 characters).",
@@ -145,7 +159,12 @@ def main() -> None:
     else:
         sync_now = not args.queue
         asyncio.run(
-            _run_sync(sync_now=sync_now, mirror_images=args.mirror_images, reason=args.reason)
+            _run_sync(
+                sync_now=sync_now,
+                mirror_images=args.mirror_images,
+                reason=args.reason,
+                refresh_existing=args.refresh_existing,
+            )
         )
 
 

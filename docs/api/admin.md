@@ -1698,7 +1698,7 @@ A refresh that finds nothing changed writes nothing, so running this twice is ch
 
 ### POST /sync/printify/discover
 
-Discover all products from Printify: import missing products into the local catalog and refresh existing ones. Useful after clearing the database or during initial setup.
+Discover all products from Printify: import missing products into the local catalog, and optionally refresh existing ones. By default, existing products are skipped to avoid redundant compute, worker queue load, and external Printify API requests.
 
 **Access:** Admin Bearer token (any role)  
 **Rate limit:** `200/minute`
@@ -1713,15 +1713,17 @@ Body: `application/json`
 | `confirmed` | boolean | Yes | - | Explicit second intent; must be true |
 | `mirror_images` | boolean | No | Default `false` | Copy Printify mockups to our storage for new products (slow). |
 | `sync_now` | boolean | No | Default `false` | Run imports inline rather than queueing in the outbox. |
+| `refresh_existing` | boolean | No | Default `false` | If true, also queue refreshes for products already in the local catalog. When false (default), existing products are skipped. |
 
 **Example**
 
 ```json
 {
-  "reason": "Initial catalog discovery after clearing DB",
+  "reason": "Discover and import newly published products",
   "confirmed": true,
   "mirror_images": false,
-  "sync_now": false
+  "sync_now": false,
+  "refresh_existing": false
 }
 ```
 
@@ -1733,10 +1735,11 @@ Body: `application/json`
 {
   "discovered": 25,
   "imported": 0,
-  "imported_queued": 20,
+  "imported_queued": 5,
   "refreshed": 0,
-  "refreshed_queued": 5,
+  "refreshed_queued": 0,
   "already_queued": 0,
+  "skipped_existing": 20,
   "failed": []
 }
 ```
@@ -1749,6 +1752,7 @@ Body: `application/json`
 | `refreshed` | integer | Existing products refreshed immediately (when `sync_now: true`). |
 | `refreshed_queued` | integer | Existing products queued for outbox refresh. |
 | `already_queued` | integer | Products that already had an import or refresh task pending. |
+| `skipped_existing` | integer | Products already in the catalog skipped when `refresh_existing: false`. |
 | `failed` | array of object | Failures during inline execution (`sync_now: true`). |
 
 **Status Codes**

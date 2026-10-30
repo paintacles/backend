@@ -74,6 +74,10 @@ class PrintifyDiscoverRequest(ReasonedRequest):
         default=False,
         description="Run imports synchronously instead of queueing for the background runner.",
     )
+    refresh_existing: bool = Field(
+        default=False,
+        description="Queue a content refresh for products already in the local catalog. When False (the default), only missing products are imported, saving compute and network requests.",
+    )
 
 
 class PrintifyDiscoverReport(BaseModel):
@@ -83,6 +87,7 @@ class PrintifyDiscoverReport(BaseModel):
     refreshed: int = 0  # existing products refreshed immediately (when sync_now=True)
     refreshed_queued: int = 0  # existing products queued for refresh
     already_queued: int = 0  # products that already had an import or refresh task queued
+    skipped_existing: int = 0  # existing products skipped when refresh_existing=False
     failed: list[dict] = Field(default_factory=list)  # failures if sync_now=True
 
 

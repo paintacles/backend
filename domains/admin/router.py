@@ -297,6 +297,7 @@ async def printify_discover(
             actor=f"admin:{admin.id}",
             mirror_images=body.mirror_images,
             sync_now=body.sync_now,
+            refresh_existing=body.refresh_existing,
         )
     except UnconfirmedError as exc:
         raise AppError(status.HTTP_422_UNPROCESSABLE_CONTENT, "unconfirmed", str(exc)) from exc
@@ -317,6 +318,8 @@ async def printify_discover(
         refreshed=report["refreshed"],
         refreshed_queued=report["refreshed_queued"],
         already_queued=report["already_queued"],
+        skipped_existing=report["skipped_existing"],
+        refresh_existing=body.refresh_existing,
         sync_now=body.sync_now,
     )
     return PrintifyDiscoverReport(**report)
