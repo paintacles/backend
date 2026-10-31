@@ -170,7 +170,7 @@ relies on it to refuse a file swapped after it was checked.
 
 **Resized images.** Product images are resized to WebP at `IMAGE_RENDITION_WIDTHS` (default
 `320,640,1024,1600`) by a worker and stored in R2 (needs `R2_*` and `R2_PUBLIC_BASE`). `IMAGE_MAX_SOURCE_BYTES`
-(25 MiB) and `IMAGE_MAX_PIXELS` (60 million) bound what is fetched and decoded. Put Printify's mockup host in
+(25 MiB) and `IMAGE_MAX_PIXELS` (20 million) bound what is fetched and decoded. Put Printify's mockup host in
 `IMAGE_HOST_ALLOWLIST`, or imported mockups are not resized. Pillow is a runtime dependency.
 
 **Artwork and images.** `ARTWORK_MIN_PIXELS` (default 1000) and

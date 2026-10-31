@@ -747,7 +747,7 @@ def image_max_pixels() -> int:
 
     :return: Maximum decoded pixel count.
     """
-    return _env_int("IMAGE_MAX_PIXELS", 60_000_000, 1_000_000, 400_000_000)
+    return _env_int("IMAGE_MAX_PIXELS", 20_000_000, 1_000_000, 400_000_000)
 
 
 def fx_max_age_hours() -> int:
