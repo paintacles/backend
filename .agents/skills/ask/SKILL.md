@@ -1,6 +1,7 @@
 ---
 name: ask
-description: Deep, rigorous codebase explanation and technical investigation. Answers code, architecture, and behavior questions using 3 distinct modalities: (1) ASD-STE100 (Simplified Technical English, default), (2) Mermaid architectural diagrams, or (3) self-contained interactive HTML reports written to untracked scratch files. Enforces zero surface-level answers through mandatory call-chain tracing, exact line citations, failure-mode analysis, and invariants.
+description: >-
+  Deep, rigorous codebase explanation and technical investigation. Answers code, architecture, and behavior questions using 3 distinct modalities: (1) ASD-STE100 (Simplified Technical English, default), (2) Mermaid architectural diagrams, or (3) self-contained interactive HTML reports written to untracked scratch files. Enforces zero surface-level answers through mandatory call-chain tracing, exact line citations, failure-mode analysis, and invariants.
 ---
 
 # Ask Skill: Deep Codebase Investigation & Explanation
