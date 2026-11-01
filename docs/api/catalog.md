@@ -2706,6 +2706,72 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 | `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
 | `rate_limited` | 429 | null | `limit` | Too many requests |
 
+### POST /products/bulk/channels
+
+Bulk update an external distribution channel publishing flag (e.g. `pinterest`, `google`) across multiple products. Updates `Product.metafields["channels"][channel]` atomically without mutating other metafield keys.
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Body: `application/json`
+
+| Field | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `product_ids` | array of UUID string | Yes | Min 1, Max 500 | Product IDs to update. |
+| `channel` | string | Yes | 1 to 64 chars | Distribution channel name (e.g. `"pinterest"`). |
+| `enabled` | boolean | Yes | - | Whether publishing to this channel is enabled. |
+
+**Example**
+
+```json
+{
+  "product_ids": ["550e8400-e29b-41d4-a716-446655440000"],
+  "channel": "pinterest",
+  "enabled": true
+}
+```
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "channel": "pinterest",
+  "enabled": true,
+  "updated": 1,
+  "skipped": []
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `channel` | string | Channel that was modified. |
+| `enabled` | boolean | New flag value. |
+| `updated` | integer | Number of products successfully updated. |
+| `skipped` | array of UUID string | Product IDs that could not be found. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role |
+| `422` | Request body validation error (`validation_error`) |
+| `429` | Rate limit exceeded (`rate_limited`) |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
 ### POST /products/{product_id}/publish
 
 Admin: makes a draft product live, after checking that every variant that would be sold can be fulfilled and does not lose money.

@@ -68,6 +68,8 @@ from domains.catalog.schemas import (
     INT4_MAX,
     ArchiveRequest,
     AvailableWord,
+    BulkChannelUpdateReport,
+    BulkChannelUpdateRequest,
     BulkPublishReport,
     BulkPublishRequest,
     CategoriesPageResponse,
@@ -269,6 +271,31 @@ async def bulk_publish_products(
             skipped=len(report["skipped"]),
         )
     return BulkPublishReport(**report)
+
+
+@router.post("/products/bulk/channels", response_model=BulkChannelUpdateReport)
+@limit("default")
+async def bulk_set_channel_publishing(
+    request: Request,
+    body: BulkChannelUpdateRequest,
+    admin: Admin = Depends(current_admin),
+    db: AsyncSession = Depends(get_db),
+) -> BulkChannelUpdateReport:
+    """Set external channel publishing flag across multiple products."""
+    _ = request
+    report = await service.bulk_set_channel(db, body.product_ids, body.channel, body.enabled)
+    await audit.record(
+        db,
+        admin,
+        "products_channel_updated",
+        "product",
+        None,
+        channel=body.channel,
+        enabled=body.enabled,
+        updated=report["updated"],
+        skipped=len(report["skipped"]),
+    )
+    return BulkChannelUpdateReport(**report)
 
 
 MAX_SEARCH_TAGS = 4

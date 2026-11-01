@@ -1057,3 +1057,48 @@ async def bulk_publish(
             skipped.append({"id": product.id, "title": product.title, "reasons": [str(exc)]})
 
     return {"dry_run": dry_run, "published": published, "skipped": skipped}
+
+
+async def bulk_set_channel(
+    db: AsyncSession,
+    product_ids: list[UUID],
+    channel: str,
+    enabled: bool,
+) -> dict:
+    """Set external channel publishing flag across multiple products in an atomic batch.
+
+    Updates each product's metafields["channels"][channel] without disturbing any other
+    metafields. Unknown product IDs are reported in skipped.
+    """
+    from sqlalchemy import select
+
+    unique_ids = list(dict.fromkeys(product_ids))
+    stmt = (
+        select(Product)
+        .where(Product.id.in_(unique_ids))
+        .order_by(Product.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    products = list((await db.execute(stmt)).scalars().all())
+    found_ids = {p.id for p in products}
+    skipped = [pid for pid in unique_ids if pid not in found_ids]
+
+    updated = 0
+    for product in products:
+        current_meta = dict(product.metafields or {})
+        channels = dict(current_meta.get("channels") or {})
+        channels[channel] = enabled
+        current_meta["channels"] = channels
+        product.metafields = current_meta
+        updated += 1
+
+    if updated:
+        await db.flush()
+
+    return {
+        "channel": channel,
+        "enabled": enabled,
+        "updated": updated,
+        "skipped": skipped,
+    }

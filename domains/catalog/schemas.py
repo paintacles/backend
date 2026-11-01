@@ -68,6 +68,13 @@ def check_metafields(value: dict | None) -> dict | None:
         raise ValueError(f"reserved metafield keys are sync-owned: {reserved}")
     if _json_size(value) > MAX_METAFIELDS_BYTES:
         raise ValueError(f"metafields exceed {MAX_METAFIELDS_BYTES} bytes")
+    if "channels" in value:
+        channels_val = value["channels"]
+        if not isinstance(channels_val, dict):
+            raise TypeError("metafields.channels must be an object")
+        for k, v in channels_val.items():
+            if not isinstance(v, bool):
+                raise TypeError(f"metafields.channels.{k} must be a boolean")
     return value
 
 
@@ -875,3 +882,33 @@ class BulkPublishReport(BaseModel):
     dry_run: bool
     published: int
     skipped: list[SkippedProduct]
+
+
+class BulkChannelUpdateRequest(BaseModel):
+    """Request to update a channel's publishing flag across multiple products."""
+
+    product_ids: list[UUID] = Field(
+        ...,
+        min_length=1,
+        max_length=500,
+        description="List of product IDs to enable or disable for the given channel.",
+    )
+    channel: str = Field(
+        ...,
+        min_length=1,
+        max_length=64,
+        description="Channel identifier (e.g. 'pinterest', 'google').",
+    )
+    enabled: bool = Field(
+        ...,
+        description="Whether publishing to this channel is enabled for the specified products.",
+    )
+
+
+class BulkChannelUpdateReport(BaseModel):
+    """Result report of bulk channel update."""
+
+    channel: str
+    enabled: bool
+    updated: int
+    skipped: list[UUID]

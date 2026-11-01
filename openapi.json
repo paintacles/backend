@@ -242,6 +242,53 @@
         ]
       }
     },
+    "/api/v1/catalog/products/bulk/channels": {
+      "post": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Bulk Set Channel Publishing",
+        "description": "Set external channel publishing flag across multiple products.",
+        "operationId": "bulk_set_channel_publishing_api_v1_catalog_products_bulk_channels_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkChannelUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkChannelUpdateReport"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/catalog/search": {
       "get": {
         "tags": [
@@ -13512,6 +13559,24 @@
         ]
       }
     },
+    "/api/v1/integrations/pinterest/feed.xml": {
+      "get": {
+        "tags": [
+          "integrations"
+        ],
+        "summary": "Pinterest Shopping Catalog Feed",
+        "description": "Returns product catalog in RSS 2.0 XML format for Pinterest catalog ingestion.",
+        "operationId": "get_pinterest_feed_api_v1_integrations_pinterest_feed_xml_get",
+        "responses": {
+          "200": {
+            "description": "Valid RSS 2.0 catalog XML feed.",
+            "content": {
+              "application/xml": {}
+            }
+          }
+        }
+      }
+    },
     "/api/v1/webhooks/printful/{token}": {
       "post": {
         "tags": [
@@ -17633,6 +17698,74 @@
           "file"
         ],
         "title": "Body_upload_product_image_api_v1_catalog_products__product_id__images_upload_post"
+      },
+      "BulkChannelUpdateReport": {
+        "properties": {
+          "channel": {
+            "type": "string",
+            "title": "Channel"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "updated": {
+            "type": "integer",
+            "title": "Updated"
+          },
+          "skipped": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "title": "Skipped"
+          }
+        },
+        "type": "object",
+        "required": [
+          "channel",
+          "enabled",
+          "updated",
+          "skipped"
+        ],
+        "title": "BulkChannelUpdateReport",
+        "description": "Result report of bulk channel update."
+      },
+      "BulkChannelUpdateRequest": {
+        "properties": {
+          "product_ids": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "maxItems": 500,
+            "minItems": 1,
+            "title": "Product Ids",
+            "description": "List of product IDs to enable or disable for the given channel."
+          },
+          "channel": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Channel",
+            "description": "Channel identifier (e.g. 'pinterest', 'google')."
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "description": "Whether publishing to this channel is enabled for the specified products."
+          }
+        },
+        "type": "object",
+        "required": [
+          "product_ids",
+          "channel",
+          "enabled"
+        ],
+        "title": "BulkChannelUpdateRequest",
+        "description": "Request to update a channel's publishing flag across multiple products."
       },
       "BulkLine": {
         "properties": {

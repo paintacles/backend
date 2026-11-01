@@ -46,6 +46,7 @@ from domains.catalog.recommendation_router import router as recommendation_route
 from domains.catalog.router import router as catalog_router
 from domains.customers.router import router as customers_router
 from domains.fulfillment.router import router as fulfillment_router
+from domains.integrations.pinterest.router import router as pinterest_router
 from domains.inventory.router import router as inventory_router
 from domains.meta.router import router as meta_router
 from domains.notify.router import router as notify_router
@@ -135,7 +136,12 @@ app.add_middleware(RequestIDMiddleware)
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
 _FAVICON_ICO = _STATIC_DIR / "favicon.ico"
 _FAVICON_SVG = _STATIC_DIR / "favicon.svg"
-_ROBOTS_TXT = "User-agent: *\nDisallow: /\n"
+_ROBOTS_TXT = (
+    "User-agent: Pinterestbot\n"
+    "Allow: /api/v1/integrations/pinterest/feed.xml\n"
+    "User-agent: *\n"
+    "Disallow: /\n"
+)
 
 if _STATIC_DIR.is_dir():
     app.mount("/static", StaticFiles(directory=_STATIC_DIR), name="static")
@@ -224,5 +230,6 @@ app.include_router(payments_router, prefix="/api/v1")
 app.include_router(billing_router, prefix="/api/v1")
 app.include_router(inventory_router, prefix="/api/v1")
 app.include_router(fulfillment_router, prefix="/api/v1")
+app.include_router(pinterest_router, prefix="/api/v1")
 app.include_router(webhooks_router, prefix="/api/v1")
 app.include_router(ops_router)  # /internal/* — unversioned ops surface

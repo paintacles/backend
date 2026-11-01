@@ -38,6 +38,12 @@ _DETAIL = (
     selectinload(Product.artwork_revisions),
 )
 
+_FEED_DETAIL = (
+    selectinload(Product.variants),
+    selectinload(Product.images),
+    selectinload(Product.category),
+)
+
 
 async def get_product(
     db: AsyncSession, product_id: UUID, *, for_update: bool = False
@@ -115,6 +121,25 @@ async def iter_products(
         if len(page) < batch:
             return
         offset += batch
+
+
+async def list_feed_products(db: AsyncSession, channel: str = "pinterest") -> list[Product]:
+    """Active products eligible for external channel feeds (channel flag not false)."""
+    query = (
+        select(Product)
+        .options(*_FEED_DETAIL)
+        .where(Product.status == ProductStatus.ACTIVE)
+        .order_by(Product.created_at.desc(), Product.id.desc())
+    )
+    rows = (await db.execute(query)).scalars().all()
+    result = []
+    for p in rows:
+        meta = p.metafields or {}
+        channels = meta.get("channels")
+        if isinstance(channels, dict) and channels.get(channel) is False:
+            continue
+        result.append(p)
+    return result
 
 
 async def get_variant(db: AsyncSession, variant_id: UUID) -> Variant | None:
