@@ -1,5 +1,5 @@
 """Direct uploads of collection, category and product photos/banners:
-Validates untrusted bytes, deposits the raw source in R2 under uploads/catalog/,
+Validates untrusted bytes, deposits the raw source in R2 under images/catalog/,
 and enqueues WebP rendition generation.
 """
 
@@ -47,7 +47,7 @@ async def test_upload_collection_banner_and_card(client, admin_headers, source, 
     assert banner["slot"] == "banner"
     assert banner["source"] == "own"
     assert banner["alt"] == "Sunset on the dunes"
-    assert "uploads/catalog/" in banner["url"]
+    assert "images/catalog/" in banner["url"]
     assert banner["renditions"] == []
 
     # Check DB row starts in pending status
@@ -237,7 +237,7 @@ async def test_upload_category_and_page_images(client, admin_headers, source, st
     )
     assert r.status_code == 200
     assert r.json()["banner"]["alt"] == "Posters hero"
-    assert "uploads/catalog/" in r.json()["banner"]["url"]
+    assert "images/catalog/" in r.json()["banner"]["url"]
 
     # Upload all-categories page card
     page_r = await client.post(
@@ -248,7 +248,7 @@ async def test_upload_category_and_page_images(client, admin_headers, source, st
     )
     assert page_r.status_code == 200
     assert page_r.json()["card"]["alt"] == "All categories card"
-    assert "uploads/catalog/" in page_r.json()["card"]["url"]
+    assert "images/catalog/" in page_r.json()["card"]["url"]
 
 
 # --- product image uploads --------------------------------------------------------------------
@@ -266,7 +266,7 @@ async def test_upload_product_gallery_image(client, admin_headers, source, store
     image = r.json()
     assert image["alt"] == "Back angle shot"
     assert image["position"] == 1
-    assert "uploads/catalog/" in image["url"]
+    assert "images/catalog/" in image["url"]
     assert image["renditions"] == []
 
     # Check DB row starts in pending status
@@ -364,3 +364,23 @@ async def test_product_upload_position_bounds_and_alt_normalization(
     )
     assert r_ws.status_code == 201
     assert r_ws.json()["alt"] is None
+
+
+def test_asset_keys_recognizes_images_catalog_and_legacy_uploads(monkeypatch):
+    monkeypatch.setenv("R2_PUBLIC_BASE", "https://cdn.example.com")
+    prod_image = ProductImage(
+        product_id=uuid.uuid4(),
+        url="https://cdn.example.com/images/catalog/abc123.jpg",
+        renditions=[{"url": "https://cdn.example.com/renditions/abc123/640.webp"}],
+    )
+    keys = image_service.asset_keys(prod_image)
+    assert "images/catalog/abc123.jpg" in keys
+    assert "renditions/abc123/640.webp" in keys
+
+    legacy_image = ProductImage(
+        product_id=uuid.uuid4(),
+        url="https://cdn.example.com/uploads/catalog/legacy456.jpg",
+        renditions=[],
+    )
+    legacy_keys = image_service.asset_keys(legacy_image)
+    assert "uploads/catalog/legacy456.jpg" in legacy_keys

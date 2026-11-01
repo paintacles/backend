@@ -3284,7 +3284,7 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 
 ### POST /products/{product_id}/images/upload
 
-Admin: upload a raw image file directly to a product's gallery. The file is validated as untrusted bytes (magic bytes, size ceiling, and pixel bounds), deposited in R2 under `uploads/catalog/`, and queued for responsive WebP renditions and ThumbHash generation.
+Admin: upload a raw image file directly to a product's gallery. The file is validated as untrusted bytes (magic bytes, size ceiling, and pixel bounds), deposited in R2 under `images/catalog/`, and queued for responsive WebP renditions and ThumbHash generation.
 
 **Access:** Admin Bearer token (any role)  
 **Rate limit:** `200/minute`
@@ -3315,7 +3315,7 @@ Body: `multipart/form-data`
   "id": "550e8400-e29b-41d4-a716-446655440000",
   "product_id": "550e8400-e29b-41d4-a716-446655440000",
   "variant_id": null,
-  "url": "https://cdn.example.com/uploads/catalog/f2894177ad934307058192da4bf240d8b7a891023464e5ab4939d127285c931b.jpg",
+  "url": "https://cdn.example.com/images/catalog/f2894177ad934307058192da4bf240d8b7a891023464e5ab4939d127285c931b.jpg",
   "alt": "Back angle shot",
   "position": 0,
   "created_at": "2026-10-20T12:00:00Z",
@@ -5269,7 +5269,7 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 
 ### POST /collections/{collection_id}/images/{slot}/upload
 
-Admin: upload a raw image file directly for the collection's `banner` or `card`. Validates untrusted bytes, deposits the original in R2 under `uploads/catalog/`, and queues WebP rendition generation. Answers with the whole collection.
+Admin: upload a raw image file directly for the collection's `banner` or `card`. Validates untrusted bytes, deposits the original in R2 under `images/catalog/`, and queues WebP rendition generation. Answers with the whole collection.
 
 **Access:** Admin Bearer token (any role)  
 **Rate limit:** `200/minute`
@@ -5594,7 +5594,7 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 
 ### POST /categories/page/images/{slot}/upload
 
-Admin: upload a raw image file directly for the `banner` or `card` of the all-categories page. Validates untrusted bytes, deposits the original in R2 under `uploads/catalog/`, and queues WebP rendition generation. Answers with `CategoriesPageResponse`.
+Admin: upload a raw image file directly for the `banner` or `card` of the all-categories page. Validates untrusted bytes, deposits the original in R2 under `images/catalog/`, and queues WebP rendition generation. Answers with `CategoriesPageResponse`.
 
 **Access:** Admin Bearer token (any role)  
 **Rate limit:** `200/minute`
@@ -6551,7 +6551,7 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 
 ### POST /categories/{category_id}/images/{slot}/upload
 
-Admin: upload a raw image file directly for the category's `banner` or `card`. Validates untrusted bytes, deposits the original in R2 under `uploads/catalog/`, and queues WebP rendition generation. Answers with the whole category.
+Admin: upload a raw image file directly for the category's `banner` or `card`. Validates untrusted bytes, deposits the original in R2 under `images/catalog/`, and queues WebP rendition generation. Answers with the whole category.
 
 **Access:** Admin Bearer token (any role)  
 **Rate limit:** `200/minute`

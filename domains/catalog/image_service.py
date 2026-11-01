@@ -102,13 +102,13 @@ def asset_keys(
 ) -> list[str]:
     """The R2 objects this row owns, if they are ours to delete.
 
-    Only mirror copies (`printify/`), uploaded sources (`uploads/catalog/`) and resized
-    copies (`renditions/`) count. External source URLs and owner uploads (`artworks/`)
-    are never the image pipeline's to remove.
+    Only mirror copies (`printify/`), uploaded sources (`images/catalog/`, legacy
+    `uploads/catalog/`) and resized copies (`renditions/`) count. External source URLs
+    and owner uploads (`artworks/`) are never the image pipeline's to remove.
     """
     keys: list[str] = []
     key = r2.key_from_public_url(row.url or "")
-    if key and key.startswith(("printify/", "uploads/catalog/")):
+    if key and key.startswith(("printify/", "images/catalog/", "uploads/catalog/")):
         keys.append(key)
     for rendition in row.renditions or []:
         if not isinstance(rendition, dict):
@@ -211,7 +211,7 @@ async def validate_and_store_source(data: bytes) -> tuple[str, str]:
     ext_map = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}
     ext = ext_map.get(content_type, "bin")
     digest = hashlib.sha256(data).hexdigest()
-    key = f"uploads/catalog/{digest}.{ext}"
+    key = f"images/catalog/{digest}.{ext}"
     await r2.aput_bytes(key, data, content_type, CACHE_FOREVER)
     return key, r2.public_url(key)
 
