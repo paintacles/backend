@@ -12,8 +12,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.config import wishlist_max_items
+from domains.catalog import image_service, rules
 from domains.catalog import repository as catalog_repo
-from domains.catalog import rules
 from domains.catalog.models import Product, ProductImage, Variant
 from domains.orders import service as orders_service
 from domains.orders.errors import VariantUnavailableError as CartVariantUnavailableError
@@ -64,7 +64,7 @@ def image_for(variant: Variant, images: list[ProductImage]) -> ProductImage | No
 
 def _image_url(variant: Variant, images: list[ProductImage]) -> str | None:
     image = image_for(variant, images)
-    return None if image is None else image.url
+    return None if image is None else image_service.primary_image_url(image.renditions, image.url)
 
 
 async def _price(db: AsyncSession, variant: Variant, currency: str) -> int | None:
@@ -133,7 +133,13 @@ async def list_wishlist(
                 product_id=product.id,
                 handle=product.handle,
                 title=product.title,
-                image_url=product_images[0].url if product_images else None,
+                image_url=(
+                    image_service.primary_image_url(
+                        product_images[0].renditions, product_images[0].url
+                    )
+                    if product_images
+                    else None
+                ),
                 variants=[],
             )
         group.variants.append(

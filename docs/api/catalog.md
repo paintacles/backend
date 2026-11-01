@@ -7929,8 +7929,8 @@ web-sized copies:
 - Renditions are **WebP**, smallest first, never enlarged (an 800 px original gets 320, 640 and an 800 px
   copy), with orientation applied and EXIF/GPS removed. Widths are configured with `IMAGE_RENDITION_WIDTHS`.
 - They are made shortly after an image is added or imported (a worker run, within seconds to a couple of
-  minutes; a backstop sweep runs every 10 minutes). **Until then `renditions` is `[]` and `width`/`height`
-  are `null`: use `url`.** An image that cannot be resized (not PNG/JPEG/WebP, too large, host not allowed) simply
+  minutes; a backstop sweep runs every 10 minutes). On customer-facing storefront reads, `url` points to the primary (largest) WebP rendition hosted on R2 once ready; until then `renditions` is `[]` and `width`/`height`
+  are `null`: use `url`. An image that cannot be resized (not PNG/JPEG/WebP, too large, host not allowed) simply
   stays that way; `url` always works.
 - Build `srcset` from them and pick `sizes` for your layout:
   `srcset = renditions.map(r => `${r.url} ${r.width}w`).join(", ")`, and use `width`/`height` (or the

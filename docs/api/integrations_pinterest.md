@@ -30,7 +30,7 @@ No route here takes a Bearer token.
 
 ### GET /feed.xml
 
-Download the Pinterest shopping catalog RSS 2.0 XML feed.
+Download the Pinterest shopping catalog RSS 2.0 XML feed. `<g:image_link>` and `<g:additional_image_link>` point to the primary high-resolution WebP rendition hosted on Cloudflare R2 when renditions exist, falling back to the supplier mockup URL only while renditions are pending.
 
 **Access:** Public (no token)  
 **Rate limit:** `200/minute`
@@ -96,4 +96,5 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 
 ## Changelog
 
+- Serve primary Cloudflare R2 WebP renditions in `<g:image_link>` and `<g:additional_image_link>` rather than raw supplier fallback URLs.
 - Initial release of the Pinterest Catalog XML feed endpoint (`/feed.xml`).

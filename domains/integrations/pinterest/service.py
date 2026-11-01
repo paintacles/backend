@@ -16,8 +16,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from core.config import frontend_base_url
+from domains.catalog import image_service, rules
 from domains.catalog import repository as catalog_repo
-from domains.catalog import rules
 from domains.catalog.collection_rules import matcher
 from domains.catalog.models import Collection, CollectionExclusion, Product
 
@@ -168,7 +168,12 @@ async def generate_feed(db: AsyncSession, base_storefront_url: str | None = None
 
         # Sort product images by position
         sorted_images = sorted(product.images, key=lambda img: img.position)
-        default_image_url = sorted_images[0].url if sorted_images else None
+        default_image = sorted_images[0] if sorted_images else None
+        default_image_url = (
+            image_service.primary_image_url(default_image.renditions, default_image.url)
+            if default_image
+            else None
+        )
 
         # Determine variants to export: all listed variants are represented in the feed so
         # out-of-stock items maintain their pin identity with availability="out of stock"
@@ -193,14 +198,27 @@ async def generate_feed(db: AsyncSession, base_storefront_url: str | None = None
             _add_element(item, f"{{{PINTEREST_NS}}}link", link)
 
             # Variant-specific image or fallback to primary product image
-            variant_image = next(
-                (img.url for img in sorted_images if img.variant_id == variant.id),
-                default_image_url,
+            matched_image = next(
+                (img for img in sorted_images if img.variant_id == variant.id),
+                None,
             )
+            variant_image = (
+                image_service.primary_image_url(matched_image.renditions, matched_image.url)
+                if matched_image
+                else None
+            ) or default_image_url
             _add_element(item, f"{{{PINTEREST_NS}}}image_link", variant_image)
 
-            # Additional images (up to 10)
-            other_images = [img.url for img in sorted_images if img.url != variant_image][:10]
+            # Additional images (up to 10 distinct, non-empty, not repeating the main image)
+            seen_urls = {variant_image} if variant_image else set()
+            other_images: list[str] = []
+            for img in sorted_images:
+                url = image_service.primary_image_url(img.renditions, img.url)
+                if url and url not in seen_urls:
+                    seen_urls.add(url)
+                    other_images.append(url)
+                    if len(other_images) == 10:
+                        break
             for img_url in other_images:
                 _add_element(item, f"{{{PINTEREST_NS}}}additional_image_link", img_url)
 

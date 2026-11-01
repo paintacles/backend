@@ -230,7 +230,7 @@ async def explain(db: AsyncSession, title: str | None, tags: list[str]) -> dict:
 def _picture_view(slot: str, row: CategoryImage | CategoryPageImage | ProductImage, source: str):
     return {
         "slot": slot,
-        "url": row.url,
+        "url": image_service.primary_image_url(row.renditions, row.url),
         "alt": row.alt,
         "width": row.width_px,
         "height": row.height_px,

@@ -323,7 +323,34 @@ def thumbnail_url(renditions: list | None, original: str | None) -> str | None:
     penalise heavy or image-led mail. The original is only a fallback while renditions are
     still being built.
     """
-    sized = [r for r in renditions or [] if isinstance(r, dict) and r.get("url") and r.get("width")]
+    sized = [
+        r
+        for r in renditions or []
+        if isinstance(r, dict)
+        and r.get("url")
+        and isinstance(r.get("width"), (int, float))
+        and r["width"] > 0
+    ]
     if sized:
         return min(sized, key=lambda r: r["width"])["url"]
+    return original or None
+
+
+def primary_image_url(renditions: list | None, original: str | None) -> str | None:
+    """The largest resized copy of an image (e.g. from R2), else the original, else None.
+
+    For customer-facing views (storefront, feeds, cards): the largest WebP rendition
+    from our own storage/CDN is the primary image. The original (such as a supplier mockup)
+    is only a fallback while renditions are still being built or if none exist.
+    """
+    sized = [
+        r
+        for r in renditions or []
+        if isinstance(r, dict)
+        and r.get("url")
+        and isinstance(r.get("width"), (int, float))
+        and r["width"] > 0
+    ]
+    if sized:
+        return max(sized, key=lambda r: r["width"])["url"]
     return original or None

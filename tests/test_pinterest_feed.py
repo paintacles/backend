@@ -262,3 +262,137 @@ async def test_bulk_channel_update_and_feed_endpoint(client, admin_headers):
 
     r_feed_restored = await client.get("/api/v1/integrations/pinterest/feed.xml")
     assert f"SKU-{slug1}" in r_feed_restored.text
+
+
+async def test_pinterest_feed_prefers_r2_rendition_over_fallback_url(db):
+    prod = Product(
+        id=uuid.uuid4(),
+        slug="festive-shirt",
+        uid="u1122334",
+        title="Festive Holiday Shirt",
+        description="A cozy winter shirt.",
+        status=ProductStatus.ACTIVE,
+    )
+    variant = Variant(
+        id=uuid.uuid4(),
+        product_id=prod.id,
+        sku="SKU-FESTIVE-001",
+        title="Medium",
+        price_minor=2500,
+        attributes={"provider_enabled": True, "listed": True, "provider_available": True},
+        position=0,
+    )
+    fallback_url = "https://images-api.printify.com/mockup/123/shirt.jpg"
+    r2_large_url = "https://pub.r2.dev/renditions/abc/1200.webp"
+    img = ProductImage(
+        id=uuid.uuid4(),
+        product_id=prod.id,
+        url=fallback_url,
+        position=0,
+        renditions=[
+            {"width": 320, "height": 320, "url": "https://pub.r2.dev/renditions/abc/320.webp"},
+            {"width": 1200, "height": 1200, "url": r2_large_url},
+        ],
+    )
+    db.add_all([prod, variant, img])
+    await db.flush()
+
+    xml_bytes = await generate_feed(db, base_storefront_url="https://paintacles.com")
+    root = ET.fromstring(xml_bytes)
+    item = root.find("channel").find("item")
+    image_link = item.find(f"{{{PINTEREST_NS}}}image_link").text
+
+    assert image_link == r2_large_url
+    assert "printify.com" not in image_link
+
+
+async def test_pinterest_feed_additional_images_deduplication_and_fallback(db):
+    prod = Product(
+        id=uuid.uuid4(),
+        slug="sweater",
+        uid="u9988776",
+        title="Cozy Wool Sweater",
+        description="Warm winter wool sweater.",
+        status=ProductStatus.ACTIVE,
+    )
+    v1 = Variant(
+        id=uuid.uuid4(),
+        product_id=prod.id,
+        sku="SKU-SWEATER-001",
+        title="Small",
+        price_minor=4500,
+        attributes={"provider_enabled": True, "listed": True, "provider_available": True},
+        position=0,
+    )
+    v2 = Variant(
+        id=uuid.uuid4(),
+        product_id=prod.id,
+        sku="SKU-SWEATER-002",
+        title="Large",
+        price_minor=4500,
+        attributes={"provider_enabled": True, "listed": True, "provider_available": True},
+        position=1,
+    )
+    # Default image with R2 rendition
+    img1 = ProductImage(
+        id=uuid.uuid4(),
+        product_id=prod.id,
+        url="https://images-api.printify.com/mockup/1.jpg",
+        position=0,
+        renditions=[
+            {"width": 1200, "height": 1200, "url": "https://pub.r2.dev/renditions/1/1200.webp"}
+        ],
+    )
+    # Additional image 2 with R2 rendition
+    img2 = ProductImage(
+        id=uuid.uuid4(),
+        product_id=prod.id,
+        url="https://images-api.printify.com/mockup/2.jpg",
+        position=1,
+        renditions=[
+            {"width": 1200, "height": 1200, "url": "https://pub.r2.dev/renditions/2/1200.webp"}
+        ],
+    )
+    # Duplicate image with exact same rendition as img2 (should be deduplicated)
+    img3 = ProductImage(
+        id=uuid.uuid4(),
+        product_id=prod.id,
+        url="https://images-api.printify.com/mockup/3.jpg",
+        position=2,
+        renditions=[
+            {"width": 1200, "height": 1200, "url": "https://pub.r2.dev/renditions/2/1200.webp"}
+        ],
+    )
+    # Variant 2 matched image with no renditions and empty url (should fall back to default)
+    img_v2_empty = ProductImage(
+        id=uuid.uuid4(),
+        product_id=prod.id,
+        variant_id=v2.id,
+        url="",
+        position=3,
+        renditions=[],
+    )
+    db.add_all([prod, v1, v2, img1, img2, img3, img_v2_empty])
+    await db.flush()
+
+    xml_bytes = await generate_feed(db, base_storefront_url="https://paintacles.com")
+    root = ET.fromstring(xml_bytes)
+    items = root.find("channel").findall("item")
+    assert len(items) == 2
+
+    # Variant 1: uses img1 as main image, img2 as additional image (img3 duplicate omitted)
+    item_v1 = next(it for it in items if it.find(f"{{{PINTEREST_NS}}}id").text == "SKU-SWEATER-001")
+    assert (
+        item_v1.find(f"{{{PINTEREST_NS}}}image_link").text
+        == "https://pub.r2.dev/renditions/1/1200.webp"
+    )
+    add_links_v1 = [el.text for el in item_v1.findall(f"{{{PINTEREST_NS}}}additional_image_link")]
+    assert add_links_v1 == ["https://pub.r2.dev/renditions/2/1200.webp"]
+    assert "https://pub.r2.dev/renditions/1/1200.webp" not in add_links_v1
+
+    # Variant 2: matched image was empty, so it safely fell back to img1 default URL
+    item_v2 = next(it for it in items if it.find(f"{{{PINTEREST_NS}}}id").text == "SKU-SWEATER-002")
+    assert (
+        item_v2.find(f"{{{PINTEREST_NS}}}image_link").text
+        == "https://pub.r2.dev/renditions/1/1200.webp"
+    )

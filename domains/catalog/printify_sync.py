@@ -513,7 +513,7 @@ def _public_images(product: Product, listed: list[Variant]) -> list[dict]:
             continue
         out.append(
             {
-                "url": i.url,
+                "url": image_service.primary_image_url(i.renditions, i.url),
                 "alt": i.alt,
                 "position": i.position,
                 "width": i.width_px,

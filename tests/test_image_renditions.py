@@ -349,11 +349,44 @@ async def test_the_storefront_view_carries_renditions_too(db):
     product = await repository.get_product(db, pid)
     shown = printify_sync.present_public(product, None, "USD")["images"][0]
     assert shown["width"] == 1200 and shown["renditions"][0]["width"] == 320
+    assert shown["url"] == "https://cdn.example.com/x/320.webp"
     assert shown["thumbhash"] is None
     row.thumbhash = "abc="
     await db.flush()
     shown = printify_sync.present_public(await repository.get_product(db, pid), None, "USD")
     assert shown["images"][0]["thumbhash"] == "abc="
+
+
+def test_primary_image_url_prefers_largest_rendition_over_fallback():
+    renditions = [
+        {"width": 320, "height": 200, "url": "https://cdn.example.com/320.webp"},
+        {"width": 1200, "height": 800, "url": "https://cdn.example.com/1200.webp"},
+        {"width": 640, "height": 400, "url": "https://cdn.example.com/640.webp"},
+    ]
+    fallback = "https://images-api.printify.com/mockup/fallback.jpg"
+    assert (
+        image_service.primary_image_url(renditions, fallback) == "https://cdn.example.com/1200.webp"
+    )
+    assert image_service.primary_image_url([], fallback) == fallback
+    assert image_service.primary_image_url(None, fallback) == fallback
+    assert image_service.primary_image_url(None, None) is None
+
+
+def test_primary_and_thumbnail_image_url_guard_against_non_numeric_or_non_positive_widths():
+    malformed = [
+        {"width": "not-a-number", "url": "https://cdn.example.com/bad.webp"},
+        {"width": 0, "url": "https://cdn.example.com/zero.webp"},
+        {"width": -100, "url": "https://cdn.example.com/neg.webp"},
+        {"width": 600, "url": "https://cdn.example.com/valid-600.webp"},
+    ]
+    fallback = "https://cdn.example.com/fallback.jpg"
+    assert (
+        image_service.primary_image_url(malformed, fallback)
+        == "https://cdn.example.com/valid-600.webp"
+    )
+    assert (
+        image_service.thumbnail_url(malformed, fallback) == "https://cdn.example.com/valid-600.webp"
+    )
 
 
 # -- helpers that bypass the API -------------------------------------------------------------

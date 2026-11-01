@@ -348,7 +348,7 @@ def _dialect(db: AsyncSession) -> str:
 def _image_view(slot: str, row: CollectionImage | ProductImage, source: str) -> dict:
     return {
         "slot": slot,
-        "url": row.url,
+        "url": image_service.primary_image_url(row.renditions, row.url),
         "alt": row.alt,
         "width": row.width_px,
         "height": row.height_px,
