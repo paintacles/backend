@@ -31,7 +31,7 @@ from domains.catalog import category_service, image_service, rules
 from domains.catalog import repository as catalog_repo
 from domains.catalog.category_matching import CategorySource
 from domains.catalog.errors import ProviderPayloadError, SkuConflictError
-from domains.catalog.models import Product, ProductImage, Variant
+from domains.catalog.models import Product, ProductImage, ProductStatus, Variant
 from domains.catalog.product_types import canonical_option_name
 from shared.colour_family import colour_family
 from shared.fx import FxRate
@@ -1175,6 +1175,10 @@ async def apply_content_sync(
     warning = await highlight_service.drop_unavailable(db, product, "content_sync")
     if warning:
         report["warnings"].append(warning)
+    if product.status == ProductStatus.ACTIVE:
+        from domains.catalog import service as catalog_service
+
+        await catalog_service.enqueue_indexnow_submission(db, product)
     return report
 
 

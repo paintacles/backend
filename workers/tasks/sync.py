@@ -7,6 +7,7 @@ Catalog availability pull (provider catalog → inventory levels) is a
 follow-up slice: it needs provider catalog endpoints pinned per adapter.
 """
 
+import logging
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
@@ -21,6 +22,8 @@ from domains.fulfillment.models import Fulfillment, FulfillmentStatus
 from domains.ops import service as ops_service
 from domains.payments import service as payments_service
 from workers.taskiq_app import broker
+
+log = logging.getLogger("paintacles.tasks.sync")
 
 TERMINAL = {FulfillmentStatus.DELIVERED, FulfillmentStatus.CANCELLED}
 BATCH_SIZE = 100
@@ -915,3 +918,76 @@ async def run_recommendations_wrapper() -> dict:
 recommendations_refresh = broker.task(task_name="catalog.recommendations_refresh")(
     run_recommendations_wrapper
 )
+
+
+async def run_indexnow_submit(
+    db: AsyncSession,
+    product_id: str | None = None,
+    url: str | None = None,
+    urls: list[str] | None = None,
+    **extra: object,
+) -> dict:
+    """Submit updated product URLs to the IndexNow protocol.
+
+    Resolves the live product handle if product_id is given (verifying product is ACTIVE),
+    combines with any explicit URLs, and posts to IndexNow. If a product was deactivated
+    or archived while waiting in the outbox queue, it safely skips submission.
+    """
+    from uuid import UUID
+
+    from domains.catalog import service as catalog_service
+    from domains.catalog.models import ProductStatus
+    from shared import indexnow
+
+    target_urls: list[str] = list(urls or [])
+
+    if product_id:
+        try:
+            product = await catalog_service.get_by_id(db, UUID(str(product_id)))
+            if product.status == ProductStatus.ACTIVE:
+                target_urls.append(catalog_service.product_public_url(product))
+            else:
+                log.info(
+                    "Skipping IndexNow submission for product %s: status is %s",
+                    product_id,
+                    product.status,
+                )
+        except catalog_service.ProductNotFoundError, ValueError:
+            log.warning("Product %s not found for IndexNow submission", product_id)
+    elif url:
+        target_urls.append(url)
+
+    if not target_urls:
+        return {"submitted": 0, "status": "skipped"}
+
+    count = await indexnow.submit_urls(target_urls)
+    return {"submitted": count, "urls": target_urls}
+
+
+async def run_indexnow_submit_wrapper(
+    product_id: str | None = None,
+    url: str | None = None,
+    urls: list[str] | None = None,
+    **extra: object,
+) -> dict:
+    async with async_session_factory() as session:
+        try:
+            report = await run_indexnow_submit(
+                session, product_id=product_id, url=url, urls=urls, **extra
+            )
+            await session.commit()
+            return report
+        except Exception as exc:
+            await session.rollback()
+            await ops_service.record_failure(
+                session,
+                "catalog.indexnow_submit",
+                str(product_id or url or "batch"),
+                f"{type(exc).__name__}: {exc}",
+                {},
+            )
+            await session.commit()
+            raise
+
+
+indexnow_submit = broker.task(task_name="catalog.indexnow_submit")(run_indexnow_submit_wrapper)

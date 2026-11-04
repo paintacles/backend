@@ -6,13 +6,14 @@ only this unit. Pre-checks give friendly errors fast; the catch guards the
 check-then-insert race.
 """
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from sqlalchemy import and_, not_, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.config import frontend_base_url
 from domains.catalog import (
     category_service,
     collection_rules,
@@ -71,6 +72,8 @@ from domains.catalog.schemas import (
     VariantUpdate,
     _json_size,
 )
+from domains.ops import service as ops_service
+from domains.ops.models import TaskOutbox
 from shared import handles
 
 # Allowed status moves. Archived is terminal; active products are never
@@ -165,10 +168,41 @@ async def list_products(
     )
 
 
+def product_public_url(product: Product) -> str:
+    """The canonical storefront URL for a product, e.g. https://paintacles.com/products/slug-uid."""
+    base = frontend_base_url().rstrip("/")
+    return f"{base}/products/{product.handle}"
+
+
+async def enqueue_indexnow_submission(
+    db: AsyncSession,
+    product: Product,
+    *,
+    delay_seconds: int = 120,
+) -> TaskOutbox | None:
+    """Queue a debounced IndexNow URL submission for an active product.
+
+    Only products with status ACTIVE are submitted. Debouncing (via dedupe_key and run_at)
+    coalesces rapid successive edits into a single batch submission.
+    """
+    if product.status != ProductStatus.ACTIVE:
+        return None
+    url = product_public_url(product)
+    run_at = datetime.now(UTC) + timedelta(seconds=delay_seconds)
+    return await ops_service.enqueue_once(
+        db,
+        task_name="catalog.indexnow_submit",
+        payload={"product_id": str(product.id), "url": url},
+        dedupe_key=f"indexnow:product:{product.id}",
+        run_at=run_at,
+    )
+
+
 async def update(db: AsyncSession, product_id: UUID, data: ProductUpdate) -> Product:
     # Row lock: the metafield merge below is read-modify-write and sync writes
     # the same JSON column.
     product = await get_by_id(db, product_id, for_update=True)
+    slug_changed = data.slug is not None and data.slug != product.slug
     # The slug is only words; the uid in the handle is what stays put.
     if data.slug is not None:
         product.slug = data.slug
@@ -197,6 +231,8 @@ async def update(db: AsyncSession, product_id: UUID, data: ProductUpdate) -> Pro
         # New tags are new clues; a hand-placed product ignores them.
         await category_service.assign_auto(db, product)
     await repository.save(db, product)
+    if slug_changed and product.status == ProductStatus.ACTIVE:
+        await enqueue_indexnow_submission(db, product)
     return product
 
 
@@ -280,6 +316,8 @@ async def transition_with_highlights(
             removed_from = await highlight_repository.remove(db, product.id)
     product.status = to
     await repository.save(db, product)
+    if to == ProductStatus.ACTIVE:
+        await enqueue_indexnow_submission(db, product)
     return product, removed_from
 
 

@@ -24,6 +24,7 @@ _TASKS = {
     "gift.forget_recipient_email": "gift.forget_recipient_email",
     "catalog.image_renditions": "catalog.image_renditions",
     "catalog.image_cleanup": "catalog.image_cleanup",
+    "catalog.indexnow_submit": "catalog.indexnow_submit",
 }
 
 

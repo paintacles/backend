@@ -717,6 +717,16 @@ def frontend_base_url(environ: Mapping[str, str] | None = None) -> str:
     return raw
 
 
+def indexnow_key(environ: Mapping[str, str] | None = None) -> str:
+    """IndexNow API key used for notifying search engines of live product URL updates.
+
+    :param environ: Optional environment mapping; defaults to os.environ if omitted.
+    :return: IndexNow key string, or empty string if unconfigured.
+    """
+    env_map = os.environ if environ is None else environ
+    return (env_map.get("INDEXNOW_KEY") or "").strip()
+
+
 def image_rendition_widths() -> tuple[int, ...]:
     """Widths (px) product images are resized to, smallest first (IMAGE_RENDITION_WIDTHS,
     comma separated). An image is never enlarged: only widths below its own are made, plus the

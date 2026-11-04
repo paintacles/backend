@@ -15,6 +15,7 @@ from workers.tasks.sync import (
     run_gift_reminder,
     run_image_cleanup,
     run_image_renditions,
+    run_indexnow_submit,
     run_printify_availability_sweep,
     run_printify_import,
     run_printify_publish,
@@ -37,6 +38,7 @@ _LOCAL = {
     "gift.forget_recipient_email",
     "catalog.image_renditions",
     "catalog.image_cleanup",
+    "catalog.indexnow_submit",
 }
 
 
@@ -87,6 +89,8 @@ async def run_pulled(db: AsyncSession, worker_id: str, limit: int = 10) -> dict:
                 await run_image_renditions(db)
             elif row.task_name == "catalog.image_cleanup":
                 await run_image_cleanup(db, **row.payload)
+            elif row.task_name == "catalog.indexnow_submit":
+                await run_indexnow_submit(db, **row.payload)
             elif row.task_name == "sync.printify_publish":
                 await run_printify_publish(db, **row.payload)
             elif row.task_name == "sync.printify_import":
@@ -98,4 +102,6 @@ async def run_pulled(db: AsyncSession, worker_id: str, limit: int = 10) -> dict:
         except Exception as exc:  # noqa: BLE001 — boundary: pull failures dead-letter the row
             await ops_service.complete(db, row.id, ok=False, error=f"{type(exc).__name__}: {exc}")
             failed += 1
+    if rows:
+        await db.flush()
     return {"executed": executed, "failed": failed}
