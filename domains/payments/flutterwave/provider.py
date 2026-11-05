@@ -202,12 +202,15 @@ class FlutterwaveProvider:
     async def find_charge_by_reference(
         self, *, reference: str, single_attempt: bool = False
     ) -> ChargeSnapshot | None:
-        envelope = await self._client.request(
-            "GET",
-            f"/charges?reference={quote(reference, safe='')}",
-            max_attempts=1 if single_attempt else 3,
-            context=f"reference={reference}",
-        )
+        try:
+            envelope = await self._client.request(
+                "GET",
+                f"/charges?reference={quote(reference, safe='')}",
+                max_attempts=1 if single_attempt else 3,
+                context=f"reference={reference}",
+            )
+        except ProviderNotFound:
+            return None
         rows = envelope.get("data")
         if not isinstance(rows, list):
             raise ProviderError("flutterwave charge list malformed")

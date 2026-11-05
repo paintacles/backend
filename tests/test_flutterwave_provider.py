@@ -352,6 +352,8 @@ async def test_find_charge_by_reference_zero_one_many():
     p = fake.provider()
     fake.on("GET", "/charges", ok([]))
     assert await p.find_charge_by_reference(reference="ref-1") is None
+    fake.on("GET", "/charges", {"status": "failed", "error": {"code": "10404"}}, status=404)
+    assert await p.find_charge_by_reference(reference="ref-1") is None
     fake.on("GET", "/charges", ok([charge_data(reference="ref-1")]))
     snap = await p.find_charge_by_reference(reference="ref-1")
     assert snap is not None and snap.provider_ref == "chg_1"
