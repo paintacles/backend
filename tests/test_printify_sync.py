@@ -421,13 +421,14 @@ async def test_refresh_drops_a_mockup_the_provider_removed(db, raw):
     report = await printify_sync.apply_content_sync(db, fresh, changed, None)
 
     assert report["unchanged"] is False
-    assert dropped not in {i.alt for i in fresh.images}
+    assert dropped not in {i.provider_mockup_id for i in fresh.images}
     reloaded = await catalog_service.get_by_id(db, product.id)
-    assert dropped not in {i.alt for i in reloaded.images}
+    assert dropped not in {i.provider_mockup_id for i in reloaded.images}
     wanted = printify_sync._pick_sync_images(
         printify_sync.normalize_product(changed, None)["images"]
     )
-    assert {i.alt for i in reloaded.images} == {img["mockup_id"] for img in wanted}
+    assert {i.provider_mockup_id for i in reloaded.images} == {img["mockup_id"] for img in wanted}
+    assert all("Paintacles" in (i.alt or "") for i in reloaded.images)
 
 
 async def test_every_mockup_is_imported_with_the_variants_it_is_for(db, raw):
@@ -438,7 +439,8 @@ async def test_every_mockup_is_imported_with_the_variants_it_is_for(db, raw):
     assert len(product.images) == len(raw["images"])
     by_mockup = {str(i["mockup_id"]): [str(v) for v in i["variant_ids"]] for i in raw["images"]}
     for image in product.images:
-        assert image.provider_variant_ids == by_mockup[image.alt]
+        assert image.provider_variant_ids == by_mockup[image.provider_mockup_id]
+        assert "Paintacles" in (image.alt or "")
 
 
 async def test_refresh_backfills_the_variants_of_images_synced_before_they_were_stored(db, raw):
@@ -566,4 +568,39 @@ async def test_refresh_moves_the_primary_variant(db, raw):
     assert report["unchanged"] is False
     fresh = await catalog_service.get_by_id(db, product.id)
     flagged = [v for v in printify_sync.present_public(fresh)["variants"] if v["is_default"]]
-    assert [v["sku"] for v in flagged] == [new["sku"]]
+    assert len(flagged) == 1
+    assert flagged[0]["sku"] == new["sku"]
+
+
+async def test_public_images_expose_seo_alt_text_and_no_raw_mockup_ids(db, raw):
+    """The public API must provide SEO-friendly alt text and never leak internal mockup IDs."""
+    product, _ = await printify_sync.import_printify_product(db, raw, None)
+    public = printify_sync.present_public(product)
+
+    assert len(public["images"]) > 0
+    for img in public["images"]:
+        assert img["alt"] is not None
+        assert "Paintacles" in img["alt"]
+        assert product.title in img["alt"]
+        # Must not be a raw supplier mockup ID
+        mockup_ids = {i["mockup_id"] for i in raw["images"]}
+        assert img["alt"] not in mockup_ids
+
+
+async def test_custom_alt_text_is_preserved_during_sync_reconciliation(db, raw):
+    """Admin or SEO edits to alt text must not cause sync to treat the mockup as dropped."""
+    from domains.catalog import service as catalog_service
+
+    product, _ = await printify_sync.import_printify_product(db, raw, None)
+    first_image = product.images[0]
+    original_mockup_id = first_image.provider_mockup_id
+    custom_alt = "Handcrafted Artisan Seasonal Mug - Custom Alt Text"
+    first_image.alt = custom_alt
+    await db.flush()
+
+    fresh = await catalog_service.get_by_id(db, product.id, for_update=True)
+    await printify_sync.apply_content_sync(db, fresh, raw, None)
+
+    reloaded = await catalog_service.get_by_id(db, product.id)
+    kept_image = next(i for i in reloaded.images if i.provider_mockup_id == original_mockup_id)
+    assert kept_image.alt == custom_alt

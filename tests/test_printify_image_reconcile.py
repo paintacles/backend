@@ -76,10 +76,10 @@ async def test_a_mockup_added_later_is_not_duplicated(db, raw):
     await printify_sync.apply_content_sync(db, fresh, changed2, None)
 
     reloaded = await catalog_service.get_by_id(db, product.id)
-    alts = [i.alt for i in reloaded.images]
-    assert len(alts) == len(set(alts))
-    assert alts.count(extra["mockup_id"]) == 1
-    assert set(alts) == {i["mockup_id"] for i in changed2["images"]}
+    mockups = [i.provider_mockup_id for i in reloaded.images]
+    assert len(mockups) == len(set(mockups))
+    assert mockups.count(extra["mockup_id"]) == 1
+    assert set(mockups) == {i["mockup_id"] for i in changed2["images"]}
 
 
 async def test_a_changed_source_replaces_the_row_and_queues_the_old_objects(db, monkeypatch, raw):
@@ -103,7 +103,7 @@ async def test_a_changed_source_replaces_the_row_and_queues_the_old_objects(db, 
     await printify_sync.apply_content_sync(db, fresh, changed, None, mirror_images=True)
 
     reloaded = await catalog_service.get_by_id(db, product.id)
-    updated = next(i for i in reloaded.images if i.alt == row.alt)
+    updated = next(i for i in reloaded.images if i.id == row.id)
     assert updated.source_url == new_source
     assert updated.url == seen[new_source]
     assert updated.url != old_url
@@ -134,7 +134,7 @@ async def test_a_changed_source_with_mirror_off_uses_the_new_source(db, monkeypa
     await printify_sync.apply_content_sync(db, fresh, changed, None)
 
     reloaded = await catalog_service.get_by_id(db, product.id)
-    updated = next(i for i in reloaded.images if i.alt == row.alt)
+    updated = next(i for i in reloaded.images if i.id == row.id)
     assert updated.url == changed["images"][0]["src"]
     assert updated.source_url == changed["images"][0]["src"]
     assert updated.renditions == [] and updated.rendition_status == "pending"
@@ -159,7 +159,7 @@ async def test_an_unchanged_source_downloads_and_deletes_nothing(db, monkeypatch
     assert await _cleanup_outbox(db) == []
 
     reloaded = await catalog_service.get_by_id(db, product.id)
-    unchanged = next(i for i in reloaded.images if i.alt == row.alt)
+    unchanged = next(i for i in reloaded.images if i.id == row.id)
     assert unchanged.renditions == [
         {"width": 320, "height": 200, "url": f"{CDN}/renditions/x/320.webp"}
     ]
@@ -176,12 +176,14 @@ async def test_a_removed_mockup_deletes_its_row_and_queues_its_objects(db, monke
     await db.flush()
 
     changed = _small(raw)
-    changed["images"] = [i for i in changed["images"] if i["mockup_id"] != dropped.alt]
+    changed["images"] = [
+        i for i in changed["images"] if i["mockup_id"] != dropped.provider_mockup_id
+    ]
     fresh = await catalog_service.get_by_id(db, product.id, for_update=True)
     await printify_sync.apply_content_sync(db, fresh, changed, None)
 
     reloaded = await catalog_service.get_by_id(db, product.id)
-    assert dropped.alt not in {i.alt for i in reloaded.images}
+    assert dropped.provider_mockup_id not in {i.provider_mockup_id for i in reloaded.images}
     queued = await _cleanup_outbox(db)
     assert [r.payload["keys"] for r in queued] == [["renditions/dropped/320.webp"]]
 
@@ -201,7 +203,7 @@ async def test_a_shared_rendition_survives_cleanup(db, monkeypatch, raw):
     await db.flush()
 
     changed = _small(raw)
-    changed["images"] = [i for i in changed["images"] if i["mockup_id"] != first.alt]
+    changed["images"] = [i for i in changed["images"] if i["mockup_id"] != first.provider_mockup_id]
     fresh = await catalog_service.get_by_id(db, product.id, for_update=True)
     await printify_sync.apply_content_sync(db, fresh, changed, None, mirror_images=True)
 
@@ -282,7 +284,7 @@ async def test_a_legacy_row_backfills_its_source_without_rebuilding(db, raw):
     await printify_sync.apply_content_sync(db, fresh, _small(raw), None)
 
     reloaded = await catalog_service.get_by_id(db, product.id)
-    updated = next(i for i in reloaded.images if i.alt == row.alt)
+    updated = next(i for i in reloaded.images if i.id == row.id)
     assert updated.source_url == updated.url
     assert updated.renditions == [
         {"width": 320, "height": 200, "url": f"{CDN}/renditions/legacy/320.webp"}
@@ -304,8 +306,10 @@ async def test_a_legacy_mirror_is_verified_without_rebuilding(db, monkeypatch, r
     await printify_sync.apply_content_sync(db, fresh, _small(raw), None)  # mirror off
 
     reloaded = await catalog_service.get_by_id(db, product.id)
-    updated = next(i for i in reloaded.images if i.alt == row.alt)
-    source = next(i["src"] for i in _small(raw)["images"] if i["mockup_id"] == row.alt)
+    updated = next(i for i in reloaded.images if i.id == row.id)
+    source = next(
+        i["src"] for i in _small(raw)["images"] if i["mockup_id"] == row.provider_mockup_id
+    )
     assert updated.source_url == source
     assert updated.url == row.url  # the content-addressed mirror was already current
     assert updated.renditions == [
@@ -334,7 +338,7 @@ async def test_a_legacy_mirror_survives_a_failed_verification(db, monkeypatch, r
     await printify_sync.apply_content_sync(db, fresh, _small(raw), None)
 
     reloaded = await catalog_service.get_by_id(db, product.id)
-    updated = next(i for i in reloaded.images if i.alt == row.alt)
+    updated = next(i for i in reloaded.images if i.id == row.id)
     assert updated.source_url is None  # a later refresh retries
     assert updated.url == old_url
     assert updated.renditions == [

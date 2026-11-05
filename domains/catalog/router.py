@@ -50,6 +50,7 @@ from domains.catalog.errors import (
     PositionConflictError,
     PriceChangeUnconfirmedError,
     ProductArchivedError,
+    ProductImageNotFoundError,
     ProductInHighlightsError,
     ProductIsExcludedError,
     ProductIsPinnedError,
@@ -91,6 +92,7 @@ from domains.catalog.schemas import (
     ExplainResponse,
     ImageCreate,
     ImageResponse,
+    ImageUpdate,
     PriceChangeResponse,
     ProductCreate,
     ProductResponse,
@@ -775,6 +777,42 @@ async def upload_product_image(
         image_id=str(image.id),
         url=image.url,
         bytes=len(data),
+    )
+    return image
+
+
+@router.patch("/products/{product_id}/images/{image_id}", response_model=ImageResponse)
+@limit("default")
+async def update_product_image(
+    request: Request,
+    product_id: UUID,
+    image_id: UUID,
+    body: ImageUpdate,
+    admin: Admin = Depends(current_admin),
+    db: AsyncSession = Depends(get_db),
+) -> ImageResponse:
+    """Update a product image's alt text, display position, or linked variant."""
+    _ = request
+    try:
+        image = await service.update_image(db, product_id, image_id, body)
+    except ProductNotFoundError as exc:
+        raise _error(status.HTTP_404_NOT_FOUND, "product_not_found", str(exc)) from exc
+    except ProductImageNotFoundError as exc:
+        raise _error(status.HTTP_404_NOT_FOUND, "product_image_not_found", str(exc)) from exc
+    except ImageVariantMismatchError as exc:
+        raise _error(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "image_variant_mismatch", str(exc)
+        ) from exc
+    await audit.record(
+        db,
+        admin,
+        "product_image_updated",
+        "product",
+        product_id,
+        image_id=str(image.id),
+        alt=image.alt,
+        position=image.position,
+        variant_id=str(image.variant_id) if image.variant_id else None,
     )
     return image
 

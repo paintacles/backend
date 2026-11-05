@@ -384,3 +384,87 @@ def test_asset_keys_recognizes_images_catalog_and_legacy_uploads(monkeypatch):
     )
     legacy_keys = image_service.asset_keys(legacy_image)
     assert "uploads/catalog/legacy456.jpg" in legacy_keys
+
+
+async def test_admin_can_update_product_image_alt_and_position(
+    client, admin_headers, source, stored, db
+):
+    product = await _product_api(client, admin_headers)
+    upload_res = await client.post(
+        f"{P}/products/{product['id']}/images/upload",
+        files=_file_payload(_jpeg_bytes()),
+        data={"alt": "Original Alt", "position": 0},
+        headers=admin_headers,
+    )
+    assert upload_res.status_code == 201
+    image_id = upload_res.json()["id"]
+
+    patch_res = await client.patch(
+        f"{P}/products/{product['id']}/images/{image_id}",
+        json={"alt": "New SEO Alt Text | Paintacles", "position": 3},
+        headers=admin_headers,
+    )
+    assert patch_res.status_code == 200
+    body = patch_res.json()
+    assert body["alt"] == "New SEO Alt Text | Paintacles"
+    assert body["position"] == 3
+
+    # Check persistence in DB
+    row = await db.get(ProductImage, uuid.UUID(image_id))
+    assert row.alt == "New SEO Alt Text | Paintacles"
+    assert row.position == 3
+
+
+async def test_update_product_image_guards_and_errors(client, admin_headers, source, stored):
+    product = await _product_api(client, admin_headers)
+    upload_res = await client.post(
+        f"{P}/products/{product['id']}/images/upload",
+        files=_file_payload(_jpeg_bytes()),
+        data={"alt": "Original", "position": 0},
+        headers=admin_headers,
+    )
+    assert upload_res.status_code == 201
+    image_id = upload_res.json()["id"]
+
+    # 401 for unauthenticated
+    unauth = await client.patch(
+        f"{P}/products/{product['id']}/images/{image_id}",
+        json={"alt": "Hacker alt"},
+    )
+    assert unauth.status_code == 401
+
+    # 404 for unknown image_id
+    missing_img = await client.patch(
+        f"{P}/products/{product['id']}/images/{uuid.uuid4()}",
+        json={"alt": "Missing img"},
+        headers=admin_headers,
+    )
+    assert missing_img.status_code == 404
+    assert missing_img.json()["error"]["code"] == "product_image_not_found"
+
+    # 404 for unknown product_id
+    missing_prod = await client.patch(
+        f"{P}/products/{uuid.uuid4()}/images/{image_id}",
+        json={"alt": "Missing prod"},
+        headers=admin_headers,
+    )
+    assert missing_prod.status_code == 404
+    assert missing_prod.json()["error"]["code"] == "product_not_found"
+
+    # 422 for invalid variant mismatch
+    bad_variant = await client.patch(
+        f"{P}/products/{product['id']}/images/{image_id}",
+        json={"variant_id": str(uuid.uuid4())},
+        headers=admin_headers,
+    )
+    assert bad_variant.status_code == 422
+    assert bad_variant.json()["error"]["code"] == "image_variant_mismatch"
+
+    # 422 for alt exceeding 255 chars
+    too_long = await client.patch(
+        f"{P}/products/{product['id']}/images/{image_id}",
+        json={"alt": "x" * 256},
+        headers=admin_headers,
+    )
+    assert too_long.status_code == 422
+    assert too_long.json()["error"]["code"] == "validation_error"

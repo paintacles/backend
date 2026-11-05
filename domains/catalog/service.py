@@ -36,6 +36,7 @@ from domains.catalog.errors import (
     PositionConflictError,
     PriceChangeUnconfirmedError,
     ProductArchivedError,
+    ProductImageNotFoundError,
     ProductInHighlightsError,
     ProductIsExcludedError,
     ProductIsPinnedError,
@@ -65,6 +66,7 @@ from domains.catalog.schemas import (
     CollectionImageSet,
     CollectionUpdate,
     ImageCreate,
+    ImageUpdate,
     ProductCreate,
     ProductUpdate,
     VariantAdd,
@@ -370,6 +372,26 @@ async def upload_product_image(
     )
     await repository.save(db, image)
     await image_service.kick(db)
+    return image
+
+
+async def update_image(
+    db: AsyncSession, product_id: UUID, image_id: UUID, data: ImageUpdate
+) -> ProductImage:
+    """Update a product image's alt text, display position, or linked variant."""
+    product = await get_by_id(db, product_id)
+    image = next((img for img in product.images if img.id == image_id), None)
+    if image is None:
+        raise ProductImageNotFoundError(image_id)
+    if "variant_id" in data.model_fields_set:
+        if data.variant_id is not None and all(v.id != data.variant_id for v in product.variants):
+            raise ImageVariantMismatchError(data.variant_id)
+        image.variant_id = data.variant_id
+    if "alt" in data.model_fields_set:
+        image.alt = data.alt
+    if "position" in data.model_fields_set and data.position is not None:
+        image.position = data.position
+    await repository.save(db, image)
     return image
 
 

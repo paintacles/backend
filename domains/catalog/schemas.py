@@ -259,6 +259,20 @@ class ImageCreate(BaseModel):
         return check_image_url(value)
 
 
+class ImageUpdate(BaseModel):
+    alt: str | None = Field(None, max_length=255)
+    position: int | None = Field(None, ge=0, le=INT4_MAX)
+    variant_id: UUID | None = None
+
+    @field_validator("alt")
+    @classmethod
+    def _alt_clean(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+
 class RenditionResponse(BaseModel):
     width: int
     height: int

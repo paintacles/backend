@@ -40,6 +40,12 @@ class ImageVariantMismatchError(Exception):
         self.variant_id = variant_id
 
 
+class ProductImageNotFoundError(Exception):
+    def __init__(self, image_id: UUID | str) -> None:
+        super().__init__(f"product image not found: {image_id}")
+        self.image_id = image_id
+
+
 class ProductNotSellableError(Exception):
     """Publish refused: going live would sell something we cannot fulfill."""
 

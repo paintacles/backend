@@ -366,26 +366,39 @@ def _assert_importable(norm: dict) -> None:
         seen.add(v["sku"])
 
 
+def _default_image_alt(title: str, img: dict) -> str:
+    """A customer-facing, SEO-friendly alt description for a supplier mockup.
+
+    Never names the supplier or uses 'print on demand' (see AGENTS.md rule).
+    Format: '{Product Title} - {Position} View | Paintacles' or '{Product Title} | Paintacles'.
+    """
+    pos = str(img.get("position") or "").strip().lower()
+    if pos and pos not in {"other", "default"}:
+        return f"{title} - {pos.title()} View | Paintacles"
+    if img.get("is_default"):
+        return f"{title} - Main View | Paintacles"
+    return f"{title} | Paintacles"
+
+
 def _supplier_rows(product: Product, norm: dict, wanted: set[str]) -> list[ProductImage]:
-    """Product-level rows the supplier owns. Identity is the mockup id stored in `alt`.
+    """Product-level rows the supplier owns. Identity is the mockup id stored in
+    `provider_mockup_id` (with fallback to `alt` for legacy rows).
 
     `imported_ids` covers rows written by older syncs; the product-id prefix covers mockups
     the supplier added after the first import (the bug that duplicated them). Variant-linked
-    rows never match; an owner upload matches only if its alt text reuses a supplier mockup id.
+    rows never match; an owner upload matches only if its mockup id reuses a supplier mockup id.
     """
     meta = (product.metafields or {}).get("images_meta", {}) or {}
     prev_ids = set(meta.get("imported_ids", []))
     prefix = f"{norm['printify_product_id']}_"
-    return [
-        row
-        for row in product.images
-        if row.variant_id is None
-        and (
-            (row.alt or "") in wanted
-            or (row.alt or "") in prev_ids
-            or (row.alt or "").startswith(prefix)
-        )
-    ]
+    out = []
+    for row in product.images:
+        if row.variant_id is not None:
+            continue
+        mock = row.provider_mockup_id or row.alt or ""
+        if mock in wanted or mock in prev_ids or mock.startswith(prefix):
+            out.append(row)
+    return out
 
 
 def _supplier_row_ids(product: Product) -> tuple[set[str], str]:
@@ -404,7 +417,10 @@ def _unmirrored_count(product: Product) -> int:
         1
         for i in product.images
         if i.variant_id is None
-        and ((i.alt or "") in prev_ids or (i.alt or "").startswith(prefix))
+        and (
+            (i.provider_mockup_id or i.alt or "") in prev_ids
+            or (i.provider_mockup_id or i.alt or "").startswith(prefix)
+        )
         and (i.source_url is None or not image_service.is_mirrored_url(i.url))
     )
 
@@ -420,7 +436,10 @@ def _legacy_mirror_count(product: Product) -> int:
         1
         for i in product.images
         if i.variant_id is None
-        and ((i.alt or "") in prev_ids or (i.alt or "").startswith(prefix))
+        and (
+            (i.provider_mockup_id or i.alt or "") in prev_ids
+            or (i.provider_mockup_id or i.alt or "").startswith(prefix)
+        )
         and i.source_url is None
         and image_service.is_mirrored_url(i.url)
     )
@@ -511,10 +530,14 @@ def _public_images(product: Product, listed: list[Variant]) -> list[dict]:
             ids.append(i.variant_id)
         if not ids and (i.provider_variant_ids or i.variant_id):
             continue
+        alt = i.alt
+        mock_id = getattr(i, "provider_mockup_id", None)
+        if not alt or (mock_id and alt == mock_id):
+            alt = f"{product.title} | Paintacles"
         out.append(
             {
                 "url": image_service.primary_image_url(i.renditions, i.url),
-                "alt": i.alt,
+                "alt": alt,
                 "position": i.position,
                 "width": i.width_px,
                 "height": i.height_px,
@@ -801,7 +824,8 @@ async def import_printify_product(
                 product_id=product.id,
                 url=url,
                 source_url=img["src"],
-                alt=img["mockup_id"],
+                provider_mockup_id=img["mockup_id"],
+                alt=_default_image_alt(product.title, img),
                 position=position,
                 provider_variant_ids=[str(i) for i in img["variant_ids"]],
             )
@@ -1001,7 +1025,10 @@ async def apply_content_sync(
         )
         if any(
             row.variant_id is None
-            and ((row.alt or "") in prev_ids or (row.alt or "").startswith(prefix))
+            and (
+                (row.provider_mockup_id or row.alt or "") in prev_ids
+                or (row.provider_mockup_id or row.alt or "").startswith(prefix)
+            )
             for row in product.images
         ):
             raise ProviderPayloadError("provider payload has no images")
@@ -1213,7 +1240,7 @@ async def _reconcile_images(
     touched = 0
     by_mock: dict[str, ProductImage] = {}
     for row in managed:
-        mock = row.alt or ""
+        mock = row.provider_mockup_id or row.alt or ""
         kept = by_mock.get(mock)
         if kept is None:
             by_mock[mock] = row
@@ -1249,7 +1276,8 @@ async def _reconcile_images(
                     product_id=product.id,
                     url=url,
                     source_url=img["src"],
-                    alt=mock,
+                    provider_mockup_id=mock,
+                    alt=_default_image_alt(product.title, img),
                     position=position,
                     provider_variant_ids=linked,
                 )
@@ -1319,8 +1347,11 @@ async def _reconcile_images(
                 row.url = mirrored
                 changed = True
 
-        if row.alt != mock:
-            row.alt = mock
+        if row.provider_mockup_id != mock:
+            row.provider_mockup_id = mock
+            changed = True
+        if not row.alt or row.alt == mock:
+            row.alt = _default_image_alt(product.title, img)
             changed = True
         if row.position != position:
             row.position = position
@@ -1344,16 +1375,16 @@ async def _reconcile_images(
 
     mirrored_rows = (
         await db.execute(
-            select(ProductImage.alt, ProductImage.url).where(
+            select(ProductImage.provider_mockup_id, ProductImage.alt, ProductImage.url).where(
                 ProductImage.product_id == product.id,
                 ProductImage.variant_id.is_(None),
             )
         )
     ).all()
     mirrored_ids = sorted(
-        alt
-        for alt, url in mirrored_rows
-        if (alt or "") in wanted and image_service.is_mirrored_url(url)
+        (mock_id or alt)
+        for mock_id, alt, url in mirrored_rows
+        if ((mock_id or alt) or "") in wanted and image_service.is_mirrored_url(url)
     )
     stash = dict(meta)
     stash.update(

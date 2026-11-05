@@ -202,6 +202,9 @@ class ProductImage(IdMixin, Base):
     # The supplier URL this row was last synced from. `url` may be our R2 mirror, so it
     # cannot say whether the supplier's picture changed; this can.
     source_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # The supplier mockup id this row represents (e.g. from Printify). Identity is preserved
+    # here so `alt` can store human- and SEO-friendly copy without breaking sync reconciliation.
+    provider_mockup_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     alt: Mapped[str | None] = mapped_column(String(255), nullable=True)
     position: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     created_at: Mapped[datetime] = mapped_column(

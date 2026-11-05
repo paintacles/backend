@@ -2294,6 +2294,7 @@ The customer-safe view of an active product: no provider ids, cost or sync inter
 | `variants` | array of object | Listed variants, ordered by `position`: `{id, sku, title, price_minor, compare_at_minor, options, position, is_default, available, unavailable_reason}`. `price_minor` is null when the currency has no fresh rate. |
 | `variants[].is_default` | boolean | True for the variant the supplier marks as the product's primary one. At most one listed variant has it; none when the primary variant is not listed (or the product is hand-made). Open the product on it and take the card picture from the pictures whose `variant_ids` contain it; fall back to the first buyable variant when it is false everywhere or the primary one cannot be bought. It does not move `position`. |
 | `images` | array of object | Images ordered by `position`: `{url, alt, position, width, height, renditions, thumbhash, variant_ids}`. Every picture the product has is listed, with no cap. |
+| `images[].alt` | string \| null | Descriptive alternative text for SEO and screen readers (e.g. `"{Product Title} - Front View | Paintacles"`). Generated automatically on import/sync and sanitized so internal supplier mockup IDs are never exposed. |
 | `images[].variant_ids` | array of UUID string | The listed variants the picture is for. A colour's picture lists every size of that colour. Empty means the picture is shared: show it for every variant. To show one colour's gallery, keep the images whose `variant_ids` is empty or contains the selected variant's `id`. A picture made only for variants that are no longer listed is left out. |
 
 **Status Codes**
@@ -3348,6 +3349,93 @@ Body: `multipart/form-data`
 | `image_rejected` | 422 | null | - | The image bytes could not be decoded, have an unsupported format, or exceed pixel limits. |
 | `validation_error` | 422 | First failing field | `errors` | Form field constraint failure. |
 | `storage_unavailable` | 503 | null | - | Object storage could not be reached. |
+| `rate_limited` | 429 | null | `limit` | Too many requests. |
+
+### PATCH /products/{product_id}/images/{image_id}
+
+Admin: update a product image's alt text, display position, or attached variant. Custom alt text edited here is preserved across Printify catalog synchronizations without being overwritten.
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Path parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `product_id` | UUID string | Yes | - | Identifier of the product. |
+| `image_id` | UUID string | Yes | - | Identifier of the image to update. |
+
+Headers:
+
+| Name | Value | Required | Notes |
+|---|---|---|---|
+| `Content-Type` | `application/json` | Yes | - |
+
+Body:
+
+| Field | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `alt` | string \| null | No | Max length 255 | Descriptive alternative text for SEO and screen readers. Pass null or blank string to clear. |
+| `position` | integer \| null | No | Min 0; Max 2147483647 | Display order among the product's images, 0 first. |
+| `variant_id` | UUID string \| null | No | - | Link to a variant of this product; null to make it shared across all variants. |
+
+Example body:
+
+```json
+{
+  "alt": "Front view of handmade ceramic mug on wooden table",
+  "position": 0,
+  "variant_id": null
+}
+```
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "id": "550e8400-e29b-41d4-a716-446655440000",
+  "product_id": "550e8400-e29b-41d4-a716-446655440000",
+  "variant_id": null,
+  "url": "https://cdn.example.com/images/catalog/f2894177ad934307058192da4bf240d8b7a891023464e5ab4939d127285c931b.jpg",
+  "alt": "Front view of handmade ceramic mug on wooden table",
+  "position": 0,
+  "created_at": "2026-10-20T12:00:00Z",
+  "width": 2400,
+  "height": 1600,
+  "renditions": [
+    {
+      "width": 320,
+      "height": 213,
+      "url": "https://cdn.example.com/renditions/ab12/320.webp"
+    }
+  ],
+  "thumbhash": "3wcCDIJ3j8pzpqh1eXRwb/mJlw=="
+}
+```
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | Missing, expired or invalid token |
+| `403` | Token is not an admin token, or the admin lacks the role |
+| `404` | No product with `product_id` exists, or no image with `image_id` belongs to this product |
+| `422` | The linked variant does not belong to this product, or validation error |
+| `429` | Rate limit exceeded (`rate_limited`) |
+
+**Error Codes**
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `product_not_found` | 404 | null | - | No product with this id exists. |
+| `product_image_not_found` | 404 | null | - | No image with this id belongs to this product. |
+| `image_variant_mismatch` | 422 | null | - | The image is linked to a variant that does not belong to this product. |
+| `validation_error` | 422 | First failing field | `errors` | Field constraint failure. |
 | `rate_limited` | 429 | null | `limit` | Too many requests. |
 
 ### POST /products/{product_id}/images/renditions
@@ -6938,7 +7026,8 @@ Every route-specific code this domain returns, with the routes that can return i
 | `grant_not_found` | 404 | No upload grant with this id exists. | `POST /media/upload-grant/{grant_id}/finalize` |
 | `member_not_found` | 404 | The product is not pinned to this collection. | `DELETE /collections/{collection_id}/products/{product_id}` |
 | `override_not_found` | 404 | No such recommendation override exists. | `DELETE /products/{product_id}/recommendation-overrides/{related_id}` |
-| `product_not_found` | 404 | No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one). | `DELETE /products/{product_id}`; `GET /products/handle/{handle}`; `GET /products/handle/{handle}/storefront`; `GET /products/{product_id}`; `GET /products/{product_id}/quality`; `GET /products/{product_id}/recommendation-overrides`; `GET /products/{product_id}/recommendations`; `PATCH /products/{product_id}`; `POST /collections/{collection_id}/exclusions`; `POST /collections/{collection_id}/products`; `POST /media/upload-grant`; `POST /products/{product_id}/archive`; `POST /products/{product_id}/artwork`; `POST /products/{product_id}/images`; `POST /products/{product_id}/images/renditions`; `POST /products/{product_id}/publish`; `POST /products/{product_id}/recommendation-overrides`; `POST /products/{product_id}/variants`; `POST /recommendations/refresh`; `PUT /products/{product_id}/recommendation-overrides/order`; `PUT /products/{product_id}/variants/order` |
+| `product_image_not_found` | 404 | No image with this id belongs to this product. | `PATCH /products/{product_id}/images/{image_id}` |
+| `product_not_found` | 404 | No product with this id or handle exists (for the public, a product that is not live reads the same as an unknown one). | `DELETE /products/{product_id}`; `GET /products/handle/{handle}`; `GET /products/handle/{handle}/storefront`; `GET /products/{product_id}`; `GET /products/{product_id}/quality`; `GET /products/{product_id}/recommendation-overrides`; `GET /products/{product_id}/recommendations`; `PATCH /products/{product_id}`; `PATCH /products/{product_id}/images/{image_id}`; `POST /collections/{collection_id}/exclusions`; `POST /collections/{collection_id}/products`; `POST /media/upload-grant`; `POST /products/{product_id}/archive`; `POST /products/{product_id}/artwork`; `POST /products/{product_id}/images`; `POST /products/{product_id}/images/renditions`; `POST /products/{product_id}/publish`; `POST /products/{product_id}/recommendation-overrides`; `POST /products/{product_id}/variants`; `POST /recommendations/refresh`; `PUT /products/{product_id}/recommendation-overrides/order`; `PUT /products/{product_id}/variants/order` |
 | `variant_not_found` | 404 | No variant with this id exists. | `DELETE /variants/{variant_id}`; `GET /variants/{variant_id}/price-history`; `PATCH /variants/{variant_id}` |
 | `collection_change_unconfirmed` | 409 | A rule change would add or drop live products and was not confirmed. | `PATCH /collections/{collection_id}` |
 | `collection_has_no_rule` | 409 | A manual collection has no rule to exclude a product from; unpin the product instead. | `POST /collections/{collection_id}/exclusions` |
@@ -6959,7 +7048,7 @@ Every route-specific code this domain returns, with the routes that can return i
 | `currency_unavailable` | 422 | The requested currency has no fresh exchange rate, so prices cannot be shown in it. | `GET /search` |
 | `highlight_not_active` | 422 | A product in the list is not live (active), so it cannot be a highlight. `meta.product_ids` names the offenders. | `PUT /highlights` |
 | `highlight_unknown_product` | 422 | A product id in the list does not exist. `meta.product_ids` names the offenders. | `PUT /highlights` |
-| `image_variant_mismatch` | 422 | The image is linked to a variant that does not belong to this product. | `POST /products/{product_id}/images` |
+| `image_variant_mismatch` | 422 | The image is linked to a variant that does not belong to this product. | `PATCH /products/{product_id}/images/{image_id}`; `POST /products/{product_id}/images` |
 | `invalid_search_filter` | 422 | The search filters are not valid: too many tags, options or colours, an `option` that is not `Name:Value`, an unknown colour family, a blank tag, or `min_price` above `max_price`. | `GET /collections/handle/{handle}`; `GET /products/handle/{handle}`; `GET /products/handle/{handle}/storefront`; `GET /search` |
 | `invalid_variant` | 422 | The variant would end up in an invalid state (for example a compare-at price below the price). | `PATCH /variants/{variant_id}` |
 | `member_order_mismatch` | 422 | `product_ids` must list every pinned member of the collection exactly once. | `PUT /collections/{collection_id}/products/order` |
@@ -7918,7 +8007,7 @@ Every image in a product response (`images[]`, on admin and storefront reads) ca
 web-sized copies:
 
 ```json
-{"url": "https://…/front.jpg", "alt": "front", "position": 0, "width": 2400, "height": 1600,
+{"url": "https://…/front.jpg", "alt": "Classic Ceramic Mug - Front View | Paintacles", "position": 0, "width": 2400, "height": 1600,
  "renditions": [{"width": 320, "height": 213, "url": "https://cdn…/renditions/ab12…/320.webp"},
                 {"width": 640, "height": 427, "url": "…/640.webp"},
                 {"width": 1024, "height": 683, "url": "…/1024.webp"},
