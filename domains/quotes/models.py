@@ -94,13 +94,22 @@ class PersonalisationQuote(IdMixin, TimestampMixin, Base):
 
     # The customer request
     category: Mapped[PersonalisationCategory] = mapped_column(
-        Enum(PersonalisationCategory, name="personalisation_category"), nullable=False
+        Enum(
+            PersonalisationCategory,
+            name="personalisation_category",
+            values_callable=lambda x: [e.value for e in x],
+        ),
+        nullable=False,
     )
     note: Mapped[str] = mapped_column(String(300), nullable=False)
 
     # Resolution state
     status: Mapped[QuoteStatus] = mapped_column(
-        Enum(QuoteStatus, name="quote_status"),
+        Enum(
+            QuoteStatus,
+            name="quote_status",
+            values_callable=lambda x: [e.value for e in x],
+        ),
         nullable=False,
         default=QuoteStatus.PENDING,
         server_default="pending",
@@ -108,7 +117,12 @@ class PersonalisationQuote(IdMixin, TimestampMixin, Base):
     )
     admin_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     decline_reason: Mapped[QuoteDeclineReason | None] = mapped_column(
-        Enum(QuoteDeclineReason, name="quote_decline_reason"), nullable=True
+        Enum(
+            QuoteDeclineReason,
+            name="quote_decline_reason",
+            values_callable=lambda x: [e.value for e in x],
+        ),
+        nullable=True,
     )
     customer_message: Mapped[str | None] = mapped_column(String(500), nullable=True)
     handled_by: Mapped[uuid.UUID | None] = mapped_column(
@@ -156,7 +170,11 @@ class BulkQuote(IdMixin, TimestampMixin, Base):
 
     # Resolution state
     status: Mapped[QuoteStatus] = mapped_column(
-        Enum(QuoteStatus, name="quote_status"),
+        Enum(
+            QuoteStatus,
+            name="quote_status",
+            values_callable=lambda x: [e.value for e in x],
+        ),
         nullable=False,
         default=QuoteStatus.PENDING,
         server_default="pending",
@@ -164,7 +182,12 @@ class BulkQuote(IdMixin, TimestampMixin, Base):
     )
     admin_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     decline_reason: Mapped[QuoteDeclineReason | None] = mapped_column(
-        Enum(QuoteDeclineReason, name="quote_decline_reason"), nullable=True
+        Enum(
+            QuoteDeclineReason,
+            name="quote_decline_reason",
+            values_callable=lambda x: [e.value for e in x],
+        ),
+        nullable=True,
     )
     customer_message: Mapped[str | None] = mapped_column(String(500), nullable=True)
     handled_by: Mapped[uuid.UUID | None] = mapped_column(
