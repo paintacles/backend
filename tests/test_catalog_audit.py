@@ -362,7 +362,7 @@ def test_every_mutating_catalog_route_takes_the_acting_admin():
     from domains.catalog.router import router
 
     routes = _mutating(router)
-    assert len(routes) == 39  # a count to make a new route a deliberate decision
+    assert len(routes) == 41  # a count to make a new route a deliberate decision
     missing = [r.path for r in routes if not _depends_on(r, current_admin)]
     assert missing == []
 
