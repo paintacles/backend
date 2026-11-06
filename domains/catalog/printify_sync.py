@@ -380,6 +380,60 @@ def _default_image_alt(title: str, img: dict) -> str:
     return f"{title} | Paintacles"
 
 
+def is_supplier_mockup_id(alt: str | None, product: Product | None = None) -> bool:
+    """Whether an alt string is actually an internal supplier mockup id.
+
+    Identity is historical: before provider_mockup_id was decoupled, Printify's
+    mockup id was stored in `ProductImage.alt`. Legacy rows may still carry it.
+    """
+    if not alt:
+        return False
+    if product:
+        if any(alt == i.provider_mockup_id for i in product.images if i.provider_mockup_id):
+            return True
+        meta = (product.metafields or {}).get("images_meta", {}) or {}
+        if alt in set(meta.get("imported_ids", [])):
+            return True
+        provider = (product.metafields or {}).get("provider", {}) or {}
+        pid = provider.get("printify_product_id")
+        if pid and (alt == str(pid) or alt.startswith(f"{pid}_")):
+            return True
+    return bool(re.match(r"^[0-9a-f]{24}_", alt))
+
+
+def alt_from_mockup_or_position(
+    title: str,
+    mockup_id: str | None = None,
+    source_url: str | None = None,
+    position: int = 0,
+) -> str:
+    """Derive a customer-facing SEO alt description when raw provider payload is absent.
+
+    Parses the camera angle from Printify's source URL (?camera_label=...) or the
+    mockup id suffix (e.g. '_front', '_back', '_person-1-front').
+    """
+    label: str | None = None
+    if source_url and "camera_label=" in source_url:
+        match = re.search(r"[?&]camera_label=([^&#]+)", source_url)
+        if match:
+            label = match.group(1).strip()
+    if not label and mockup_id:
+        parts = mockup_id.split("_")
+        if len(parts) >= 4:
+            cand = parts[-1].strip()
+            if not cand.isdigit():
+                label = cand
+    if label:
+        clean = label.replace("-", " ").strip().lower()
+        if clean not in {"other", "default"}:
+            if clean == "size chart":
+                return f"{title} - Size Chart | Paintacles"
+            return f"{title} - {clean.title()} View | Paintacles"
+    if position == 0:
+        return f"{title} - Main View | Paintacles"
+    return f"{title} | Paintacles"
+
+
 def _supplier_rows(product: Product, norm: dict, wanted: set[str]) -> list[ProductImage]:
     """Product-level rows the supplier owns. Identity is the mockup id stored in
     `provider_mockup_id` (with fallback to `alt` for legacy rows).
@@ -532,8 +586,14 @@ def _public_images(product: Product, listed: list[Variant]) -> list[dict]:
             continue
         alt = i.alt
         mock_id = getattr(i, "provider_mockup_id", None)
-        if not alt or (mock_id and alt == mock_id):
-            alt = f"{product.title} | Paintacles"
+        if not alt or (mock_id and alt == mock_id) or is_supplier_mockup_id(alt, product):
+            effective_mock = mock_id or (alt if is_supplier_mockup_id(alt, product) else None)
+            alt = alt_from_mockup_or_position(
+                product.title,
+                mockup_id=effective_mock,
+                source_url=i.source_url,
+                position=i.position,
+            )
         out.append(
             {
                 "url": image_service.primary_image_url(i.renditions, i.url),
@@ -1350,7 +1410,7 @@ async def _reconcile_images(
         if row.provider_mockup_id != mock:
             row.provider_mockup_id = mock
             changed = True
-        if not row.alt or row.alt == mock:
+        if not row.alt or row.alt == mock or is_supplier_mockup_id(row.alt, product):
             row.alt = _default_image_alt(product.title, img)
             changed = True
         if row.position != position:

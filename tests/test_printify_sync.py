@@ -604,3 +604,73 @@ async def test_custom_alt_text_is_preserved_during_sync_reconciliation(db, raw):
     reloaded = await catalog_service.get_by_id(db, product.id)
     kept_image = next(i for i in reloaded.images if i.provider_mockup_id == original_mockup_id)
     assert kept_image.alt == custom_alt
+
+
+async def test_public_images_sanitizes_legacy_images_without_provider_mockup_id(db, raw):
+    """Storefront must derive view-specific SEO alt text and never leak supplier mockup ids,
+    even for legacy rows where provider_mockup_id is NULL and alt contains a raw mockup id."""
+    product, _ = await printify_sync.import_printify_product(db, raw, None)
+
+    # Revert image rows to pre-13cecbf legacy state (provider_mockup_id is None, alt has raw mockup id)
+    for img_row, raw_img in zip(product.images, printify_sync._pick_sync_images(raw["images"])):
+        img_row.provider_mockup_id = None
+        img_row.alt = raw_img["mockup_id"]
+    await db.flush()
+
+    public = printify_sync.present_public(product)
+    mockup_ids = {i["mockup_id"] for i in raw["images"]}
+
+    assert len(public["images"]) > 0
+    for img in public["images"]:
+        assert img["alt"] is not None
+        assert "Paintacles" in img["alt"]
+        assert product.title in img["alt"]
+        assert img["alt"] not in mockup_ids
+
+    # The first image (position 0) or front/back should have descriptive view text
+    assert any("View" in img["alt"] or "Main" in img["alt"] for img in public["images"])
+
+
+async def test_backfill_product_image_alts_script(db, raw, monkeypatch):
+    """The backfill script updates legacy provider_mockup_id and alt while preserving custom copy."""
+    import argparse
+
+    from scripts import backfill_product_image_alts
+
+    product, _ = await printify_sync.import_printify_product(db, raw, None)
+
+    # Set up legacy state
+    for idx, (img_row, raw_img) in enumerate(
+        zip(product.images, printify_sync._pick_sync_images(raw["images"]))
+    ):
+        if idx == 0:
+            # Custom admin curated alt text
+            img_row.alt = "Custom Summer Shirt Art"
+            img_row.provider_mockup_id = None
+        else:
+            img_row.alt = raw_img["mockup_id"]
+            img_row.provider_mockup_id = None
+    await db.flush()
+
+    # Run the backfill script for this product with --apply
+    args = argparse.Namespace(apply=True, product_id=product.id, verbose=False)
+    report = await backfill_product_image_alts.run(args, session=db)
+    assert report["products_modified"] == 1
+    assert report["alts_updated"] > 0
+
+    from domains.catalog import service as catalog_service
+
+    reloaded = await catalog_service.get_by_id(db, product.id)
+
+    # Custom alt text must be preserved, but provider_mockup_id backfilled
+    custom_img = reloaded.images[0]
+    assert custom_img.alt == "Custom Summer Shirt Art"
+    assert custom_img.provider_mockup_id is not None
+
+    # Other images must have provider_mockup_id and SEO alt text backfilled
+    mockup_ids = {i["mockup_id"] for i in raw["images"]}
+    for img in reloaded.images[1:]:
+        assert img.provider_mockup_id is not None
+        assert img.alt not in mockup_ids
+        assert "Paintacles" in (img.alt or "")
+        assert product.title in (img.alt or "")
