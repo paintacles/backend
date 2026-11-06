@@ -28489,12 +28489,12 @@
             "type": "string",
             "title": "Category"
           },
-          "implied_by": {
+          "implies": {
             "items": {
               "type": "string"
             },
             "type": "array",
-            "title": "Implied By"
+            "title": "Implies"
           }
         },
         "type": "object",
@@ -28503,7 +28503,7 @@
           "name",
           "description",
           "category",
-          "implied_by"
+          "implies"
         ],
         "title": "ScopeDescriptor"
       },

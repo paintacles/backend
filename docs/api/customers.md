@@ -1854,14 +1854,14 @@ None.
     "name": "Catalog Read",
     "description": "Browse products, variants, pricing, specifications, and categories",
     "category": "Catalog",
-    "implied_by": []
+    "implies": []
   },
   {
     "scope": "cart:write",
     "name": "Cart Write",
     "description": "Add, modify, and remove cart items, promo codes, and gift packaging",
     "category": "Cart & Wishlist",
-    "implied_by": [
+    "implies": [
       "cart:read",
       "catalog:read"
     ]

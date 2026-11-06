@@ -252,8 +252,8 @@ async def test_list_available_scopes_endpoint(client):
     assert cw["name"] == "Cart Write"
     assert "cart items" in cw["description"].lower()
     assert cw["category"] == "Cart & Wishlist"
-    assert "cart:read" in cw["implied_by"]
-    assert "catalog:read" in cw["implied_by"]
+    assert "cart:read" in cw["implies"]
+    assert "catalog:read" in cw["implies"]
 
 
 async def test_patch_agent_token_updates_scopes_and_caps_without_rotating_secret(client):
@@ -322,6 +322,86 @@ async def test_patch_agent_token_updates_scopes_and_caps_without_rotating_secret
     )
     assert forbidden_r.status_code == 404
     assert forbidden_r.json()["error"]["code"] == "agent_token_not_found"
+
+
+async def test_patch_agent_token_spend_caps_validation_errors(client):
+    _, auth = await _register(client)
+    create_r = await client.post(
+        f"{C}/agent-tokens",
+        json={
+            "name": "Cap Bot",
+            "max_spend_per_order_minor": 2000,
+            "max_lifetime_spend_minor": 5000,
+        },
+        headers=auth,
+    )
+    assert create_r.status_code == 201
+    token_id = create_r.json()["id"]
+
+    # 1. Body-level validation error when per_order > lifetime
+    r_body = await client.patch(
+        f"{C}/agent-tokens/{token_id}",
+        json={"max_spend_per_order_minor": 8000, "max_lifetime_spend_minor": 3000},
+        headers=auth,
+    )
+    assert r_body.status_code == 422
+    assert r_body.json()["error"]["code"] == "validation_error"
+
+    # 2. Database-level validation error when new per_order > existing lifetime cap
+    r_conflict = await client.patch(
+        f"{C}/agent-tokens/{token_id}",
+        json={"max_spend_per_order_minor": 6000},
+        headers=auth,
+    )
+    assert r_conflict.status_code == 422
+    assert r_conflict.json()["error"]["code"] == "invalid_spend_caps"
+
+
+async def test_patch_agent_token_revoked_and_expired_fail_closed(client, db):
+    _, auth = await _register(client)
+
+    # 1. Revoked token cannot be patched
+    create_r1 = await client.post(
+        f"{C}/agent-tokens",
+        json={"name": "Revoke Test Bot"},
+        headers=auth,
+    )
+    assert create_r1.status_code == 201
+    tok1_id = create_r1.json()["id"]
+
+    del_r = await client.delete(f"{C}/agent-tokens/{tok1_id}", headers=auth)
+    assert del_r.status_code == 204
+
+    patch_revoked = await client.patch(
+        f"{C}/agent-tokens/{tok1_id}",
+        json={"name": "Revived Bot"},
+        headers=auth,
+    )
+    assert patch_revoked.status_code == 404
+    assert patch_revoked.json()["error"]["code"] == "agent_token_not_found"
+
+    # 2. Expired token cannot be patched
+    create_r2 = await client.post(
+        f"{C}/agent-tokens",
+        json={"name": "Expire Test Bot", "expires_in_days": 1},
+        headers=auth,
+    )
+    assert create_r2.status_code == 201
+    tok2_id = create_r2.json()["id"]
+
+    past_time = datetime.now(UTC) - timedelta(hours=2)
+    await db.execute(
+        update(AgentToken).where(AgentToken.id == uuid.UUID(tok2_id)).values(expires_at=past_time)
+    )
+    await db.commit()
+
+    patch_expired = await client.patch(
+        f"{C}/agent-tokens/{tok2_id}",
+        json={"name": "Zombie Bot"},
+        headers=auth,
+    )
+    assert patch_expired.status_code == 404
+    assert patch_expired.json()["error"]["code"] == "agent_token_not_found"
 
 
 async def test_mcp_tools_list_proactive_scope_annotations(client):
@@ -415,3 +495,8 @@ async def test_mcp_agent_permissions_resource(client):
     assert scoped_content["max_lifetime_spend_minor"] == 9000
     assert scoped_content["remaining_lifetime_budget_minor"] == 9000
     assert len(scoped_content["available_system_scopes"]) == 12
+    cat_read = next(
+        s for s in scoped_content["available_system_scopes"] if s["scope"] == "cart:write"
+    )
+    assert "cart:read" in cat_read["implies"]
+    assert "catalog:read" in cat_read["implies"]

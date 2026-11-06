@@ -68,7 +68,7 @@ async def read_resource(uri: str, context: AgentContext, db: AsyncSession) -> di
                 "name": meta.name,
                 "description": meta.description,
                 "category": meta.category,
-                "implied_by": sorted([d.value for d in SCOPE_DEPENDENCIES.get(s, set())]),
+                "implies": sorted([d.value for d in SCOPE_DEPENDENCIES.get(s, set())]),
             }
             for s, meta in SCOPE_REGISTRY.items()
         ]

@@ -363,7 +363,17 @@ async def update_agent_token(
     Token credentials (hash, prefix, creation date) remain immutable.
     """
     token = await repository.get_agent_token(db, customer_id, token_id)
-    if token is None or token.revoked_at is not None:
+    now = datetime.now(UTC)
+    expires_at = (
+        token.expires_at.replace(tzinfo=UTC)
+        if token is not None and token.expires_at is not None and token.expires_at.tzinfo is None
+        else (token.expires_at if token is not None else None)
+    )
+    if (
+        token is None
+        or token.revoked_at is not None
+        or (expires_at is not None and expires_at <= now)
+    ):
         raise AgentTokenNotFoundError(token_id)
 
     if data.name is not None:
@@ -403,14 +413,14 @@ def list_available_scopes() -> list[ScopeDescriptor]:
         meta = SCOPE_REGISTRY.get(scope_enum)
         if meta is None:
             continue
-        implied_by = [dep.value for dep in SCOPE_DEPENDENCIES.get(scope_enum, set())]
+        implies = [dep.value for dep in SCOPE_DEPENDENCIES.get(scope_enum, set())]
         descriptors.append(
             ScopeDescriptor(
                 scope=scope_enum.value,
                 name=meta.name,
                 description=meta.description,
                 category=meta.category,
-                implied_by=sorted(implied_by),
+                implies=sorted(implies),
             )
         )
     return descriptors

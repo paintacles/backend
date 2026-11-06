@@ -394,4 +394,4 @@ class ScopeDescriptor(BaseModel):
     name: str
     description: str
     category: str
-    implied_by: list[str]
+    implies: list[str]
