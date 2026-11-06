@@ -6,6 +6,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.errors import AppError
 from core.logging import get_logger
 from core.security import AgentScope
 from domains.mcp.audit import record_tool_audit
@@ -186,6 +187,65 @@ class McpServer:
                 log.exception("Unhandled error executing tool %s", tool_name)
                 return build_jsonrpc_error(rpc_id, -32603, "Internal server error")
 
+        elif method == "resources/list":
+            from domains.mcp.resources import get_resource_descriptors
+
+            return {
+                "jsonrpc": "2.0",
+                "id": rpc_id,
+                "result": {"resources": get_resource_descriptors()},
+            }
+
+        elif method == "resources/read":
+            uri = params.get("uri")
+            if not uri:
+                return build_jsonrpc_error(
+                    rpc_id, -32602, "Invalid params: 'uri' is required for resources/read"
+                )
+
+            from domains.mcp.resources import read_resource
+
+            try:
+                content = await read_resource(uri, context, db)
+                return {
+                    "jsonrpc": "2.0",
+                    "id": rpc_id,
+                    "result": content,
+                }
+            except McpProtocolError as exc:
+                return build_jsonrpc_error(rpc_id, exc.code, exc.message, exc.data)
+            except AppError as exc:
+                return build_jsonrpc_error(rpc_id, -32000, f"{exc.code}: {exc.message}")
+
+        elif method == "prompts/list":
+            from domains.mcp.prompts import get_prompt_descriptors
+
+            return {
+                "jsonrpc": "2.0",
+                "id": rpc_id,
+                "result": {"prompts": get_prompt_descriptors()},
+            }
+
+        elif method == "prompts/get":
+            prompt_name = params.get("name")
+            if not prompt_name:
+                return build_jsonrpc_error(
+                    rpc_id, -32602, "Invalid params: 'name' is required for prompts/get"
+                )
+
+            prompt_args = params.get("arguments", {})
+            from domains.mcp.prompts import get_prompt
+
+            try:
+                rendered = get_prompt(prompt_name, prompt_args)
+                return {
+                    "jsonrpc": "2.0",
+                    "id": rpc_id,
+                    "result": rendered,
+                }
+            except McpProtocolError as exc:
+                return build_jsonrpc_error(rpc_id, exc.code, exc.message, exc.data)
+
         else:
             return build_jsonrpc_error(rpc_id, -32601, f"Method '{method}' not found")
 
@@ -210,6 +270,12 @@ def register_default_tools(server: McpServer) -> None:
     )
     from domains.mcp.tools import (
         orders as order_tools,
+    )
+    from domains.mcp.tools import (
+        payments as payment_tools,
+    )
+    from domains.mcp.tools import (
+        post_purchase as post_purchase_tools,
     )
     from domains.mcp.tools import (
         promotions as promo_tools,
@@ -562,6 +628,83 @@ def register_default_tools(server: McpServer) -> None:
         },
         required_scope=AgentScope.CHECKOUT_CREATE,
         handler=order_tools.place_order,
+    )
+
+    # 8. Delegated Payments & Approval
+    server.register_tool(
+        name="pay_with_saved_card",
+        description="Authorize payment for an order using customer's saved tokenized card under dual spend limits.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "order_id": {
+                    "type": "string",
+                    "description": "Order UUID to pay for (must be in pending_payment status)",
+                },
+                "saved_card_id": {
+                    "type": "string",
+                    "description": "Optional saved card UUID (defaults to customer's active default card)",
+                },
+            },
+            "required": ["order_id"],
+        },
+        required_scope=AgentScope.CHECKOUT_PAY,
+        handler=payment_tools.pay_with_saved_card,
+    )
+
+    server.register_tool(
+        name="get_payment_approval_link",
+        description="Generate a secure customer checkout link for manual review and 1-click payment authorization.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "order_id": {
+                    "type": "string",
+                    "description": "Order UUID to generate payment approval link for",
+                },
+            },
+            "required": ["order_id"],
+        },
+        required_scope=AgentScope.CHECKOUT_CREATE,
+        handler=payment_tools.get_payment_approval_link,
+    )
+
+    # 9. Post-Purchase Tracking & Cancellation
+    server.register_tool(
+        name="get_order_status",
+        description="Retrieve live order status, purchased item breakdown, and carrier tracking links.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "order_id": {
+                    "type": "string",
+                    "description": "Optional order UUID (defaults to customer's most recent order)",
+                },
+            },
+        },
+        required_scope=AgentScope.ORDERS_READ,
+        handler=post_purchase_tools.get_order_status,
+    )
+
+    server.register_tool(
+        name="cancel_pending_order",
+        description="Cancel an unpaid or pre-production order before printing with automatic full refund if paid.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "order_id": {
+                    "type": "string",
+                    "description": "Order UUID to cancel",
+                },
+                "reason": {
+                    "type": "string",
+                    "description": "Optional cancellation reason (max 200 chars)",
+                },
+            },
+            "required": ["order_id"],
+        },
+        required_scope=AgentScope.ORDERS_CANCEL,
+        handler=post_purchase_tools.cancel_pending_order,
     )
 
 

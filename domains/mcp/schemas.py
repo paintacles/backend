@@ -136,3 +136,60 @@ class McpPaymentResponse(BaseModel):
     currency: str
     auth_url: str | None = None
     message: str
+
+
+class McpApprovalLinkResponse(BaseModel):
+    order_id: UUID
+    order_number: str
+    checkout_url: str
+    total_minor: int
+    currency: str
+    status: str
+
+
+class McpFulfillmentTracking(BaseModel):
+    status: str
+    carrier: str | None = None
+    tracking_number: str | None = None
+    tracking_url: str | None = None
+
+
+class McpOrderTrackingSummary(BaseModel):
+    order_id: UUID
+    order_number: str
+    status: str
+    total_minor: int
+    currency: str
+    created_at: str
+    item_count: int
+    items: list[dict[str, Any]] = Field(default_factory=list, max_length=20)
+    is_gift: bool = False
+    tracking: McpFulfillmentTracking | None = None
+
+
+class McpCancelResponse(BaseModel):
+    order_id: UUID
+    order_number: str
+    status: str = "cancelled"
+    was_paid: bool = False
+    refund_initiated: bool = False
+    message: str
+
+
+class McpResourceDescriptor(BaseModel):
+    uri: str
+    name: str
+    description: str | None = None
+    mimeType: str | None = "application/json"
+
+
+class McpPromptArgument(BaseModel):
+    name: str
+    description: str | None = None
+    required: bool = False
+
+
+class McpPromptDescriptor(BaseModel):
+    name: str
+    description: str | None = None
+    arguments: list[McpPromptArgument] = Field(default_factory=list)
