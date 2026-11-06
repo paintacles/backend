@@ -197,10 +197,25 @@ mcp_server = McpServer()
 def register_default_tools(server: McpServer) -> None:
     """Register all built-in Phase 2 catalog, review, cart, and wishlist MCP tools."""
     from domains.mcp.tools import (
+        addresses as address_tools,
+    )
+    from domains.mcp.tools import (
         cart as cart_tools,
     )
     from domains.mcp.tools import (
         catalog as catalog_tools,
+    )
+    from domains.mcp.tools import (
+        gift as gift_tools,
+    )
+    from domains.mcp.tools import (
+        orders as order_tools,
+    )
+    from domains.mcp.tools import (
+        promotions as promo_tools,
+    )
+    from domains.mcp.tools import (
+        quotes as quote_tools,
     )
     from domains.mcp.tools import (
         reviews as review_tools,
@@ -399,6 +414,154 @@ def register_default_tools(server: McpServer) -> None:
         },
         required_scope=AgentScope.WISHLIST_WRITE,
         handler=wishlist_tools.move_wishlist_to_cart,
+    )
+
+    # 5. Addresses & Checkout Quoting
+    server.register_tool(
+        name="get_customer_addresses",
+        description="Retrieve saved shipping addresses for the customer with default shipping indicator.",
+        input_schema={"type": "object", "properties": {}},
+        required_scope=AgentScope.ADDRESSES_READ,
+        handler=address_tools.get_customer_addresses,
+    )
+
+    server.register_tool(
+        name="quote_checkout",
+        description="Calculate exact taxes, shipping costs, discounts, and total amount for the customer's cart.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "address_id": {
+                    "type": "string",
+                    "description": "Optional saved address UUID. Defaults to customer's default address",
+                },
+                "destination": {
+                    "type": "object",
+                    "description": "Optional inline destination address if no saved address is used",
+                    "properties": {
+                        "country": {"type": "string", "description": "2-letter ISO country code"},
+                        "postal_code": {"type": "string"},
+                        "province": {"type": "string"},
+                    },
+                    "required": ["country"],
+                },
+                "cart_id": {
+                    "type": "string",
+                    "description": "Optional cart UUID. Defaults to customer's active cart",
+                },
+                "currency": {
+                    "type": "string",
+                    "description": "Optional 3-letter currency code (e.g. USD, EUR, GBP)",
+                },
+            },
+        },
+        required_scope=AgentScope.QUOTES_READ,
+        handler=quote_tools.quote_checkout,
+    )
+
+    # 6. Promotions & Gifts
+    server.register_tool(
+        name="apply_promo_code",
+        description="Apply a discount promotional code to the customer's active shopping cart.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "code": {
+                    "type": "string",
+                    "description": "Promotional or coupon code to apply",
+                },
+            },
+            "required": ["code"],
+        },
+        required_scope=AgentScope.CART_WRITE,
+        handler=promo_tools.apply_promo_code,
+    )
+
+    server.register_tool(
+        name="remove_promo_code",
+        description="Remove the applied promotional discount code from the customer's active shopping cart.",
+        input_schema={"type": "object", "properties": {}},
+        required_scope=AgentScope.CART_WRITE,
+        handler=promo_tools.remove_promo_code,
+    )
+
+    server.register_tool(
+        name="configure_gift",
+        description="Configure gift packaging, card note, and recipient details on the customer's active cart.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "is_gift": {
+                    "type": "boolean",
+                    "description": "Whether this order should be prepared as a gift",
+                },
+                "message": {
+                    "type": "string",
+                    "description": "Optional personal message to print on the gift card (max 300 chars)",
+                },
+                "recipient_name": {
+                    "type": "string",
+                    "description": "Optional gift recipient full name",
+                },
+                "recipient_email": {
+                    "type": "string",
+                    "description": "Optional gift recipient email address for delivery notifications",
+                },
+            },
+            "required": ["is_gift"],
+        },
+        required_scope=AgentScope.CART_WRITE,
+        handler=gift_tools.configure_gift,
+    )
+
+    # 7. Order Placement
+    server.register_tool(
+        name="place_order",
+        description="Commit the customer's cart into a pending order with strict price protection and idempotency.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "expected_total_minor": {
+                    "type": "integer",
+                    "description": "The exact total in minor units previously quoted and confirmed by the customer",
+                },
+                "address_id": {
+                    "type": "string",
+                    "description": "Optional saved address UUID. Defaults to customer's default address",
+                },
+                "shipping_address": {
+                    "type": "object",
+                    "description": "Optional full shipping destination if no saved address is selected",
+                    "properties": {
+                        "first_name": {"type": "string"},
+                        "last_name": {"type": "string"},
+                        "line1": {"type": "string"},
+                        "line2": {"type": "string"},
+                        "city": {"type": "string"},
+                        "province": {"type": "string"},
+                        "postal_code": {"type": "string"},
+                        "country": {"type": "string"},
+                        "phone": {"type": "string"},
+                    },
+                    "required": ["first_name", "last_name", "line1", "city", "country"],
+                },
+                "idempotency_key": {
+                    "type": "string",
+                    "description": "Optional unique UUID to guarantee idempotency on retries",
+                },
+                "cart_id": {
+                    "type": "string",
+                    "description": "Optional cart UUID. Defaults to customer's active cart",
+                },
+                "currency": {
+                    "type": "string",
+                    "description": "Optional 3-letter currency code (defaults to customer preference)",
+                },
+            },
+            "required": ["expected_total_minor"],
+        },
+        required_scope=AgentScope.CHECKOUT_CREATE,
+        handler=order_tools.place_order,
     )
 
 

@@ -19,7 +19,7 @@ from domains.orders.errors import (
 from domains.orders.schemas import CartItemAdd, CartLine, CartResponse
 
 
-def _to_mcp_cart_view(view: CartResponse) -> McpCartView:
+def to_mcp_cart_view(view: CartResponse) -> McpCartView:
     lines = [
         McpCartLine(
             line_id=item.id,
@@ -39,6 +39,9 @@ def _to_mcp_cart_view(view: CartResponse) -> McpCartView:
         subtotal_minor=view.subtotal_minor,
         lines=lines,
     )
+
+
+_to_mcp_cart_view = to_mcp_cart_view
 
 
 async def get_active_cart(

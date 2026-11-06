@@ -89,23 +89,43 @@ class McpWishlistView(BaseModel):
 
 
 class McpQuoteResponse(BaseModel):
-    quote_id: UUID
+    cart_id: UUID | None = None
     currency: str = Field(default="USD", max_length=3)
     subtotal_minor: int
     shipping_minor: int
+    shipping_label: str | None = None
     tax_minor: int
     discount_minor: int
     total_minor: int
-    estimated_days: int | None = None
+    production_days: int | None = None
+    hold_minutes: int | None = None
+    lines: list[dict[str, Any]] = Field(default_factory=list, max_length=20)
+    unavailable: list[dict[str, Any]] = Field(default_factory=list, max_length=10)
 
 
 class McpAddressSummary(BaseModel):
     id: UUID
-    is_default: bool
+    label: str | None = None
+    is_default: bool = False
+    first_name: str | None = None
+    last_name: str | None = None
+    line1: str | None = None
     city: str
     province: str | None = None
     country: str = Field(..., max_length=2)
     postal_code: str | None = None
+
+
+class McpOrderSummary(BaseModel):
+    order_id: UUID
+    order_number: str
+    status: str = "pending_payment"
+    total_minor: int
+    currency: str = Field(default="USD", max_length=3)
+    item_count: int
+    is_gift: bool = False
+    created: bool = True
+    checkout_url: str
 
 
 class McpPaymentResponse(BaseModel):

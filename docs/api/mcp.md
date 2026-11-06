@@ -151,6 +151,12 @@ Errors use the standard error envelope.
 | `get_wishlist` | `wishlist:read` | None | Retrieve saved customer wishlist items |
 | `save_to_wishlist` | `wishlist:write` | `variant_id` (str) | Save variant to customer wishlist |
 | `move_wishlist_to_cart` | `wishlist:write` | `variant_id` (str), `quantity` (int, 1-99) | Move saved item from wishlist directly to active cart |
+| `get_customer_addresses` | `addresses:read` | None | Retrieve saved customer shipping destinations |
+| `quote_checkout` | `quotes:read` | `address_id` (str, opt), `destination` (obj, opt), `currency` (str, opt) | Calculate exact shipping, taxes, discounts, and total |
+| `apply_promo_code` | `cart:write` | `code` (str) | Apply promotional discount code to active cart |
+| `remove_promo_code` | `cart:write` | None | Remove applied promotion code from active cart |
+| `configure_gift` | `cart:write` | `is_gift` (bool), `message` (str, opt), `recipient_name` (str, opt), `recipient_email` (str, opt) | Configure gift packaging and card note |
+| `place_order` | `checkout:create` | `expected_total_minor` (int), `address_id` (str, opt), `shipping_address` (obj, opt), `idempotency_key` (str, opt) | Commit cart to pending order with price protection |
 
 ## Error Codes
 
