@@ -18,6 +18,7 @@ from sqlalchemy import (
     String,
     func,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from core.base import Base, IdMixin, TimestampMixin
@@ -156,3 +157,53 @@ class AuthToken(IdMixin, TimestampMixin, Base):
     email: Mapped[str] = mapped_column(String(320), nullable=False)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AgentToken(IdMixin, TimestampMixin, Base):
+    """Personal Access Token for AI shopping agents.
+
+    The raw token is displayed once at creation and never stored. Only the SHA-256
+    hash is persisted. Revocation sets `revoked_at`.
+    """
+
+    __tablename__ = "agent_tokens"
+
+    customer_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("customers.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    token_prefix: Mapped[str] = mapped_column(String(16), nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    scopes: Mapped[list] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
+    max_spend_per_order_minor: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    max_lifetime_spend_minor: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    spent_so_far_minor: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    customer: Mapped[Customer] = relationship()
+
+
+class AgentAuditLog(IdMixin, Base):
+    """Immutable audit trail of agent tool executions."""
+
+    __tablename__ = "agent_audit_logs"
+
+    token_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("agent_tokens.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    customer_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("customers.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    tool_name: Mapped[str] = mapped_column(String(80), nullable=False, index=True)
+    arguments: Mapped[dict] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default="{}"
+    )
+    status: Mapped[str] = mapped_column(String(20), nullable=False)
+    latency_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), index=True
+    )

@@ -9,6 +9,7 @@ design, so blocking calls stay out of the event loop — async callers use the
 import asyncio
 import os
 import uuid
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 
@@ -21,6 +22,160 @@ from pydantic import BaseModel
 class Role(StrEnum):
     CUSTOMER = "customer"
     ADMIN = "admin"
+    AGENT = "agent"
+
+
+class AgentScope(StrEnum):
+    CATALOG_READ = "catalog:read"
+    REVIEWS_READ = "reviews:read"
+    CART_READ = "cart:read"
+    CART_WRITE = "cart:write"
+    WISHLIST_READ = "wishlist:read"
+    WISHLIST_WRITE = "wishlist:write"
+    ADDRESSES_READ = "addresses:read"
+    QUOTES_READ = "quotes:read"
+    CHECKOUT_CREATE = "checkout:create"
+    CHECKOUT_PAY = "checkout:pay"
+    ORDERS_READ = "orders:read"
+    ORDERS_CANCEL = "orders:cancel"
+
+
+@dataclass(frozen=True)
+class ScopeMetadata:
+    scope: AgentScope
+    name: str
+    description: str
+    category: str
+
+
+SCOPE_REGISTRY: dict[AgentScope, ScopeMetadata] = {
+    AgentScope.CATALOG_READ: ScopeMetadata(
+        scope=AgentScope.CATALOG_READ,
+        name="Catalog Read",
+        description="Browse products, variants, pricing, specifications, and categories",
+        category="Catalog",
+    ),
+    AgentScope.REVIEWS_READ: ScopeMetadata(
+        scope=AgentScope.REVIEWS_READ,
+        name="Reviews Read",
+        description="Read customer ratings and verified purchase reviews",
+        category="Catalog",
+    ),
+    AgentScope.CART_READ: ScopeMetadata(
+        scope=AgentScope.CART_READ,
+        name="Cart Read",
+        description="View active shopping cart contents, line breakdown, and subtotal",
+        category="Cart & Wishlist",
+    ),
+    AgentScope.CART_WRITE: ScopeMetadata(
+        scope=AgentScope.CART_WRITE,
+        name="Cart Write",
+        description="Add, modify, and remove cart items, promo codes, and gift packaging",
+        category="Cart & Wishlist",
+    ),
+    AgentScope.WISHLIST_READ: ScopeMetadata(
+        scope=AgentScope.WISHLIST_READ,
+        name="Wishlist Read",
+        description="View saved wishlist items and variants",
+        category="Cart & Wishlist",
+    ),
+    AgentScope.WISHLIST_WRITE: ScopeMetadata(
+        scope=AgentScope.WISHLIST_WRITE,
+        name="Wishlist Write",
+        description="Save products to wishlist and move items from wishlist to cart",
+        category="Cart & Wishlist",
+    ),
+    AgentScope.ADDRESSES_READ: ScopeMetadata(
+        scope=AgentScope.ADDRESSES_READ,
+        name="Addresses Read",
+        description="View saved customer shipping addresses and delivery profiles",
+        category="Checkout",
+    ),
+    AgentScope.QUOTES_READ: ScopeMetadata(
+        scope=AgentScope.QUOTES_READ,
+        name="Quotes Read",
+        description="Calculate live shipping rates, taxes, discounts, and order totals",
+        category="Checkout",
+    ),
+    AgentScope.CHECKOUT_CREATE: ScopeMetadata(
+        scope=AgentScope.CHECKOUT_CREATE,
+        name="Checkout Create",
+        description="Create pending orders and generate payment review and approval links",
+        category="Checkout",
+    ),
+    AgentScope.CHECKOUT_PAY: ScopeMetadata(
+        scope=AgentScope.CHECKOUT_PAY,
+        name="Checkout Pay",
+        description="Authorize payment charges using saved customer cards within spend caps",
+        category="Checkout",
+    ),
+    AgentScope.ORDERS_READ: ScopeMetadata(
+        scope=AgentScope.ORDERS_READ,
+        name="Orders Read",
+        description="View past order history, line items, and live shipment tracking links",
+        category="Orders",
+    ),
+    AgentScope.ORDERS_CANCEL: ScopeMetadata(
+        scope=AgentScope.ORDERS_CANCEL,
+        name="Orders Cancel",
+        description="Cancel pending pre-production orders and process automatic refunds",
+        category="Orders",
+    ),
+}
+
+
+SCOPE_DEPENDENCIES: dict[AgentScope, set[AgentScope]] = {
+    AgentScope.CHECKOUT_PAY: {
+        AgentScope.CHECKOUT_CREATE,
+        AgentScope.ADDRESSES_READ,
+        AgentScope.QUOTES_READ,
+        AgentScope.CART_WRITE,
+        AgentScope.CART_READ,
+        AgentScope.CATALOG_READ,
+    },
+    AgentScope.CHECKOUT_CREATE: {
+        AgentScope.ADDRESSES_READ,
+        AgentScope.QUOTES_READ,
+        AgentScope.CART_WRITE,
+        AgentScope.CART_READ,
+        AgentScope.CATALOG_READ,
+    },
+    AgentScope.CART_WRITE: {
+        AgentScope.CART_READ,
+        AgentScope.CATALOG_READ,
+    },
+    AgentScope.WISHLIST_WRITE: {
+        AgentScope.WISHLIST_READ,
+        AgentScope.CATALOG_READ,
+    },
+    AgentScope.ORDERS_CANCEL: {
+        AgentScope.ORDERS_READ,
+    },
+}
+
+
+def expand_scopes(requested_scopes: set[str | AgentScope] | list[str | AgentScope]) -> set[str]:
+    """Expand requested scopes with all prerequisite base scopes according to SCOPE_DEPENDENCIES via transitive closure."""
+    resolved: set[str] = set()
+    frontier: list[str] = []
+    for s in requested_scopes:
+        val = s.value if isinstance(s, AgentScope) else str(s)
+        resolved.add(val)
+        frontier.append(val)
+
+    while frontier:
+        curr = frontier.pop()
+        try:
+            scope_enum = AgentScope(curr)
+        except ValueError:
+            continue
+        for dep in SCOPE_DEPENDENCIES.get(scope_enum, set()):
+            dep_val = dep.value
+            if dep_val not in resolved:
+                resolved.add(dep_val)
+                frontier.append(dep_val)
+
+    return resolved
 
 
 _ph = PasswordHasher(time_cost=3, memory_cost=65_536, parallelism=4, hash_len=32)

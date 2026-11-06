@@ -68,3 +68,9 @@ class BirthdayLockedError(Exception):
     def __init__(self, can_change_after: object) -> None:
         super().__init__("the birthday month can be changed once a year")
         self.can_change_after = can_change_after
+
+
+class AgentTokenNotFoundError(Exception):
+    def __init__(self, token_id: UUID) -> None:
+        super().__init__(f"agent token not found: {token_id}")
+        self.token_id = token_id

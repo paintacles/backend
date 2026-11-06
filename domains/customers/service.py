@@ -5,26 +5,37 @@ both ways); email changes re-check uniqueness excluding self; the default
 address switch clears siblings in the same unit as the write.
 """
 
+import hashlib
+import secrets
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from core.security import ahash_password
+from core.security import (
+    SCOPE_DEPENDENCIES,
+    SCOPE_REGISTRY,
+    AgentScope,
+    ahash_password,
+    expand_scopes,
+)
 from domains.customers import account_service, repository
 from domains.customers.errors import (
     AccountLockedError,
     AddressInvalidError,
     AddressNotFoundError,
+    AgentTokenNotFoundError,
     BirthdayLockedError,
     EmailTakenError,
     InvalidCredentialsError,
 )
-from domains.customers.models import Address, Customer
+from domains.customers.models import Address, AgentToken, Customer
 from domains.customers.schemas import (
     AddressCreate,
     AddressUpdate,
+    AgentTokenCreate,
+    AgentTokenUpdate,
     CustomerUpdate,
     EmailPreferencesUpdate,
     OnboardingRequest,
@@ -32,6 +43,7 @@ from domains.customers.schemas import (
     PasswordChange,
     PreferencesUpdate,
     RegisterRequest,
+    ScopeDescriptor,
 )
 from domains.notify import service as notify_service
 from domains.notify.registry import (
@@ -297,3 +309,118 @@ def _check_country_rules(address: Address) -> None:
         address.province = geo.validate_province(address.country, address.province)
     except ValueError as exc:
         raise AddressInvalidError("province", str(exc)) from None
+
+
+async def create_agent_token(
+    db: AsyncSession, customer_id: UUID, data: AgentTokenCreate
+) -> tuple[AgentToken, str]:
+    """Issue a scoped Personal Access Token for an AI agent.
+
+    Returns the persisted AgentToken model and the raw plaintext token.
+    The plaintext token is shown only once and cannot be recovered from the database.
+    """
+    raw_secret = secrets.token_hex(24)
+    plaintext_token = f"pnt_agent_{raw_secret}"
+    token_hash = hashlib.sha256(plaintext_token.encode("utf-8")).hexdigest()
+    token_prefix = f"pnt_{raw_secret[:6]}"
+
+    expanded_scopes = sorted(expand_scopes(data.scopes))
+    expires_at = (
+        datetime.now(UTC) + timedelta(days=data.expires_in_days) if data.expires_in_days else None
+    )
+
+    token = AgentToken(
+        customer_id=customer_id,
+        name=data.name,
+        token_prefix=token_prefix,
+        token_hash=token_hash,
+        scopes=expanded_scopes,
+        max_spend_per_order_minor=data.max_spend_per_order_minor,
+        max_lifetime_spend_minor=data.max_lifetime_spend_minor,
+        spent_so_far_minor=0,
+        expires_at=expires_at,
+    )
+    await repository.save(db, token)
+    return token, plaintext_token
+
+
+async def list_agent_tokens(db: AsyncSession, customer_id: UUID) -> list[AgentToken]:
+    return await repository.list_agent_tokens(db, customer_id)
+
+
+async def revoke_agent_token(db: AsyncSession, customer_id: UUID, token_id: UUID) -> None:
+    now = datetime.now(UTC)
+    success = await repository.revoke_agent_token(db, customer_id, token_id, now)
+    if not success:
+        raise AgentTokenNotFoundError(token_id)
+
+
+async def update_agent_token(
+    db: AsyncSession, customer_id: UUID, token_id: UUID, data: AgentTokenUpdate
+) -> AgentToken:
+    """Selectively update metadata, scopes, and spend limits on an active agent token.
+
+    Token credentials (hash, prefix, creation date) remain immutable.
+    """
+    token = await repository.get_agent_token(db, customer_id, token_id)
+    now = datetime.now(UTC)
+    expires_at = (
+        token.expires_at.replace(tzinfo=UTC)
+        if token is not None and token.expires_at is not None and token.expires_at.tzinfo is None
+        else (token.expires_at if token is not None else None)
+    )
+    if (
+        token is None
+        or token.revoked_at is not None
+        or (expires_at is not None and expires_at <= now)
+    ):
+        raise AgentTokenNotFoundError(token_id)
+
+    if data.name is not None:
+        token.name = data.name
+
+    if data.scopes is not None:
+        token.scopes = sorted(expand_scopes(data.scopes))
+
+    new_per_order = (
+        data.max_spend_per_order_minor
+        if data.max_spend_per_order_minor is not None
+        else token.max_spend_per_order_minor
+    )
+    new_lifetime = (
+        data.max_lifetime_spend_minor
+        if data.max_lifetime_spend_minor is not None
+        else token.max_lifetime_spend_minor
+    )
+
+    if new_per_order is not None and new_lifetime is not None and new_per_order > new_lifetime:
+        raise ValueError("max_spend_per_order_minor cannot exceed max_lifetime_spend_minor")
+
+    if data.max_spend_per_order_minor is not None:
+        token.max_spend_per_order_minor = data.max_spend_per_order_minor
+
+    if data.max_lifetime_spend_minor is not None:
+        token.max_lifetime_spend_minor = data.max_lifetime_spend_minor
+
+    await repository.save(db, token)
+    return token
+
+
+def list_available_scopes() -> list[ScopeDescriptor]:
+    """Return all available agent scopes with their names, descriptions, and dependency trees."""
+    descriptors: list[ScopeDescriptor] = []
+    for scope_enum in AgentScope:
+        meta = SCOPE_REGISTRY.get(scope_enum)
+        if meta is None:
+            continue
+        implies = [dep.value for dep in SCOPE_DEPENDENCIES.get(scope_enum, set())]
+        descriptors.append(
+            ScopeDescriptor(
+                scope=scope_enum.value,
+                name=meta.name,
+                description=meta.description,
+                category=meta.category,
+                implies=sorted(implies),
+            )
+        )
+    return descriptors

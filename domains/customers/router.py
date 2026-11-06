@@ -19,6 +19,7 @@ from domains.customers.errors import (
     AccountLockedError,
     AddressInvalidError,
     AddressNotFoundError,
+    AgentTokenNotFoundError,
     BirthdayLockedError,
     EmailTakenError,
     EmailUnchangedError,
@@ -32,6 +33,10 @@ from domains.customers.schemas import (
     AddressCreate,
     AddressResponse,
     AddressUpdate,
+    AgentTokenCreate,
+    AgentTokenCreatedResponse,
+    AgentTokenResponse,
+    AgentTokenUpdate,
     AuthResponse,
     CustomerProfileResponse,
     CustomerUpdate,
@@ -47,6 +52,7 @@ from domains.customers.schemas import (
     RefreshRequest,
     RegisterRequest,
     ResetPasswordRequest,
+    ScopeDescriptor,
     SessionResponse,
     TokenResponse,
 )
@@ -571,3 +577,115 @@ async def delete_address(
         await service.delete_address(db, UUID(payload.sub), address_id)
     except AddressNotFoundError as exc:
         raise AppError(status.HTTP_404_NOT_FOUND, "address_not_found", str(exc)) from exc
+
+
+@router.post(
+    "/agent-tokens", response_model=AgentTokenCreatedResponse, status_code=status.HTTP_201_CREATED
+)
+@limit("default")
+async def create_agent_token(
+    request: Request,
+    body: AgentTokenCreate,
+    payload: TokenPayload = Depends(require_customer),
+    db: AsyncSession = Depends(get_db),
+) -> AgentTokenCreatedResponse:
+    _ = request
+    token, plaintext = await service.create_agent_token(db, UUID(payload.sub), body)
+    return AgentTokenCreatedResponse(
+        id=token.id,
+        name=token.name,
+        token_prefix=token.token_prefix,
+        token=plaintext,
+        scopes=token.scopes,
+        max_spend_per_order_minor=token.max_spend_per_order_minor,
+        max_lifetime_spend_minor=token.max_lifetime_spend_minor,
+        spent_so_far_minor=token.spent_so_far_minor,
+        expires_at=token.expires_at,
+        created_at=token.created_at,
+    )
+
+
+@router.get("/agent-tokens/scopes", response_model=list[ScopeDescriptor])
+@limit("default")
+async def list_agent_scopes(
+    request: Request,
+) -> list[ScopeDescriptor]:
+    """Return all available agent scopes, short descriptions, categories, and implied prerequisites."""
+    _ = request
+    return service.list_available_scopes()
+
+
+@router.get("/agent-tokens", response_model=list[AgentTokenResponse])
+@limit("default")
+async def list_agent_tokens(
+    request: Request,
+    payload: TokenPayload = Depends(require_customer),
+    db: AsyncSession = Depends(get_db),
+) -> list[AgentTokenResponse]:
+    _ = request
+    tokens = await service.list_agent_tokens(db, UUID(payload.sub))
+    return [
+        AgentTokenResponse(
+            id=t.id,
+            name=t.name,
+            token_prefix=t.token_prefix,
+            scopes=t.scopes,
+            max_spend_per_order_minor=t.max_spend_per_order_minor,
+            max_lifetime_spend_minor=t.max_lifetime_spend_minor,
+            spent_so_far_minor=t.spent_so_far_minor,
+            expires_at=t.expires_at,
+            revoked_at=t.revoked_at,
+            last_used_at=t.last_used_at,
+            created_at=t.created_at,
+        )
+        for t in tokens
+    ]
+
+
+@router.patch("/agent-tokens/{token_id}", response_model=AgentTokenResponse)
+@limit("default")
+async def update_agent_token(
+    request: Request,
+    token_id: UUID,
+    body: AgentTokenUpdate,
+    payload: TokenPayload = Depends(require_customer),
+    db: AsyncSession = Depends(get_db),
+) -> AgentTokenResponse:
+    """Selectively update an agent token's name, scopes, or spending limits without rotating the token secret."""
+    _ = request
+    try:
+        token = await service.update_agent_token(db, UUID(payload.sub), token_id, body)
+    except AgentTokenNotFoundError as exc:
+        raise AppError(status.HTTP_404_NOT_FOUND, "agent_token_not_found", str(exc)) from exc
+    except ValueError as exc:
+        raise AppError(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, "invalid_spend_caps", str(exc)
+        ) from exc
+    return AgentTokenResponse(
+        id=token.id,
+        name=token.name,
+        token_prefix=token.token_prefix,
+        scopes=token.scopes,
+        max_spend_per_order_minor=token.max_spend_per_order_minor,
+        max_lifetime_spend_minor=token.max_lifetime_spend_minor,
+        spent_so_far_minor=token.spent_so_far_minor,
+        expires_at=token.expires_at,
+        revoked_at=token.revoked_at,
+        last_used_at=token.last_used_at,
+        created_at=token.created_at,
+    )
+
+
+@router.delete("/agent-tokens/{token_id}", status_code=status.HTTP_204_NO_CONTENT)
+@limit("default")
+async def revoke_agent_token(
+    request: Request,
+    token_id: UUID,
+    payload: TokenPayload = Depends(require_customer),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    _ = request
+    try:
+        await service.revoke_agent_token(db, UUID(payload.sub), token_id)
+    except AgentTokenNotFoundError as exc:
+        raise AppError(status.HTTP_404_NOT_FOUND, "agent_token_not_found", str(exc)) from exc

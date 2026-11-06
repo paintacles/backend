@@ -7,11 +7,13 @@ invalid_province, unsupported_currency.
 """
 
 from datetime import datetime
+from typing import Self
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
 from core.config import SUPPORTED_CURRENCIES
+from core.security import AgentScope
 from shared import geo
 from shared.phone import normalize_phone
 from shared.validation import field_error
@@ -323,3 +325,73 @@ class OnboardingRequest(BaseModel):
     registration)."""
 
     address: AddressCreate
+
+
+class AgentTokenCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    scopes: list[AgentScope] = Field(default_factory=list)
+    max_spend_per_order_minor: int | None = Field(default=None, ge=1)
+    max_lifetime_spend_minor: int | None = Field(default=None, ge=1)
+    expires_in_days: int | None = Field(default=None, ge=1, le=365)
+
+    @model_validator(mode="after")
+    def validate_spend_caps(self) -> Self:
+        if (
+            self.max_spend_per_order_minor is not None
+            and self.max_lifetime_spend_minor is not None
+            and self.max_spend_per_order_minor > self.max_lifetime_spend_minor
+        ):
+            raise ValueError("max_spend_per_order_minor cannot exceed max_lifetime_spend_minor")
+        return self
+
+
+class AgentTokenCreatedResponse(BaseModel):
+    id: UUID
+    name: str
+    token_prefix: str
+    token: str
+    scopes: list[str]
+    max_spend_per_order_minor: int | None
+    max_lifetime_spend_minor: int | None
+    spent_so_far_minor: int
+    expires_at: datetime | None
+    created_at: datetime
+
+
+class AgentTokenResponse(BaseModel):
+    id: UUID
+    name: str
+    token_prefix: str
+    scopes: list[str]
+    max_spend_per_order_minor: int | None
+    max_lifetime_spend_minor: int | None
+    spent_so_far_minor: int
+    expires_at: datetime | None
+    revoked_at: datetime | None
+    last_used_at: datetime | None
+    created_at: datetime
+
+
+class AgentTokenUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    scopes: list[AgentScope] | None = None
+    max_spend_per_order_minor: int | None = Field(default=None, ge=1)
+    max_lifetime_spend_minor: int | None = Field(default=None, ge=1)
+
+    @model_validator(mode="after")
+    def validate_spend_caps(self) -> Self:
+        if (
+            self.max_spend_per_order_minor is not None
+            and self.max_lifetime_spend_minor is not None
+            and self.max_spend_per_order_minor > self.max_lifetime_spend_minor
+        ):
+            raise ValueError("max_spend_per_order_minor cannot exceed max_lifetime_spend_minor")
+        return self
+
+
+class ScopeDescriptor(BaseModel):
+    scope: str
+    name: str
+    description: str
+    category: str
+    implies: list[str]

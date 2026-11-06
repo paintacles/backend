@@ -48,6 +48,7 @@ from domains.customers.router import router as customers_router
 from domains.fulfillment.router import router as fulfillment_router
 from domains.integrations.pinterest.router import router as pinterest_router
 from domains.inventory.router import router as inventory_router
+from domains.mcp.router import router as mcp_router
 from domains.meta.router import router as meta_router
 from domains.notify.router import router as notify_router
 from domains.ops.router import router as ops_router
@@ -231,5 +232,6 @@ app.include_router(billing_router, prefix="/api/v1")
 app.include_router(inventory_router, prefix="/api/v1")
 app.include_router(fulfillment_router, prefix="/api/v1")
 app.include_router(pinterest_router, prefix="/api/v1")
+app.include_router(mcp_router, prefix="/api/v1")
 app.include_router(webhooks_router, prefix="/api/v1")
 app.include_router(ops_router)  # /internal/* — unversioned ops surface
