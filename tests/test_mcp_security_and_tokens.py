@@ -1,8 +1,13 @@
 """Tests for Agent token issuance, scope dependency expansion, and revocation."""
 
 import uuid
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import select, update
 
 from core.security import AgentScope, expand_scopes
+from domains.account import service as account_service
+from domains.customers.models import AgentToken, Customer
 
 C = "/api/v1/customers"
 
@@ -119,3 +124,112 @@ async def test_agent_token_spend_limit_bounds_rejected(client):
         headers=auth,
     )
     assert r.status_code == 422
+
+
+async def test_agent_token_rejected_on_deleted_or_locked_customer(client, db):
+    cust_data, auth = await _register(client)
+    r = await client.post(
+        f"{C}/agent-tokens",
+        json={"name": "Lock Test Agent", "scopes": ["catalog:read", "cart:read"]},
+        headers=auth,
+    )
+    assert r.status_code == 201
+    token_str = r.json()["token"]
+    agent_headers = {"Authorization": f"Bearer {token_str}"}
+
+    # 1. Normal call works
+    res = await client.post(
+        "/api/v1/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "method": "tools/call",
+            "params": {"name": "get_active_cart", "arguments": {}},
+            "id": 1,
+        },
+        headers=agent_headers,
+    )
+    assert res.status_code == 200
+
+    # 2. Lock customer account
+    cust_id = uuid.UUID(cust_data["customer"]["id"])
+    await db.execute(
+        update(Customer)
+        .where(Customer.id == cust_id)
+        .values(locked_until=datetime.now(UTC) + timedelta(minutes=30))
+    )
+    await db.commit()
+
+    lock_res = await client.post(
+        "/api/v1/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "method": "tools/call",
+            "params": {"name": "get_active_cart", "arguments": {}},
+            "id": 2,
+        },
+        headers=agent_headers,
+    )
+    assert lock_res.status_code == 403
+    assert lock_res.json()["error"]["code"] == "account_locked"
+
+    # 3. Soft-delete customer account
+    await db.execute(
+        update(Customer)
+        .where(Customer.id == cust_id)
+        .values(deleted_at=datetime.now(UTC), locked_until=None)
+    )
+    await db.commit()
+
+    del_res = await client.post(
+        "/api/v1/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "method": "tools/call",
+            "params": {"name": "get_active_cart", "arguments": {}},
+            "id": 3,
+        },
+        headers=agent_headers,
+    )
+    assert del_res.status_code == 401
+    assert del_res.json()["error"]["code"] == "account_deleted"
+
+
+async def test_delete_account_revokes_agent_tokens(client, db):
+    cust_data, auth = await _register(client)
+    r = await client.post(
+        f"{C}/agent-tokens",
+        json={"name": "Account Deletion Test Agent", "scopes": ["catalog:read"]},
+        headers=auth,
+    )
+    assert r.status_code == 201
+    token_str = r.json()["token"]
+    agent_headers = {"Authorization": f"Bearer {token_str}"}
+
+    cust_id = uuid.UUID(cust_data["customer"]["id"])
+
+    # Verify agent token is not revoked
+    token_row = (
+        await db.execute(select(AgentToken).where(AgentToken.customer_id == cust_id))
+    ).scalar_one()
+    assert token_row.revoked_at is None
+
+    # Delete customer account
+    await account_service.delete_account(db, cust_id, "correct-horse-battery-12")
+
+    # Agent token in DB must now have revoked_at populated
+    await db.refresh(token_row)
+    assert token_row.revoked_at is not None
+
+    # Calling MCP endpoint with the token is rejected as invalid/revoked
+    res = await client.post(
+        "/api/v1/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "method": "tools/call",
+            "params": {"name": "search_catalog", "arguments": {"query": "shirt"}},
+            "id": 10,
+        },
+        headers=agent_headers,
+    )
+    assert res.status_code == 401
+    assert res.json()["error"]["code"] in ("invalid_agent_token", "account_deleted")

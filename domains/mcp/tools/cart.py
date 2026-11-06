@@ -76,7 +76,7 @@ async def add_item_to_cart(
     if context.customer_id is None:
         raise InsufficientScopeError("cart:write")
 
-    raw_variant_id = arguments.get("variant_id", "").strip()
+    raw_variant_id = str(arguments.get("variant_id") or "").strip()
     if not raw_variant_id:
         raise AppError(400, "invalid_parameter", "variant_id is required")
 
@@ -116,7 +116,7 @@ async def remove_cart_item(
     if context.customer_id is None:
         raise InsufficientScopeError("cart:write")
 
-    raw_line_id = arguments.get("line_id", "").strip()
+    raw_line_id = str(arguments.get("line_id") or "").strip()
     if not raw_line_id:
         raise AppError(400, "invalid_parameter", "line_id is required")
 

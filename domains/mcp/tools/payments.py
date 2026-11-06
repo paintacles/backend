@@ -61,20 +61,23 @@ async def pay_with_saved_card(
             f"Order '{order.order_number}' is not payable (status: {order.status.value})",
         )
 
-    # 2. Enforce Dual Spending Caps (Per-Order and Lifetime)
+    # 2. Enforce Dual Spending Caps (Per-Order and Lifetime in USD Minor Units)
+    charge_minor = order.total_usd_minor if order.total_usd_minor is not None else order.total_minor
+
     if (
         context.max_spend_per_order_minor is not None
-        and order.total_minor > context.max_spend_per_order_minor
+        and charge_minor > context.max_spend_per_order_minor
     ):
         raise AppError(
             403,
             "spend_cap_exceeded",
             (
-                f"Order total {order.total_minor} {order.currency} exceeds agent per-order "
+                f"Order total {charge_minor} USD minor units exceeds agent per-order "
                 f"spending limit of {context.max_spend_per_order_minor} minor units"
             ),
             meta={
                 "order_total_minor": order.total_minor,
+                "charge_minor": charge_minor,
                 "max_spend_per_order_minor": context.max_spend_per_order_minor,
             },
         )
@@ -86,27 +89,28 @@ async def pay_with_saved_card(
             update(AgentToken)
             .where(
                 AgentToken.id == context.token_id,
-                (AgentToken.spent_so_far_minor + order.total_minor)
+                (AgentToken.spent_so_far_minor + charge_minor)
                 <= AgentToken.max_lifetime_spend_minor,
             )
-            .values(spent_so_far_minor=AgentToken.spent_so_far_minor + order.total_minor)
+            .values(spent_so_far_minor=AgentToken.spent_so_far_minor + charge_minor)
         )
         if res.rowcount == 0:
             raise AppError(
                 403,
                 "lifetime_spend_cap_exceeded",
                 (
-                    f"Order total {order.total_minor} {order.currency} exceeds agent remaining lifetime "
+                    f"Order total {charge_minor} USD minor units exceeds agent remaining lifetime "
                     f"spending budget ({context.spent_so_far_minor}/{context.max_lifetime_spend_minor} minor units)"
                 ),
                 meta={
                     "order_total_minor": order.total_minor,
+                    "charge_minor": charge_minor,
                     "spent_so_far_minor": context.spent_so_far_minor,
                     "max_lifetime_spend_minor": context.max_lifetime_spend_minor,
                 },
             )
         spend_reserved = True
-        context.spent_so_far_minor += order.total_minor
+        context.spent_so_far_minor += charge_minor
 
     # 3. Resolve Usable Saved Card
     async def _compensate_spend() -> None:
@@ -114,9 +118,9 @@ async def pay_with_saved_card(
             await db.execute(
                 update(AgentToken)
                 .where(AgentToken.id == context.token_id)
-                .values(spent_so_far_minor=AgentToken.spent_so_far_minor - order.total_minor)
+                .values(spent_so_far_minor=AgentToken.spent_so_far_minor - charge_minor)
             )
-            context.spent_so_far_minor -= order.total_minor
+            context.spent_so_far_minor -= charge_minor
 
     raw_card_id = arguments.get("saved_card_id")
     card_uuid: UUID | None = None
@@ -176,7 +180,8 @@ async def pay_with_saved_card(
         await _compensate_spend()
         raise AppError(409, "too_many_attempts", str(exc)) from exc
     except PaymentProviderUnavailableError as exc:
-        await _compensate_spend()
+        # Ambiguous provider outcome: do not compensate spend reservation immediately
+        # to prevent double-spending while webhook/reconciliation resolves charge.
         raise AppError(503, "payment_provider_unavailable", str(exc)) from exc
     except UnsupportedCurrencyError as exc:
         await _compensate_spend()
@@ -192,9 +197,9 @@ async def pay_with_saved_card(
             await db.execute(
                 update(AgentToken)
                 .where(AgentToken.id == context.token_id)
-                .values(spent_so_far_minor=AgentToken.spent_so_far_minor + order.total_minor)
+                .values(spent_so_far_minor=AgentToken.spent_so_far_minor + charge_minor)
             )
-            context.spent_so_far_minor += order.total_minor
+            context.spent_so_far_minor += charge_minor
 
         summary = McpPaymentResponse(
             order_id=order.id,
@@ -262,7 +267,7 @@ async def pay_with_saved_card(
             }
         ],
         "payment": summary.model_dump(mode="json"),
-        "isError": False,
+        "isError": True,
     }
 
 

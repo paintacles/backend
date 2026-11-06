@@ -2,16 +2,18 @@
 
 import hashlib
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from fastapi import Depends, Header, Request, status
+from sqlalchemy import or_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.db import get_db
 from core.errors import AppError
 from core.security import AgentScope, expand_scopes
 from domains.customers import repository as customer_repo
+from domains.customers.models import AgentToken
 from domains.mcp.errors import InsufficientScopeError
 
 
@@ -79,7 +81,26 @@ async def get_agent_context(
             status.HTTP_401_UNAUTHORIZED, "invalid_agent_token", "Agent token not recognized"
         )
 
+    customer = await customer_repo.get_customer(db, agent_token.customer_id)
+    if customer is None or customer.deleted_at is not None:
+        raise AppError(
+            status.HTTP_401_UNAUTHORIZED, "account_deleted", "Customer account no longer exists"
+        )
+
     now = datetime.now(UTC)
+    if customer.locked_until is not None:
+        locked_until = (
+            customer.locked_until.replace(tzinfo=UTC)
+            if customer.locked_until.tzinfo is None
+            else customer.locked_until
+        )
+        if locked_until > now:
+            raise AppError(
+                status.HTTP_403_FORBIDDEN,
+                "account_locked",
+                "Customer account is temporarily locked",
+            )
+
     if agent_token.revoked_at is not None:
         raise AppError(
             status.HTTP_401_UNAUTHORIZED, "token_revoked", "Agent token has been revoked"
@@ -98,10 +119,19 @@ async def get_agent_context(
         if agent_token.last_used_at is not None and agent_token.last_used_at.tzinfo is None
         else agent_token.last_used_at
     )
-    # Update last_used_at throttled to at most once per 60 seconds to avoid row-lock contention
+    # Update last_used_at throttled to at most once per 60 seconds atomically to avoid row-lock contention
     if last_used is None or (now - last_used).total_seconds() > 60:
-        agent_token.last_used_at = now
-        await customer_repo.save(db, agent_token)
+        await db.execute(
+            update(AgentToken)
+            .where(
+                AgentToken.id == agent_token.id,
+                or_(
+                    AgentToken.last_used_at.is_(None),
+                    AgentToken.last_used_at < now - timedelta(seconds=60),
+                ),
+            )
+            .values(last_used_at=now)
+        )
 
     effective_scopes = expand_scopes(agent_token.scopes or [])
 

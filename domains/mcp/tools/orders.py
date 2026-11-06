@@ -55,6 +55,41 @@ async def place_order(
             400, "invalid_parameter", "expected_total_minor must be a non-negative integer"
         ) from None
 
+    if (
+        context.max_spend_per_order_minor is not None
+        and expected_total_minor > context.max_spend_per_order_minor
+    ):
+        raise AppError(
+            403,
+            "spend_cap_exceeded",
+            (
+                f"Expected order total {expected_total_minor} exceeds agent per-order "
+                f"spending limit of {context.max_spend_per_order_minor} minor units"
+            ),
+            meta={
+                "expected_total_minor": expected_total_minor,
+                "max_spend_per_order_minor": context.max_spend_per_order_minor,
+            },
+        )
+
+    if (
+        context.max_lifetime_spend_minor is not None
+        and (context.spent_so_far_minor + expected_total_minor) > context.max_lifetime_spend_minor
+    ):
+        raise AppError(
+            403,
+            "lifetime_spend_cap_exceeded",
+            (
+                f"Expected order total {expected_total_minor} exceeds agent remaining lifetime "
+                f"spending budget ({context.spent_so_far_minor}/{context.max_lifetime_spend_minor} minor units)"
+            ),
+            meta={
+                "expected_total_minor": expected_total_minor,
+                "spent_so_far_minor": context.spent_so_far_minor,
+                "max_lifetime_spend_minor": context.max_lifetime_spend_minor,
+            },
+        )
+
     # 2. Idempotency Key
     raw_key = arguments.get("idempotency_key")
     if raw_key is not None:

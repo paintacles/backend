@@ -458,3 +458,43 @@ async def test_phase3_edge_cases_and_error_envelopes(client):
     res = place_inv_cart_r.json()["result"]
     assert res["isError"] is True
     assert "cart_not_found" in res["content"][0]["text"]
+
+
+async def test_place_order_enforces_spend_cap(client):
+    customer_auth = await register(client)
+    r = await client.post(
+        f"{CUSTOMER_URL}/agent-tokens",
+        json={
+            "name": "Capped Checkout Agent",
+            "scopes": ["checkout:create"],
+            "max_spend_per_order_minor": 5000,
+            "max_lifetime_spend_minor": 10000,
+        },
+        headers=customer_auth,
+    )
+    assert r.status_code == 201
+    token_str = r.json()["token"]
+    agent_auth = {"Authorization": f"Bearer {token_str}"}
+
+    # Order exceeds per-order spend cap (6000 > 5000)
+    place_r = await client.post(
+        MCP_URL,
+        json={
+            "jsonrpc": "2.0",
+            "method": "tools/call",
+            "params": {
+                "name": "place_order",
+                "arguments": {
+                    "expected_total_minor": 6000,
+                    "cart_id": str(uuid.uuid4()),
+                },
+            },
+            "id": 601,
+        },
+        headers=agent_auth,
+    )
+    assert place_r.status_code == 200
+    res = place_r.json()["result"]
+    assert res["isError"] is True
+    assert "spend_cap_exceeded" in res["content"][0]["text"]
+    assert "spending limit" in res["content"][0]["text"]

@@ -437,7 +437,7 @@ def register_default_tools(server: McpServer) -> None:
             },
             "required": ["lines"],
         },
-        required_scope=AgentScope.CART_WRITE,
+        required_scope=AgentScope.CART_READ,
         handler=cart_tools.preview_cart,
     )
 

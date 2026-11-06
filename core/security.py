@@ -70,17 +70,26 @@ SCOPE_DEPENDENCIES: dict[AgentScope, set[AgentScope]] = {
 
 
 def expand_scopes(requested_scopes: set[str | AgentScope] | list[str | AgentScope]) -> set[str]:
-    """Expand requested scopes with all prerequisite base scopes according to SCOPE_DEPENDENCIES."""
+    """Expand requested scopes with all prerequisite base scopes according to SCOPE_DEPENDENCIES via transitive closure."""
     resolved: set[str] = set()
+    frontier: list[str] = []
     for s in requested_scopes:
         val = s.value if isinstance(s, AgentScope) else str(s)
         resolved.add(val)
+        frontier.append(val)
+
+    while frontier:
+        curr = frontier.pop()
         try:
-            scope_enum = AgentScope(val)
-            for dep in SCOPE_DEPENDENCIES.get(scope_enum, set()):
-                resolved.add(dep.value)
+            scope_enum = AgentScope(curr)
         except ValueError:
             continue
+        for dep in SCOPE_DEPENDENCIES.get(scope_enum, set()):
+            dep_val = dep.value
+            if dep_val not in resolved:
+                resolved.add(dep_val)
+                frontier.append(dep_val)
+
     return resolved
 
 

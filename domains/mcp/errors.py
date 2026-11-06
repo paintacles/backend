@@ -73,7 +73,7 @@ def format_tool_error(exc: Exception) -> dict:
     elif isinstance(exc, AppError):
         msg = f"Operation rejected: {exc.code} — {exc.message}"
     else:
-        msg = f"Action failed: {exc!s}"
+        msg = "Action failed due to an internal server error."
 
     return {
         "content": [{"type": "text", "text": msg}],

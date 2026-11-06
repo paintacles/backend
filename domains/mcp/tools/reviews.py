@@ -21,7 +21,7 @@ async def get_product_reviews(
 ) -> dict[str, Any]:
     """Retrieve public product reviews with XML prompt injection boundary protection."""
     _ = context
-    raw_id = arguments.get("product_id", "").strip()
+    raw_id = str(arguments.get("product_id") or "").strip()
     if not raw_id:
         raise AppError(400, "invalid_parameter", "product_id is required")
 

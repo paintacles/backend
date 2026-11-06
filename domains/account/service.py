@@ -16,14 +16,21 @@ window), cannot delete yet; unpaid orders are cancelled first.
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domains.account.errors import OpenOrdersError
 from domains.billing.models import Invoice, SavedCard, SavedCardStatus
 from domains.customers import account_service, repository
 from domains.customers.errors import InvalidCredentialsError
-from domains.customers.models import Address, AuthSession, AuthToken, Customer, CustomerAccessLog
+from domains.customers.models import (
+    Address,
+    AgentToken,
+    AuthSession,
+    AuthToken,
+    Customer,
+    CustomerAccessLog,
+)
 from domains.fulfillment import repository as fulfillment_repo
 from domains.notify import service as notify_service
 from domains.notify.models import CustomerEmailPreference
@@ -377,6 +384,11 @@ async def delete_account(db: AsyncSession, customer_id: UUID, password: str) -> 
     await db.execute(delete(Address).where(Address.customer_id == customer.id))
     await db.execute(delete(AuthSession).where(AuthSession.customer_id == customer.id))
     await db.execute(delete(AuthToken).where(AuthToken.customer_id == customer.id))
+    await db.execute(
+        update(AgentToken)
+        .where(AgentToken.customer_id == customer.id, AgentToken.revoked_at.is_(None))
+        .values(revoked_at=now)
+    )
     await db.execute(
         delete(CustomerEmailPreference).where(CustomerEmailPreference.customer_id == customer.id)
     )

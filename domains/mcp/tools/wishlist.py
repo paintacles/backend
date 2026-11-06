@@ -6,6 +6,7 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.errors import AppError
+from core.security import AgentScope
 from domains.catalog.errors import VariantNotFoundError
 from domains.mcp.deps import AgentContext
 from domains.mcp.errors import InsufficientScopeError
@@ -64,7 +65,7 @@ async def save_to_wishlist(
     if context.customer_id is None:
         raise InsufficientScopeError("wishlist:write")
 
-    raw_variant_id = arguments.get("variant_id", "").strip()
+    raw_variant_id = str(arguments.get("variant_id") or "").strip()
     if not raw_variant_id:
         raise AppError(400, "invalid_parameter", "variant_id is required")
 
@@ -101,8 +102,9 @@ async def move_wishlist_to_cart(
     """Move a saved variant from the wishlist directly into the active cart."""
     if context.customer_id is None:
         raise InsufficientScopeError("wishlist:write")
+    context.assert_scope(AgentScope.CART_WRITE)
 
-    raw_variant_id = arguments.get("variant_id", "").strip()
+    raw_variant_id = str(arguments.get("variant_id") or "").strip()
     if not raw_variant_id:
         raise AppError(400, "invalid_parameter", "variant_id is required")
 

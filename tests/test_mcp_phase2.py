@@ -381,7 +381,7 @@ async def test_mcp_error_handling_and_availability(client, admin_headers):
         },
         headers=agent_auth,
     )
-    assert r3.status_code == 200
+    assert r3.status_code == 200, f"R3 failed: {r3.status_code} {r3.text}"
     res3 = r3.json()["result"]
     assert res3["isError"] is True
     assert "cart_item_not_found" in res3["content"][0]["text"]
@@ -426,3 +426,54 @@ async def test_recommendations_scope_isolation(client, admin_headers):
     res = r.json()["result"]
     assert res["isError"] is False
     assert "recommendations" in res
+
+
+async def test_preview_cart_with_cart_read_scope_only(client, admin_headers):
+    _, variant_ids = await _create_live_product(client, admin_headers, price=2500)
+    customer_auth = await register(client)
+    cart_read_auth = await _issue_agent_token(client, customer_auth, scopes=["cart:read"])
+
+    r = await client.post(
+        MCP_URL,
+        json={
+            "jsonrpc": "2.0",
+            "method": "tools/call",
+            "params": {
+                "name": "preview_cart",
+                "arguments": {
+                    "lines": [{"variant_id": variant_ids[0], "quantity": 2}],
+                },
+            },
+            "id": 501,
+        },
+        headers=cart_read_auth,
+    )
+    assert r.status_code == 200
+    res = r.json()["result"]
+    assert res["isError"] is False
+    assert res["subtotal_minor"] == 5000
+
+
+async def test_move_wishlist_to_cart_requires_cart_write(client, admin_headers):
+    _, variant_ids = await _create_live_product(client, admin_headers)
+    customer_auth = await register(client)
+    # Token with wishlist:write only (does NOT have cart:write)
+    wishlist_only_auth = await _issue_agent_token(client, customer_auth, scopes=["wishlist:write"])
+
+    r = await client.post(
+        MCP_URL,
+        json={
+            "jsonrpc": "2.0",
+            "method": "tools/call",
+            "params": {
+                "name": "move_wishlist_to_cart",
+                "arguments": {"variant_id": variant_ids[0]},
+            },
+            "id": 502,
+        },
+        headers=wishlist_only_auth,
+    )
+    assert r.status_code == 200
+    err = r.json()["error"]
+    assert err["code"] == -32003
+    assert "cart:write" in err["message"]

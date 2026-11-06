@@ -64,7 +64,7 @@ async def quote_checkout(
         try:
             dest_obj = QuoteDestination(
                 country=str(dest_dict.get("country") or "").strip().upper(),
-                postal_code=dest_dict.get("postal_code"),
+                postal_code=str(dest_dict.get("postal_code") or ""),
                 province=dest_dict.get("province"),
             )
         except (ValueError, ValidationError) as exc:

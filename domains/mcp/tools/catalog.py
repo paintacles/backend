@@ -52,7 +52,7 @@ async def search_catalog(
 ) -> dict[str, Any]:
     """Search active catalog products with optional category filtering and token budgeting."""
     _ = context
-    raw_query = arguments.get("query", "").strip() or None
+    raw_query = str(arguments.get("query") or "").strip() or None
     category_slug = arguments.get("category_slug")
     limit = min(max(int(arguments.get("limit", 10)), 1), 10)
 
@@ -93,7 +93,7 @@ async def get_product_details(
 ) -> dict[str, Any]:
     """Fetch complete variant breakdown and specifications for a single product."""
     _ = context
-    ref = arguments.get("product_id_or_slug", "").strip()
+    ref = str(arguments.get("product_id_or_slug") or "").strip()
     if not ref:
         raise AppError(400, "invalid_parameter", "product_id_or_slug is required")
 
@@ -118,11 +118,11 @@ async def get_product_details(
             price_minor=v.price_minor,
             compare_at_minor=v.compare_at_minor,
             attributes=v.attributes or {},
-        ).model_dump(mode="json")
+        )
         for v in (product.variants or [])
     ]
 
-    min_price = min((v["price_minor"] for v in variants), default=0) if variants else 0
+    min_price = min((v.price_minor for v in variants), default=0) if variants else 0
     thumb = product.images[0].url if product.images else None
 
     detail = McpProductDetail(
@@ -133,7 +133,7 @@ async def get_product_details(
         price_minor=min_price,
         currency="USD",
         thumbnail_url=thumb,
-        variants=[McpVariantSummary(**v) for v in variants],
+        variants=variants,
     )
 
     return {
