@@ -169,7 +169,9 @@ async def test_generate_pinterest_feed_xml(db):
         url="https://images.example.com/mug.jpg",
         position=0,
     )
-    db.add_all([cat, coll, prod, member, variant1, variant2, img])
+    db.add_all([cat, coll, prod])
+    await db.flush()
+    db.add_all([member, variant1, variant2, img])
     await db.flush()
 
     xml_bytes = await generate_feed(db, base_storefront_url="https://paintacles.com")
@@ -372,7 +374,9 @@ async def test_pinterest_feed_additional_images_deduplication_and_fallback(db):
         position=3,
         renditions=[],
     )
-    db.add_all([prod, v1, v2, img1, img2, img3, img_v2_empty])
+    db.add_all([prod, v1, v2])
+    await db.flush()
+    db.add_all([img1, img2, img3, img_v2_empty])
     await db.flush()
 
     xml_bytes = await generate_feed(db, base_storefront_url="https://paintacles.com")
