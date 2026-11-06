@@ -172,6 +172,7 @@ MCP clients can discover and read resources via `resources/list` and `resources/
 | `paintacles://cart/active` | `application/json` | `cart:read` | Customer's active cart breakdown |
 | `paintacles://orders/latest` | `application/json` | `orders:read` | Customer's most recent order and tracking |
 | `paintacles://orders/{order_id}` | `application/json` | `orders:read` | Snapshot of a specific customer order |
+| `paintacles://agent/permissions` | `application/json` | None (Context-aware) | Active granted scopes, remaining spend limits, and complete system permission catalog |
 
 ## Prompts
 

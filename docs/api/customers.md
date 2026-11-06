@@ -1832,6 +1832,59 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 | `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
 | `rate_limited` | 429 | null | `limit` | Too many requests |
 
+### GET /agent-tokens/scopes
+
+Lists all available agent scopes, short human-readable descriptions, categories, and implied prerequisite dependencies.
+
+**Access:** Public (no token)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+None.
+
+**Response**
+
+`200 OK`
+
+```json
+[
+  {
+    "scope": "catalog:read",
+    "name": "Catalog Read",
+    "description": "Browse products, variants, pricing, specifications, and categories",
+    "category": "Catalog",
+    "implied_by": []
+  },
+  {
+    "scope": "cart:write",
+    "name": "Cart Write",
+    "description": "Add, modify, and remove cart items, promo codes, and gift packaging",
+    "category": "Cart & Wishlist",
+    "implied_by": [
+      "cart:read",
+      "catalog:read"
+    ]
+  }
+]
+```
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
 ### GET /agent-tokens
 
 Lists all active and revoked agent tokens for the signed-in customer.
@@ -1884,6 +1937,91 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 
 | Code | HTTP | `field` | `meta` | When |
 |---|---|---|---|---|
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### PATCH /agent-tokens/{token_id}
+
+Selectively updates an active agent token's label, granted scopes, or spending caps without rotating its secret.
+
+**Access:** Customer Bearer token  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Path parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `token_id` | UUID string | Yes | - | Identifier of the agent token to update. |
+
+Body: `application/json`
+
+| Field | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `name` | string | No | Min length 1; Max length 120 | Updated label for the agent token. |
+| `scopes` | array of strings | No | Valid `AgentScope` values | Updated list of requested scopes; auto-expands prerequisites. |
+| `max_spend_per_order_minor` | integer | No | `>= 1` | Per-order spending limit in USD cents. |
+| `max_lifetime_spend_minor` | integer | No | `>= 1` | Total lifetime spending cap in USD cents. |
+
+```json
+{
+  "name": "Updated Shopping Bot",
+  "scopes": [
+    "catalog:read",
+    "cart:write",
+    "checkout:create"
+  ],
+  "max_spend_per_order_minor": 6000,
+  "max_lifetime_spend_minor": 20000
+}
+```
+
+**Response**
+
+`200 OK`
+
+```json
+{
+  "id": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+  "name": "Updated Shopping Bot",
+  "token_prefix": "pnt_ab12cd",
+  "scopes": [
+    "addresses:read",
+    "cart:read",
+    "cart:write",
+    "catalog:read",
+    "checkout:create",
+    "quotes:read"
+  ],
+  "max_spend_per_order_minor": 6000,
+  "max_lifetime_spend_minor": 20000,
+  "spent_so_far_minor": 0,
+  "expires_at": "2026-12-06T07:00:00Z",
+  "revoked_at": null,
+  "last_used_at": "2026-11-06T07:15:00Z",
+  "created_at": "2026-11-06T07:00:00Z"
+}
+```
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Token updated successfully |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `404` | No active agent token with this id exists for the caller |
+| `422` | Request validation failed (`validation_error` or `invalid_spend_caps`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `agent_token_not_found` | 404 | null | null | No active token found for caller |
+| `invalid_spend_caps` | 422 | null | null | Per-order cap exceeds lifetime cap |
 | `rate_limited` | 429 | null | `limit` | Too many requests |
 
 ### DELETE /agent-tokens/{token_id}

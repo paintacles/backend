@@ -45,6 +45,12 @@ def get_resource_descriptors() -> list[dict[str, Any]]:
             description="Latest customer order details, items, pricing, and fulfillment tracking status.",
             mimeType="application/json",
         ),
+        McpResourceDescriptor(
+            uri="paintacles://agent/permissions",
+            name="Agent Permissions & Spend Limits",
+            description="Active granted scopes, remaining spend budgets, and catalog of all system permissions.",
+            mimeType="application/json",
+        ),
     ]
     return [d.model_dump(mode="json") for d in descriptors]
 
@@ -52,6 +58,56 @@ def get_resource_descriptors() -> list[dict[str, Any]]:
 async def read_resource(uri: str, context: AgentContext, db: AsyncSession) -> dict[str, Any]:
     """Read a registered MCP resource URI and return content payload."""
     clean_uri = uri.strip()
+
+    if clean_uri == "paintacles://agent/permissions":
+        from core.security import SCOPE_DEPENDENCIES, SCOPE_REGISTRY
+
+        all_scopes = [
+            {
+                "scope": s.value,
+                "name": meta.name,
+                "description": meta.description,
+                "category": meta.category,
+                "implied_by": sorted([d.value for d in SCOPE_DEPENDENCIES.get(s, set())]),
+            }
+            for s, meta in SCOPE_REGISTRY.items()
+        ]
+        if context.token_id is not None:
+            remaining_budget = (
+                max(0, context.max_lifetime_spend_minor - context.spent_so_far_minor)
+                if context.max_lifetime_spend_minor is not None
+                else None
+            )
+            payload = {
+                "authenticated": True,
+                "token_prefix": context.token_prefix,
+                "granted_scopes": sorted(context.scopes),
+                "max_spend_per_order_minor": context.max_spend_per_order_minor,
+                "max_lifetime_spend_minor": context.max_lifetime_spend_minor,
+                "spent_so_far_minor": context.spent_so_far_minor,
+                "remaining_lifetime_budget_minor": remaining_budget,
+                "available_system_scopes": all_scopes,
+            }
+        else:
+            payload = {
+                "authenticated": False,
+                "granted_scopes": [],
+                "max_spend_per_order_minor": None,
+                "max_lifetime_spend_minor": None,
+                "spent_so_far_minor": 0,
+                "remaining_lifetime_budget_minor": None,
+                "available_system_scopes": all_scopes,
+            }
+
+        return {
+            "contents": [
+                {
+                    "uri": clean_uri,
+                    "mimeType": "application/json",
+                    "text": json.dumps(payload, default=str),
+                }
+            ]
+        }
 
     if clean_uri == "paintacles://catalog/categories":
         categories = await category_service.list_categories(db, public=True)

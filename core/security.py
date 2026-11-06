@@ -9,6 +9,7 @@ design, so blocking calls stay out of the event loop — async callers use the
 import asyncio
 import os
 import uuid
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 
@@ -37,6 +38,90 @@ class AgentScope(StrEnum):
     CHECKOUT_PAY = "checkout:pay"
     ORDERS_READ = "orders:read"
     ORDERS_CANCEL = "orders:cancel"
+
+
+@dataclass(frozen=True)
+class ScopeMetadata:
+    scope: AgentScope
+    name: str
+    description: str
+    category: str
+
+
+SCOPE_REGISTRY: dict[AgentScope, ScopeMetadata] = {
+    AgentScope.CATALOG_READ: ScopeMetadata(
+        scope=AgentScope.CATALOG_READ,
+        name="Catalog Read",
+        description="Browse products, variants, pricing, specifications, and categories",
+        category="Catalog",
+    ),
+    AgentScope.REVIEWS_READ: ScopeMetadata(
+        scope=AgentScope.REVIEWS_READ,
+        name="Reviews Read",
+        description="Read customer ratings and verified purchase reviews",
+        category="Catalog",
+    ),
+    AgentScope.CART_READ: ScopeMetadata(
+        scope=AgentScope.CART_READ,
+        name="Cart Read",
+        description="View active shopping cart contents, line breakdown, and subtotal",
+        category="Cart & Wishlist",
+    ),
+    AgentScope.CART_WRITE: ScopeMetadata(
+        scope=AgentScope.CART_WRITE,
+        name="Cart Write",
+        description="Add, modify, and remove cart items, promo codes, and gift packaging",
+        category="Cart & Wishlist",
+    ),
+    AgentScope.WISHLIST_READ: ScopeMetadata(
+        scope=AgentScope.WISHLIST_READ,
+        name="Wishlist Read",
+        description="View saved wishlist items and variants",
+        category="Cart & Wishlist",
+    ),
+    AgentScope.WISHLIST_WRITE: ScopeMetadata(
+        scope=AgentScope.WISHLIST_WRITE,
+        name="Wishlist Write",
+        description="Save products to wishlist and move items from wishlist to cart",
+        category="Cart & Wishlist",
+    ),
+    AgentScope.ADDRESSES_READ: ScopeMetadata(
+        scope=AgentScope.ADDRESSES_READ,
+        name="Addresses Read",
+        description="View saved customer shipping addresses and delivery profiles",
+        category="Checkout",
+    ),
+    AgentScope.QUOTES_READ: ScopeMetadata(
+        scope=AgentScope.QUOTES_READ,
+        name="Quotes Read",
+        description="Calculate live shipping rates, taxes, discounts, and order totals",
+        category="Checkout",
+    ),
+    AgentScope.CHECKOUT_CREATE: ScopeMetadata(
+        scope=AgentScope.CHECKOUT_CREATE,
+        name="Checkout Create",
+        description="Create pending orders and generate payment review and approval links",
+        category="Checkout",
+    ),
+    AgentScope.CHECKOUT_PAY: ScopeMetadata(
+        scope=AgentScope.CHECKOUT_PAY,
+        name="Checkout Pay",
+        description="Authorize payment charges using saved customer cards within spend caps",
+        category="Checkout",
+    ),
+    AgentScope.ORDERS_READ: ScopeMetadata(
+        scope=AgentScope.ORDERS_READ,
+        name="Orders Read",
+        description="View past order history, line items, and live shipment tracking links",
+        category="Orders",
+    ),
+    AgentScope.ORDERS_CANCEL: ScopeMetadata(
+        scope=AgentScope.ORDERS_CANCEL,
+        name="Orders Cancel",
+        description="Cancel pending pre-production orders and process automatic refunds",
+        category="Orders",
+    ),
+}
 
 
 SCOPE_DEPENDENCIES: dict[AgentScope, set[AgentScope]] = {

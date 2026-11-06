@@ -21,6 +21,7 @@ from domains.mcp.errors import InsufficientScopeError
 class AgentContext:
     customer_id: UUID | None = None
     token_id: UUID | None = None
+    token_prefix: str | None = None
     scopes: set[str] = field(default_factory=set)
     max_spend_per_order_minor: int | None = None
     max_lifetime_spend_minor: int | None = None
@@ -138,6 +139,7 @@ async def get_agent_context(
     return AgentContext(
         customer_id=agent_token.customer_id,
         token_id=agent_token.id,
+        token_prefix=agent_token.token_prefix,
         scopes=effective_scopes,
         max_spend_per_order_minor=agent_token.max_spend_per_order_minor,
         max_lifetime_spend_minor=agent_token.max_lifetime_spend_minor,

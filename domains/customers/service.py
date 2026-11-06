@@ -13,7 +13,13 @@ from uuid import UUID
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from core.security import ahash_password, expand_scopes
+from core.security import (
+    SCOPE_DEPENDENCIES,
+    SCOPE_REGISTRY,
+    AgentScope,
+    ahash_password,
+    expand_scopes,
+)
 from domains.customers import account_service, repository
 from domains.customers.errors import (
     AccountLockedError,
@@ -29,6 +35,7 @@ from domains.customers.schemas import (
     AddressCreate,
     AddressUpdate,
     AgentTokenCreate,
+    AgentTokenUpdate,
     CustomerUpdate,
     EmailPreferencesUpdate,
     OnboardingRequest,
@@ -36,6 +43,7 @@ from domains.customers.schemas import (
     PasswordChange,
     PreferencesUpdate,
     RegisterRequest,
+    ScopeDescriptor,
 )
 from domains.notify import service as notify_service
 from domains.notify.registry import (
@@ -345,3 +353,64 @@ async def revoke_agent_token(db: AsyncSession, customer_id: UUID, token_id: UUID
     success = await repository.revoke_agent_token(db, customer_id, token_id, now)
     if not success:
         raise AgentTokenNotFoundError(token_id)
+
+
+async def update_agent_token(
+    db: AsyncSession, customer_id: UUID, token_id: UUID, data: AgentTokenUpdate
+) -> AgentToken:
+    """Selectively update metadata, scopes, and spend limits on an active agent token.
+
+    Token credentials (hash, prefix, creation date) remain immutable.
+    """
+    token = await repository.get_agent_token(db, customer_id, token_id)
+    if token is None or token.revoked_at is not None:
+        raise AgentTokenNotFoundError(token_id)
+
+    if data.name is not None:
+        token.name = data.name
+
+    if data.scopes is not None:
+        token.scopes = sorted(expand_scopes(data.scopes))
+
+    new_per_order = (
+        data.max_spend_per_order_minor
+        if data.max_spend_per_order_minor is not None
+        else token.max_spend_per_order_minor
+    )
+    new_lifetime = (
+        data.max_lifetime_spend_minor
+        if data.max_lifetime_spend_minor is not None
+        else token.max_lifetime_spend_minor
+    )
+
+    if new_per_order is not None and new_lifetime is not None and new_per_order > new_lifetime:
+        raise ValueError("max_spend_per_order_minor cannot exceed max_lifetime_spend_minor")
+
+    if data.max_spend_per_order_minor is not None:
+        token.max_spend_per_order_minor = data.max_spend_per_order_minor
+
+    if data.max_lifetime_spend_minor is not None:
+        token.max_lifetime_spend_minor = data.max_lifetime_spend_minor
+
+    await repository.save(db, token)
+    return token
+
+
+def list_available_scopes() -> list[ScopeDescriptor]:
+    """Return all available agent scopes with their names, descriptions, and dependency trees."""
+    descriptors: list[ScopeDescriptor] = []
+    for scope_enum in AgentScope:
+        meta = SCOPE_REGISTRY.get(scope_enum)
+        if meta is None:
+            continue
+        implied_by = [dep.value for dep in SCOPE_DEPENDENCIES.get(scope_enum, set())]
+        descriptors.append(
+            ScopeDescriptor(
+                scope=scope_enum.value,
+                name=meta.name,
+                description=meta.description,
+                category=meta.category,
+                implied_by=sorted(implied_by),
+            )
+        )
+    return descriptors

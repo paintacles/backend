@@ -58,13 +58,24 @@ class McpServer:
         )
 
     def list_tools(self, context: AgentContext) -> list[dict[str, Any]]:
-        """List tools available to the given context."""
+        """List tools available to the given context with proactive scope status annotations."""
         tools_list = []
         for tool in self._tools.values():
+            if tool.required_scope is None:
+                scope_tag = "[Scope: Public - Available]"
+            elif context.has_scope(tool.required_scope):
+                scope_tag = f"[Requires: {tool.required_scope.value} - Status: GRANTED]"
+            else:
+                scope_tag = (
+                    f"[Requires: {tool.required_scope.value} - Status: LOCKED - "
+                    f"User must grant '{tool.required_scope.value}']"
+                )
+
+            desc = f"{tool.description} {scope_tag}" if tool.description else scope_tag
             tools_list.append(
                 {
                     "name": tool.name,
-                    "description": tool.description,
+                    "description": desc,
                     "inputSchema": tool.input_schema,
                 }
             )

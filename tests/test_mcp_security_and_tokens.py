@@ -1,5 +1,6 @@
 """Tests for Agent token issuance, scope dependency expansion, and revocation."""
 
+import json
 import uuid
 from datetime import UTC, datetime, timedelta
 
@@ -233,3 +234,184 @@ async def test_delete_account_revokes_agent_tokens(client, db):
     )
     assert res.status_code == 401
     assert res.json()["error"]["code"] in ("invalid_agent_token", "account_deleted")
+
+
+async def test_list_available_scopes_endpoint(client):
+    r = await client.get(f"{C}/agent-tokens/scopes")
+    assert r.status_code == 200
+    scopes = r.json()
+    assert len(scopes) == 12
+
+    by_scope = {s["scope"]: s for s in scopes}
+    assert "catalog:read" in by_scope
+    assert "cart:write" in by_scope
+    assert "checkout:pay" in by_scope
+
+    # Check structure
+    cw = by_scope["cart:write"]
+    assert cw["name"] == "Cart Write"
+    assert "cart items" in cw["description"].lower()
+    assert cw["category"] == "Cart & Wishlist"
+    assert "cart:read" in cw["implied_by"]
+    assert "catalog:read" in cw["implied_by"]
+
+
+async def test_patch_agent_token_updates_scopes_and_caps_without_rotating_secret(client):
+    _, auth = await _register(client)
+
+    # 1. Create initial token with catalog:read only
+    create_r = await client.post(
+        f"{C}/agent-tokens",
+        json={
+            "name": "Initial Bot",
+            "scopes": ["catalog:read"],
+            "max_spend_per_order_minor": 2000,
+            "max_lifetime_spend_minor": 5000,
+        },
+        headers=auth,
+    )
+    assert create_r.status_code == 201
+    created_data = create_r.json()
+    token_id = created_data["id"]
+    token_str = created_data["token"]
+    agent_headers = {"Authorization": f"Bearer {token_str}"}
+
+    # 2. PATCH token with expanded scopes and updated caps
+    patch_r = await client.patch(
+        f"{C}/agent-tokens/{token_id}",
+        json={
+            "name": "Promoted Bot",
+            "scopes": ["checkout:pay"],
+            "max_spend_per_order_minor": 4500,
+            "max_lifetime_spend_minor": 15000,
+        },
+        headers=auth,
+    )
+    assert patch_r.status_code == 200
+    patch_data = patch_r.json()
+    assert patch_data["name"] == "Promoted Bot"
+    assert patch_data["max_spend_per_order_minor"] == 4500
+    assert patch_data["max_lifetime_spend_minor"] == 15000
+    # Transitive dependencies were automatically expanded
+    assert "checkout:pay" in patch_data["scopes"]
+    assert "checkout:create" in patch_data["scopes"]
+    assert "cart:write" in patch_data["scopes"]
+    assert "cart:read" in patch_data["scopes"]
+    assert "catalog:read" in patch_data["scopes"]
+
+    # 3. Existing plaintext token secret still authenticates without rotation
+    mcp_r = await client.post(
+        "/api/v1/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "method": "tools/call",
+            "params": {"name": "get_active_cart", "arguments": {}},
+            "id": 1,
+        },
+        headers=agent_headers,
+    )
+    assert mcp_r.status_code == 200
+    assert mcp_r.json()["result"]["isError"] is False
+
+    # 4. Cross-customer isolation: Customer B cannot patch Customer A's token
+    _, auth_b = await _register(client)
+    forbidden_r = await client.patch(
+        f"{C}/agent-tokens/{token_id}",
+        json={"name": "Attacker Hijack"},
+        headers=auth_b,
+    )
+    assert forbidden_r.status_code == 404
+    assert forbidden_r.json()["error"]["code"] == "agent_token_not_found"
+
+
+async def test_mcp_tools_list_proactive_scope_annotations(client):
+    # 1. Anonymous tools/list
+    anon_r = await client.post(
+        "/api/v1/mcp",
+        json={"jsonrpc": "2.0", "method": "tools/list", "id": 1},
+    )
+    assert anon_r.status_code == 200
+    tools = {t["name"]: t["description"] for t in anon_r.json()["result"]["tools"]}
+
+    assert "[Scope: Public - Available]" in tools["search_catalog"]
+    assert "[Scope: Public - Available]" in tools["list_categories"]
+    assert "[Requires: cart:write - Status: LOCKED" in tools["add_item_to_cart"]
+    assert "[Requires: checkout:create - Status: LOCKED" in tools["place_order"]
+
+    # 2. Scoped agent tools/list (with cart:write)
+    _, auth = await _register(client)
+    tok_r = await client.post(
+        f"{C}/agent-tokens",
+        json={"name": "Cart Bot", "scopes": ["cart:write"]},
+        headers=auth,
+    )
+    assert tok_r.status_code == 201
+    agent_headers = {"Authorization": f"Bearer {tok_r.json()['token']}"}
+
+    scoped_r = await client.post(
+        "/api/v1/mcp",
+        json={"jsonrpc": "2.0", "method": "tools/list", "id": 2},
+        headers=agent_headers,
+    )
+    assert scoped_r.status_code == 200
+    scoped_tools = {t["name"]: t["description"] for t in scoped_r.json()["result"]["tools"]}
+
+    # cart:write is granted
+    assert "[Requires: cart:write - Status: GRANTED]" in scoped_tools["add_item_to_cart"]
+    assert "[Requires: cart:read - Status: GRANTED]" in scoped_tools["get_active_cart"]
+    # checkout:create is still locked
+    assert "[Requires: checkout:create - Status: LOCKED" in scoped_tools["place_order"]
+
+
+async def test_mcp_agent_permissions_resource(client):
+    # 1. Anonymous read of paintacles://agent/permissions
+    anon_r = await client.post(
+        "/api/v1/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "method": "resources/read",
+            "params": {"uri": "paintacles://agent/permissions"},
+            "id": 1,
+        },
+    )
+    assert anon_r.status_code == 200
+    anon_content = json.loads(anon_r.json()["result"]["contents"][0]["text"])
+    assert anon_content["authenticated"] is False
+    assert anon_content["granted_scopes"] == []
+    assert len(anon_content["available_system_scopes"]) == 12
+
+    # 2. Authenticated read with agent token
+    _, auth = await _register(client)
+    tok_r = await client.post(
+        f"{C}/agent-tokens",
+        json={
+            "name": "Resource Bot",
+            "scopes": ["cart:write"],
+            "max_spend_per_order_minor": 3000,
+            "max_lifetime_spend_minor": 9000,
+        },
+        headers=auth,
+    )
+    assert tok_r.status_code == 201
+    agent_headers = {"Authorization": f"Bearer {tok_r.json()['token']}"}
+
+    scoped_r = await client.post(
+        "/api/v1/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "method": "resources/read",
+            "params": {"uri": "paintacles://agent/permissions"},
+            "id": 2,
+        },
+        headers=agent_headers,
+    )
+    assert scoped_r.status_code == 200
+    scoped_content = json.loads(scoped_r.json()["result"]["contents"][0]["text"])
+    assert scoped_content["authenticated"] is True
+    assert scoped_content["token_prefix"].startswith("pnt_")
+    assert "cart:write" in scoped_content["granted_scopes"]
+    assert "cart:read" in scoped_content["granted_scopes"]
+    assert scoped_content["max_spend_per_order_minor"] == 3000
+    assert scoped_content["max_lifetime_spend_minor"] == 9000
+    assert scoped_content["remaining_lifetime_budget_minor"] == 9000
+    assert len(scoped_content["available_system_scopes"]) == 12

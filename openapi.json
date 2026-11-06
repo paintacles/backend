@@ -8449,7 +8449,90 @@
         ]
       }
     },
+    "/api/v1/customers/agent-tokens/scopes": {
+      "get": {
+        "tags": [
+          "customers"
+        ],
+        "summary": "List Agent Scopes",
+        "description": "Return all available agent scopes, short descriptions, categories, and implied prerequisites.",
+        "operationId": "list_agent_scopes_api_v1_customers_agent_tokens_scopes_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ScopeDescriptor"
+                  },
+                  "type": "array",
+                  "title": "Response List Agent Scopes Api V1 Customers Agent Tokens Scopes Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/customers/agent-tokens/{token_id}": {
+      "patch": {
+        "tags": [
+          "customers"
+        ],
+        "summary": "Update Agent Token",
+        "description": "Selectively update an agent token's name, scopes, or spending limits without rotating the token secret.",
+        "operationId": "update_agent_token_api_v1_customers_agent_tokens__token_id__patch",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "token_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Token Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentTokenUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentTokenResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
       "delete": {
         "tags": [
           "customers"
@@ -17634,6 +17717,63 @@
           "created_at"
         ],
         "title": "AgentTokenResponse"
+      },
+      "AgentTokenUpdate": {
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "scopes": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/AgentScope"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scopes"
+          },
+          "max_spend_per_order_minor": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Spend Per Order Minor"
+          },
+          "max_lifetime_spend_minor": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Lifetime Spend Minor"
+          }
+        },
+        "type": "object",
+        "title": "AgentTokenUpdate"
       },
       "AppliedPromotion": {
         "properties": {
@@ -28330,6 +28470,42 @@
           "created_at"
         ],
         "title": "SavedCardResponse"
+      },
+      "ScopeDescriptor": {
+        "properties": {
+          "scope": {
+            "type": "string",
+            "title": "Scope"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          },
+          "category": {
+            "type": "string",
+            "title": "Category"
+          },
+          "implied_by": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Implied By"
+          }
+        },
+        "type": "object",
+        "required": [
+          "scope",
+          "name",
+          "description",
+          "category",
+          "implied_by"
+        ],
+        "title": "ScopeDescriptor"
       },
       "SearchDayCount": {
         "properties": {

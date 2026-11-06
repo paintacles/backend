@@ -370,3 +370,28 @@ class AgentTokenResponse(BaseModel):
     revoked_at: datetime | None
     last_used_at: datetime | None
     created_at: datetime
+
+
+class AgentTokenUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    scopes: list[AgentScope] | None = None
+    max_spend_per_order_minor: int | None = Field(default=None, ge=1)
+    max_lifetime_spend_minor: int | None = Field(default=None, ge=1)
+
+    @model_validator(mode="after")
+    def validate_spend_caps(self) -> Self:
+        if (
+            self.max_spend_per_order_minor is not None
+            and self.max_lifetime_spend_minor is not None
+            and self.max_spend_per_order_minor > self.max_lifetime_spend_minor
+        ):
+            raise ValueError("max_spend_per_order_minor cannot exceed max_lifetime_spend_minor")
+        return self
+
+
+class ScopeDescriptor(BaseModel):
+    scope: str
+    name: str
+    description: str
+    category: str
+    implied_by: list[str]
