@@ -85,11 +85,21 @@ async def get_agent_context(
             status.HTTP_401_UNAUTHORIZED, "token_revoked", "Agent token has been revoked"
         )
 
-    if agent_token.expires_at is not None and agent_token.expires_at <= now:
+    expires_at = (
+        agent_token.expires_at.replace(tzinfo=UTC)
+        if agent_token.expires_at is not None and agent_token.expires_at.tzinfo is None
+        else agent_token.expires_at
+    )
+    if expires_at is not None and expires_at <= now:
         raise AppError(status.HTTP_401_UNAUTHORIZED, "token_expired", "Agent token has expired")
 
+    last_used = (
+        agent_token.last_used_at.replace(tzinfo=UTC)
+        if agent_token.last_used_at is not None and agent_token.last_used_at.tzinfo is None
+        else agent_token.last_used_at
+    )
     # Update last_used_at throttled to at most once per 60 seconds to avoid row-lock contention
-    if agent_token.last_used_at is None or (now - agent_token.last_used_at).total_seconds() > 60:
+    if last_used is None or (now - last_used).total_seconds() > 60:
         agent_token.last_used_at = now
         await customer_repo.save(db, agent_token)
 

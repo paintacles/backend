@@ -135,6 +135,23 @@ Errors use the standard error envelope.
 |---|---|---|---|---|
 | `rate_limited` | 429 | null | `limit` | Too many requests |
 
+## Registered Tools
+
+| Tool | Required Scope | Arguments | Description |
+|---|---|---|---|
+| `search_catalog` | None (Public) | `query` (str), `category_slug` (str, opt), `limit` (int, 1-10) | Search active store catalog with token budgeting |
+| `get_product_details` | None (Public) | `product_id_or_slug` (str) | Fetch variants, pricing, and specs for a product |
+| `list_categories` | None (Public) | None | List public categories and product groupings |
+| `get_product_reviews` | None (Public) | `product_id` (str), `limit` (int, 1-5) | Retrieve reviews protected by XML injection boundaries |
+| `get_cart_recommendations` | `catalog:read` | `limit` (int, 1-5) | Cross-sell and trending product recommendations |
+| `get_active_cart` | `cart:read` | None | Active cart contents, line breakdown, and subtotal |
+| `add_item_to_cart` | `cart:write` | `variant_id` (str), `quantity` (int, 1-99) | Add variant quantity to customer active cart |
+| `remove_cart_item` | `cart:write` | `line_id` (str) | Remove line item from active cart |
+| `preview_cart` | `cart:write` | `lines` (array of `{variant_id, quantity}`) | Simulate pricing and availability without DB mutation |
+| `get_wishlist` | `wishlist:read` | None | Retrieve saved customer wishlist items |
+| `save_to_wishlist` | `wishlist:write` | `variant_id` (str) | Save variant to customer wishlist |
+| `move_wishlist_to_cart` | `wishlist:write` | `variant_id` (str), `quantity` (int, 1-99) | Move saved item from wishlist directly to active cart |
+
 ## Error Codes
 
 Every standard HTTP error response uses the standard envelope:

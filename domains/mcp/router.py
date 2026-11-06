@@ -7,6 +7,7 @@ Supports anonymous discovery for public tools and scoped token verification for 
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request, Response, status
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -43,7 +44,7 @@ async def handle_mcp_post(
         # Notifications return 204 No Content
         return Response(status_code=status.HTTP_204_NO_CONTENT)
 
-    return JSONResponse(status_code=status.HTTP_200_OK, content=response_data)
+    return JSONResponse(status_code=status.HTTP_200_OK, content=jsonable_encoder(response_data))
 
 
 @router.get("", status_code=status.HTTP_200_OK)

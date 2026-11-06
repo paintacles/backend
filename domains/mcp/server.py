@@ -192,3 +192,214 @@ class McpServer:
 
 # Global singleton MCP server instance
 mcp_server = McpServer()
+
+
+def register_default_tools(server: McpServer) -> None:
+    """Register all built-in Phase 2 catalog, review, cart, and wishlist MCP tools."""
+    from domains.mcp.tools import (
+        cart as cart_tools,
+    )
+    from domains.mcp.tools import (
+        catalog as catalog_tools,
+    )
+    from domains.mcp.tools import (
+        reviews as review_tools,
+    )
+    from domains.mcp.tools import (
+        wishlist as wishlist_tools,
+    )
+
+    # 1. Catalog discovery tools (Public)
+    server.register_tool(
+        name="search_catalog",
+        description="Search active products with optional category filtering and token budgeting (max 10).",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "Search text for title, description, or tags",
+                },
+                "category_slug": {
+                    "type": "string",
+                    "description": "Optional category slug to filter products",
+                },
+                "limit": {
+                    "type": "integer",
+                    "description": "Maximum products to return (default 10, max 10)",
+                },
+            },
+        },
+        required_scope=None,
+        handler=catalog_tools.search_catalog,
+    )
+
+    server.register_tool(
+        name="get_product_details",
+        description="Fetch detailed specifications, pricing, and all variants for a product by ID or slug.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "product_id_or_slug": {
+                    "type": "string",
+                    "description": "Product UUID or URL handle/slug",
+                },
+            },
+            "required": ["product_id_or_slug"],
+        },
+        required_scope=None,
+        handler=catalog_tools.get_product_details,
+    )
+
+    server.register_tool(
+        name="list_categories",
+        description="List all public store categories and product groupings.",
+        input_schema={"type": "object", "properties": {}},
+        required_scope=None,
+        handler=catalog_tools.list_categories,
+    )
+
+    # 2. Reviews & recommendations
+    server.register_tool(
+        name="get_product_reviews",
+        description="Retrieve verified customer reviews for a product with prompt injection protection.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "product_id": {"type": "string", "description": "Product UUID"},
+                "limit": {
+                    "type": "integer",
+                    "description": "Maximum reviews to return (default 5, max 5)",
+                },
+            },
+            "required": ["product_id"],
+        },
+        required_scope=None,
+        handler=review_tools.get_product_reviews,
+    )
+
+    server.register_tool(
+        name="get_cart_recommendations",
+        description="Retrieve personalized cross-sell and trending product recommendations.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "limit": {
+                    "type": "integer",
+                    "description": "Maximum recommendations to return (default 5, max 5)",
+                },
+            },
+        },
+        required_scope=AgentScope.CATALOG_READ,
+        handler=review_tools.get_cart_recommendations,
+    )
+
+    # 3. Cart tools
+    server.register_tool(
+        name="get_active_cart",
+        description="Retrieve current items, item count, and subtotal for the customer's active shopping cart.",
+        input_schema={"type": "object", "properties": {}},
+        required_scope=AgentScope.CART_READ,
+        handler=cart_tools.get_active_cart,
+    )
+
+    server.register_tool(
+        name="add_item_to_cart",
+        description="Add a product variant and quantity to the customer's active shopping cart.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "variant_id": {"type": "string", "description": "Variant UUID to add"},
+                "quantity": {
+                    "type": "integer",
+                    "description": "Quantity to add (default 1, max 99)",
+                },
+            },
+            "required": ["variant_id"],
+        },
+        required_scope=AgentScope.CART_WRITE,
+        handler=cart_tools.add_item_to_cart,
+    )
+
+    server.register_tool(
+        name="remove_cart_item",
+        description="Remove a line item from the active shopping cart by line ID.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "line_id": {"type": "string", "description": "Cart line item UUID to remove"},
+            },
+            "required": ["line_id"],
+        },
+        required_scope=AgentScope.CART_WRITE,
+        handler=cart_tools.remove_cart_item,
+    )
+
+    server.register_tool(
+        name="preview_cart",
+        description="Simulate pricing and item availability for prospective items without modifying cart.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "lines": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "variant_id": {"type": "string"},
+                            "quantity": {"type": "integer"},
+                        },
+                        "required": ["variant_id"],
+                    },
+                    "description": "List of variant items and quantities to simulate",
+                },
+            },
+            "required": ["lines"],
+        },
+        required_scope=AgentScope.CART_WRITE,
+        handler=cart_tools.preview_cart,
+    )
+
+    # 4. Wishlist tools
+    server.register_tool(
+        name="get_wishlist",
+        description="Retrieve the customer's saved wishlist items and current availability.",
+        input_schema={"type": "object", "properties": {}},
+        required_scope=AgentScope.WISHLIST_READ,
+        handler=wishlist_tools.get_wishlist,
+    )
+
+    server.register_tool(
+        name="save_to_wishlist",
+        description="Save a product variant to the customer's wishlist.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "variant_id": {"type": "string", "description": "Variant UUID to save"},
+            },
+            "required": ["variant_id"],
+        },
+        required_scope=AgentScope.WISHLIST_WRITE,
+        handler=wishlist_tools.save_to_wishlist,
+    )
+
+    server.register_tool(
+        name="move_wishlist_to_cart",
+        description="Move an item from the customer's wishlist into their active shopping cart.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "variant_id": {"type": "string", "description": "Saved variant UUID to move"},
+                "quantity": {
+                    "type": "integer",
+                    "description": "Quantity to add to cart (default 1)",
+                },
+            },
+            "required": ["variant_id"],
+        },
+        required_scope=AgentScope.WISHLIST_WRITE,
+        handler=wishlist_tools.move_wishlist_to_cart,
+    )
+
+
+register_default_tools(mcp_server)

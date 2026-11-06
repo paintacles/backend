@@ -5,6 +5,7 @@ trimmed text fields, and pruned metadata to prevent LLM context exhaustion.
 """
 
 from datetime import datetime
+from typing import Any
 from uuid import UUID
 
 from pydantic import BaseModel, Field
@@ -19,6 +20,32 @@ class McpProductSummary(BaseModel):
     thumbnail_url: str | None = None
     in_stock: bool = True
     short_description: str = Field(..., max_length=300)
+
+
+class McpVariantSummary(BaseModel):
+    id: UUID
+    title: str = Field(..., max_length=80)
+    sku: str
+    price_minor: int
+    compare_at_minor: int | None = None
+    attributes: dict[str, Any] = Field(default_factory=dict)
+
+
+class McpProductDetail(BaseModel):
+    id: UUID
+    title: str = Field(..., max_length=120)
+    slug: str
+    description: str = Field(..., max_length=300)
+    price_minor: int
+    currency: str = Field(default="USD", max_length=3)
+    thumbnail_url: str | None = None
+    variants: list[McpVariantSummary] = Field(default_factory=list, max_length=50)
+
+
+class McpCategorySummary(BaseModel):
+    id: UUID
+    name: str = Field(..., max_length=80)
+    slug: str
 
 
 class McpReviewSummary(BaseModel):
@@ -44,6 +71,21 @@ class McpCartView(BaseModel):
     item_count: int
     subtotal_minor: int
     lines: list[McpCartLine] = Field(default_factory=list, max_length=20)
+
+
+class McpWishlistItem(BaseModel):
+    variant_id: UUID
+    product_id: UUID
+    product_title: str = Field(..., max_length=120)
+    variant_title: str = Field(..., max_length=80)
+    price_minor: int | None = None
+    currency: str = Field(default="USD", max_length=3)
+    available: bool = True
+
+
+class McpWishlistView(BaseModel):
+    items: list[McpWishlistItem] = Field(default_factory=list, max_length=30)
+    count: int = 0
 
 
 class McpQuoteResponse(BaseModel):
