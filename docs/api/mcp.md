@@ -200,4 +200,5 @@ Every standard HTTP error response uses the standard envelope:
 
 ## Changelog
 
+- **2026-11-06**: Included canonical storefront `url` in `search_catalog` and `get_product_details` MCP responses so clients resolve directly to `FRONTEND_BASE_URL`.
 - **2026-11-06**: Initial release of Model Context Protocol (MCP) serverless transport.

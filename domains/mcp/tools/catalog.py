@@ -5,6 +5,7 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.config import frontend_base_url
 from core.errors import AppError
 from domains.catalog import category_service, rules
 from domains.catalog import service as catalog_service
@@ -34,10 +35,14 @@ def product_to_summary(product: Any) -> dict[str, Any]:
         else False
     )
 
+    handle = getattr(product, "handle", None) or getattr(product, "slug", "")
+    canonical_url = f"{frontend_base_url().rstrip('/')}/products/{handle}" if handle else None
+
     summary = McpProductSummary(
         id=product.id,
         title=sanitize_for_agent(product.title, max_length=120),
         slug=product.slug,
+        url=canonical_url,
         price_minor=min_price,
         currency="USD",
         thumbnail_url=thumb,
@@ -124,11 +129,14 @@ async def get_product_details(
 
     min_price = min((v.price_minor for v in variants), default=0) if variants else 0
     thumb = product.images[0].url if product.images else None
+    handle = getattr(product, "handle", None) or getattr(product, "slug", "")
+    canonical_url = f"{frontend_base_url().rstrip('/')}/products/{handle}" if handle else None
 
     detail = McpProductDetail(
         id=product.id,
         title=sanitize_for_agent(product.title, max_length=120),
         slug=product.slug,
+        url=canonical_url,
         description=sanitize_for_agent(product.description or "", max_length=300),
         price_minor=min_price,
         currency="USD",
@@ -140,7 +148,10 @@ async def get_product_details(
         "content": [
             {
                 "type": "text",
-                "text": f"Product: {detail.title} ({len(variants)} variants available)",
+                "text": (
+                    f"Product: {detail.title} ({len(variants)} variants available"
+                    f"{f', URL: {detail.url}' if detail.url else ''})"
+                ),
             }
         ],
         "product": detail.model_dump(mode="json"),

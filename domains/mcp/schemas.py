@@ -15,6 +15,7 @@ class McpProductSummary(BaseModel):
     id: UUID
     title: str = Field(..., max_length=120)
     slug: str
+    url: str | None = None
     price_minor: int
     currency: str = Field(default="USD", max_length=3)
     thumbnail_url: str | None = None
@@ -35,6 +36,7 @@ class McpProductDetail(BaseModel):
     id: UUID
     title: str = Field(..., max_length=120)
     slug: str
+    url: str | None = None
     description: str = Field(..., max_length=300)
     price_minor: int
     currency: str = Field(default="USD", max_length=3)

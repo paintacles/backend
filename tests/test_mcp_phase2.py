@@ -111,6 +111,7 @@ async def test_catalog_tools_anonymous(client, admin_headers):
     found = next((p for p in res2["products"] if str(p["id"]) == product_id), None)
     assert found is not None
     assert found["price_minor"] == 3500
+    assert found["url"] is not None and "/products/" in found["url"]
 
     # 3. get_product_details
     r3 = await client.post(
@@ -129,6 +130,7 @@ async def test_catalog_tools_anonymous(client, admin_headers):
     res3 = r3.json()["result"]
     assert res3["isError"] is False
     assert res3["product"]["id"] == product_id
+    assert res3["product"]["url"] is not None and "/products/" in res3["product"]["url"]
     assert len(res3["product"]["variants"]) == 2
 
 
