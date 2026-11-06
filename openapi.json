@@ -8375,6 +8375,121 @@
         }
       }
     },
+    "/api/v1/customers/agent-tokens": {
+      "get": {
+        "tags": [
+          "customers"
+        ],
+        "summary": "List Agent Tokens",
+        "operationId": "list_agent_tokens_api_v1_customers_agent_tokens_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AgentTokenResponse"
+                  },
+                  "type": "array",
+                  "title": "Response List Agent Tokens Api V1 Customers Agent Tokens Get"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "customers"
+        ],
+        "summary": "Create Agent Token",
+        "operationId": "create_agent_token_api_v1_customers_agent_tokens_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentTokenCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentTokenCreatedResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/customers/agent-tokens/{token_id}": {
+      "delete": {
+        "tags": [
+          "customers"
+        ],
+        "summary": "Revoke Agent Token",
+        "operationId": "revoke_agent_token_api_v1_customers_agent_tokens__token_id__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "token_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Token Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/customers/me/coupons": {
       "get": {
         "tags": [
@@ -13646,6 +13761,76 @@
         }
       }
     },
+    "/api/v1/mcp": {
+      "post": {
+        "tags": [
+          "mcp"
+        ],
+        "summary": "Handle Mcp Post",
+        "description": "Execute a stateless JSON-RPC 2.0 MCP request over HTTP POST.",
+        "operationId": "handle_mcp_post_api_v1_mcp_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "mcp"
+        ],
+        "summary": "Get Mcp Status",
+        "description": "Liveness probe and transport capability discovery for MCP.",
+        "operationId": "get_mcp_status_api_v1_mcp_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Mcp Status Api V1 Mcp Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/webhooks/printful/{token}": {
       "post": {
         "tags": [
@@ -17181,6 +17366,274 @@
         ],
         "title": "AdminTokens",
         "description": "`token` is the short-lived access token (Bearer); `refresh_token` renews it and rotates\non every use, exactly as for customers."
+      },
+      "AgentScope": {
+        "type": "string",
+        "enum": [
+          "catalog:read",
+          "reviews:read",
+          "cart:read",
+          "cart:write",
+          "wishlist:read",
+          "wishlist:write",
+          "addresses:read",
+          "quotes:read",
+          "checkout:create",
+          "checkout:pay",
+          "orders:read",
+          "orders:cancel"
+        ],
+        "title": "AgentScope"
+      },
+      "AgentTokenCreate": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "scopes": {
+            "items": {
+              "$ref": "#/components/schemas/AgentScope"
+            },
+            "type": "array",
+            "title": "Scopes"
+          },
+          "max_spend_per_order_minor": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Spend Per Order Minor"
+          },
+          "max_lifetime_spend_minor": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Lifetime Spend Minor"
+          },
+          "expires_in_days": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 365.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires In Days"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "AgentTokenCreate"
+      },
+      "AgentTokenCreatedResponse": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "token_prefix": {
+            "type": "string",
+            "title": "Token Prefix"
+          },
+          "token": {
+            "type": "string",
+            "title": "Token"
+          },
+          "scopes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Scopes"
+          },
+          "max_spend_per_order_minor": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Spend Per Order Minor"
+          },
+          "max_lifetime_spend_minor": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Lifetime Spend Minor"
+          },
+          "spent_so_far_minor": {
+            "type": "integer",
+            "title": "Spent So Far Minor"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "token_prefix",
+          "token",
+          "scopes",
+          "max_spend_per_order_minor",
+          "max_lifetime_spend_minor",
+          "spent_so_far_minor",
+          "expires_at",
+          "created_at"
+        ],
+        "title": "AgentTokenCreatedResponse"
+      },
+      "AgentTokenResponse": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "token_prefix": {
+            "type": "string",
+            "title": "Token Prefix"
+          },
+          "scopes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Scopes"
+          },
+          "max_spend_per_order_minor": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Spend Per Order Minor"
+          },
+          "max_lifetime_spend_minor": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Lifetime Spend Minor"
+          },
+          "spent_so_far_minor": {
+            "type": "integer",
+            "title": "Spent So Far Minor"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "revoked_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revoked At"
+          },
+          "last_used_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Used At"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "token_prefix",
+          "scopes",
+          "max_spend_per_order_minor",
+          "max_lifetime_spend_minor",
+          "spent_so_far_minor",
+          "expires_at",
+          "revoked_at",
+          "last_used_at",
+          "created_at"
+        ],
+        "title": "AgentTokenResponse"
       },
       "AppliedPromotion": {
         "properties": {

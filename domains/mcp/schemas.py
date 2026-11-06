@@ -1,0 +1,76 @@
+"""Token-budgeted Pydantic schemas for Paintacles MCP tools and protocol responses.
+
+Enforces strict boundary constraints: hard limits on collection sizes,
+trimmed text fields, and pruned metadata to prevent LLM context exhaustion.
+"""
+
+from datetime import datetime
+from uuid import UUID
+
+from pydantic import BaseModel, Field
+
+
+class McpProductSummary(BaseModel):
+    id: UUID
+    title: str = Field(..., max_length=120)
+    slug: str
+    price_minor: int
+    currency: str = Field(default="USD", max_length=3)
+    thumbnail_url: str | None = None
+    in_stock: bool = True
+    short_description: str = Field(..., max_length=300)
+
+
+class McpReviewSummary(BaseModel):
+    rating: int = Field(..., ge=1, le=5)
+    author: str = Field(..., max_length=60)
+    comment: str = Field(..., max_length=300)
+    created_at: datetime
+
+
+class McpCartLine(BaseModel):
+    line_id: UUID
+    variant_id: UUID
+    product_title: str = Field(..., max_length=120)
+    variant_title: str = Field(..., max_length=80)
+    quantity: int = Field(..., ge=1)
+    unit_price_minor: int
+    line_total_minor: int
+
+
+class McpCartView(BaseModel):
+    cart_id: UUID
+    currency: str = Field(default="USD", max_length=3)
+    item_count: int
+    subtotal_minor: int
+    lines: list[McpCartLine] = Field(default_factory=list, max_length=20)
+
+
+class McpQuoteResponse(BaseModel):
+    quote_id: UUID
+    currency: str = Field(default="USD", max_length=3)
+    subtotal_minor: int
+    shipping_minor: int
+    tax_minor: int
+    discount_minor: int
+    total_minor: int
+    estimated_days: int | None = None
+
+
+class McpAddressSummary(BaseModel):
+    id: UUID
+    is_default: bool
+    city: str
+    province: str | None = None
+    country: str = Field(..., max_length=2)
+    postal_code: str | None = None
+
+
+class McpPaymentResponse(BaseModel):
+    order_id: UUID
+    order_number: str
+    status: str  # "paid", "requires_action", "pending"
+    total_minor: int
+    currency: str
+    auth_url: str | None = None
+    message: str

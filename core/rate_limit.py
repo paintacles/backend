@@ -26,6 +26,7 @@ after a second, the limiter falls back to per-instance memory, and it switches b
 Redis answers again.
 """
 
+import hashlib
 import ipaddress
 import os
 import time
@@ -98,6 +99,9 @@ SHARED_SURFACES = frozenset(
         "gift_write",
         "quote_write",
         "visits",
+        "agent_public_read",
+        "agent_read",
+        "agent_write",
     }
 )
 KEY_PREFIX = "paintacles-rl"  # keeps our keys apart from anything else in the same Redis
@@ -334,6 +338,24 @@ def _customer_or_ip(request: Request) -> str:
     return client_ip(request)
 
 
+def _agent_or_ip(request: Request) -> str:
+    """Per-agent-token bucket for MCP routes.
+
+    Keyed by token hash prefix so one agent's query volume does not throttle other agents,
+    while unauthenticated or invalid tokens fall back to the client IP address.
+    """
+    header = request.headers.get("authorization", "")
+    if header.lower().startswith("bearer pnt_agent_"):
+        token = header[7:].strip()
+        return "agent:" + hashlib.sha256(token.encode("utf-8")).hexdigest()[:16]
+    elif header.lower().startswith("bearer "):
+        try:
+            return "customer:" + verify_token(header[7:]).sub
+        except InvalidTokenError:
+            pass
+    return client_ip(request)
+
+
 LIMITS = {
     "auth": "10/minute",
     "checkout": "20/minute",
@@ -355,6 +377,9 @@ LIMITS = {
     "quote_write": "10/hour",
     # The public visit beacon, per caller address: one source cannot inflate the daily tallies.
     "visits": "30/minute",
+    "agent_public_read": "60/minute",
+    "agent_read": "120/minute",
+    "agent_write": "30/minute",
     "default": "200/minute",
 }
 
@@ -365,6 +390,8 @@ _KEY_FUNCS: dict[str, Callable[[Request], str]] = {
     "review_write": _customer_or_ip,
     "gift_write": _customer_or_ip,
     "quote_write": _customer_or_ip,
+    "agent_read": _agent_or_ip,
+    "agent_write": _agent_or_ip,
 }
 
 _NEVER_REACHED = "1000000/minute"
@@ -386,7 +413,19 @@ _LIMIT_VALUES: dict[str, Callable[[], str]] = {"card_ip": _card_ip_limit}
 # Counters are scoped by request path unless told otherwise, and the card routes carry an order
 # or payment id in theirs: left alone, every order would get its own allowance and a tester
 # would only need more orders. These surfaces count under one name across all their routes.
-_NAMED_SCOPE = frozenset({"card", "card_ip", "promo", "review_write", "gift_write", "quote_write"})
+_NAMED_SCOPE = frozenset(
+    {
+        "card",
+        "card_ip",
+        "promo",
+        "review_write",
+        "gift_write",
+        "quote_write",
+        "agent_public_read",
+        "agent_read",
+        "agent_write",
+    }
+)
 
 
 def limit(surface: str) -> Callable[..., Any]:

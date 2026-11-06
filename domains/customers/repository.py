@@ -7,7 +7,13 @@ from sqlalchemy import delete as sql_delete
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domains.customers.models import Address, AuthSession, AuthToken, Customer
+from domains.customers.models import (
+    Address,
+    AgentToken,
+    AuthSession,
+    AuthToken,
+    Customer,
+)
 
 
 async def get_customer(db: AsyncSession, customer_id: UUID) -> Customer | None:
@@ -309,3 +315,40 @@ async def consume_token(
     )
     token_id = result.scalar_one_or_none()
     return await db.get(AuthToken, token_id) if token_id else None
+
+
+async def get_agent_token(db: AsyncSession, customer_id: UUID, token_id: UUID) -> AgentToken | None:
+    result = await db.execute(
+        select(AgentToken).where(AgentToken.id == token_id, AgentToken.customer_id == customer_id)
+    )
+    return result.scalar_one_or_none()
+
+
+async def get_agent_token_by_hash(db: AsyncSession, token_hash: str) -> AgentToken | None:
+    result = await db.execute(select(AgentToken).where(AgentToken.token_hash == token_hash))
+    return result.scalar_one_or_none()
+
+
+async def list_agent_tokens(db: AsyncSession, customer_id: UUID) -> list[AgentToken]:
+    result = await db.execute(
+        select(AgentToken)
+        .where(AgentToken.customer_id == customer_id)
+        .order_by(AgentToken.created_at.desc())
+    )
+    return list(result.scalars().all())
+
+
+async def revoke_agent_token(
+    db: AsyncSession, customer_id: UUID, token_id: UUID, now: datetime
+) -> bool:
+    result = await db.execute(
+        update(AgentToken)
+        .where(
+            AgentToken.id == token_id,
+            AgentToken.customer_id == customer_id,
+            AgentToken.revoked_at.is_(None),
+        )
+        .values(revoked_at=now)
+        .execution_options(synchronize_session=False)
+    )
+    return result.rowcount > 0

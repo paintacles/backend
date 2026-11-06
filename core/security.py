@@ -21,6 +21,67 @@ from pydantic import BaseModel
 class Role(StrEnum):
     CUSTOMER = "customer"
     ADMIN = "admin"
+    AGENT = "agent"
+
+
+class AgentScope(StrEnum):
+    CATALOG_READ = "catalog:read"
+    REVIEWS_READ = "reviews:read"
+    CART_READ = "cart:read"
+    CART_WRITE = "cart:write"
+    WISHLIST_READ = "wishlist:read"
+    WISHLIST_WRITE = "wishlist:write"
+    ADDRESSES_READ = "addresses:read"
+    QUOTES_READ = "quotes:read"
+    CHECKOUT_CREATE = "checkout:create"
+    CHECKOUT_PAY = "checkout:pay"
+    ORDERS_READ = "orders:read"
+    ORDERS_CANCEL = "orders:cancel"
+
+
+SCOPE_DEPENDENCIES: dict[AgentScope, set[AgentScope]] = {
+    AgentScope.CHECKOUT_PAY: {
+        AgentScope.CHECKOUT_CREATE,
+        AgentScope.ADDRESSES_READ,
+        AgentScope.QUOTES_READ,
+        AgentScope.CART_WRITE,
+        AgentScope.CART_READ,
+        AgentScope.CATALOG_READ,
+    },
+    AgentScope.CHECKOUT_CREATE: {
+        AgentScope.ADDRESSES_READ,
+        AgentScope.QUOTES_READ,
+        AgentScope.CART_WRITE,
+        AgentScope.CART_READ,
+        AgentScope.CATALOG_READ,
+    },
+    AgentScope.CART_WRITE: {
+        AgentScope.CART_READ,
+        AgentScope.CATALOG_READ,
+    },
+    AgentScope.WISHLIST_WRITE: {
+        AgentScope.WISHLIST_READ,
+        AgentScope.CATALOG_READ,
+    },
+    AgentScope.ORDERS_CANCEL: {
+        AgentScope.ORDERS_READ,
+    },
+}
+
+
+def expand_scopes(requested_scopes: set[str | AgentScope] | list[str | AgentScope]) -> set[str]:
+    """Expand requested scopes with all prerequisite base scopes according to SCOPE_DEPENDENCIES."""
+    resolved: set[str] = set()
+    for s in requested_scopes:
+        val = s.value if isinstance(s, AgentScope) else str(s)
+        resolved.add(val)
+        try:
+            scope_enum = AgentScope(val)
+            for dep in SCOPE_DEPENDENCIES.get(scope_enum, set()):
+                resolved.add(dep.value)
+        except ValueError:
+            continue
+    return resolved
 
 
 _ph = PasswordHasher(time_cost=3, memory_cost=65_536, parallelism=4, hash_len=32)

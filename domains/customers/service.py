@@ -5,26 +5,30 @@ both ways); email changes re-check uniqueness excluding self; the default
 address switch clears siblings in the same unit as the write.
 """
 
+import hashlib
+import secrets
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from core.security import ahash_password
+from core.security import ahash_password, expand_scopes
 from domains.customers import account_service, repository
 from domains.customers.errors import (
     AccountLockedError,
     AddressInvalidError,
     AddressNotFoundError,
+    AgentTokenNotFoundError,
     BirthdayLockedError,
     EmailTakenError,
     InvalidCredentialsError,
 )
-from domains.customers.models import Address, Customer
+from domains.customers.models import Address, AgentToken, Customer
 from domains.customers.schemas import (
     AddressCreate,
     AddressUpdate,
+    AgentTokenCreate,
     CustomerUpdate,
     EmailPreferencesUpdate,
     OnboardingRequest,
@@ -297,3 +301,47 @@ def _check_country_rules(address: Address) -> None:
         address.province = geo.validate_province(address.country, address.province)
     except ValueError as exc:
         raise AddressInvalidError("province", str(exc)) from None
+
+
+async def create_agent_token(
+    db: AsyncSession, customer_id: UUID, data: AgentTokenCreate
+) -> tuple[AgentToken, str]:
+    """Issue a scoped Personal Access Token for an AI agent.
+
+    Returns the persisted AgentToken model and the raw plaintext token.
+    The plaintext token is shown only once and cannot be recovered from the database.
+    """
+    raw_secret = secrets.token_hex(24)
+    plaintext_token = f"pnt_agent_{raw_secret}"
+    token_hash = hashlib.sha256(plaintext_token.encode("utf-8")).hexdigest()
+    token_prefix = f"pnt_{raw_secret[:6]}"
+
+    expanded_scopes = sorted(expand_scopes(data.scopes))
+    expires_at = (
+        datetime.now(UTC) + timedelta(days=data.expires_in_days) if data.expires_in_days else None
+    )
+
+    token = AgentToken(
+        customer_id=customer_id,
+        name=data.name,
+        token_prefix=token_prefix,
+        token_hash=token_hash,
+        scopes=expanded_scopes,
+        max_spend_per_order_minor=data.max_spend_per_order_minor,
+        max_lifetime_spend_minor=data.max_lifetime_spend_minor,
+        spent_so_far_minor=0,
+        expires_at=expires_at,
+    )
+    await repository.save(db, token)
+    return token, plaintext_token
+
+
+async def list_agent_tokens(db: AsyncSession, customer_id: UUID) -> list[AgentToken]:
+    return await repository.list_agent_tokens(db, customer_id)
+
+
+async def revoke_agent_token(db: AsyncSession, customer_id: UUID, token_id: UUID) -> None:
+    now = datetime.now(UTC)
+    success = await repository.revoke_agent_token(db, customer_id, token_id, now)
+    if not success:
+        raise AgentTokenNotFoundError(token_id)

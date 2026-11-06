@@ -1,0 +1,155 @@
+# MCP API
+
+## Overview
+
+The Model Context Protocol (MCP) domain enables autonomous AI shopping agents to interact with
+Paintacles via a stateless JSON-RPC 2.0 protocol over HTTP POST. Agents can browse products,
+manage carts, calculate quotes, and initiate orders.
+
+## Base URL
+
+```
+/api/v1/mcp
+```
+
+## Authentication
+
+Public tools (`initialize`, `ping`, `tools/list`, catalog search, and reviews) can be invoked anonymously without an `Authorization` header.
+Mutating operations and private customer resources require a scoped agent Personal Access Token
+(`Authorization: Bearer pnt_agent_<secret>`) created by a signed-in customer via `POST /api/v1/customers/agent-tokens`.
+
+## Headers
+
+| Header | Required | Description |
+|---|---|---|
+| `Authorization` | No (for public tools); Yes (for customer-scoped tools) | `Bearer pnt_agent_<secret>` |
+| `Content-Type` | Yes (POST) | `application/json` |
+| `X-Request-ID` | No | Request correlation identifier |
+
+## Routes
+
+### POST /
+
+Executes a stateless JSON-RPC 2.0 Model Context Protocol request. Supports `initialize`, `ping`, `tools/list`, and `tools/call`.
+
+**Access:** Public for discovery and read-only catalog tools; Scoped Bearer token (`pnt_agent_...`) for private customer tools.  
+**Rate limit:** `120/minute`
+
+**Request**
+
+Body: `application/json` (Standard JSON-RPC 2.0 request payload)
+
+| Field | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `jsonrpc` | string | Yes | Must be `"2.0"` | JSON-RPC version |
+| `method` | string | Yes | - | RPC method name (`initialize`, `ping`, `tools/list`, `tools/call`) |
+| `params` | object | No | - | Method parameters |
+| `id` | string \| integer | No | - | Request identifier (omitted for notifications) |
+
+**Response**
+
+`200 OK` (or `204 No Content` for notifications)
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "protocolVersion": "2024-11-05",
+    "capabilities": {
+      "tools": {"listChanged": false},
+      "resources": {},
+      "prompts": {}
+    },
+    "serverInfo": {
+      "name": "paintacles",
+      "version": "0.1.0"
+    }
+  }
+}
+```
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | RPC request processed (includes protocol errors returned as JSON-RPC error objects) |
+| `204` | Success for notification (no id) |
+| `400` | Parse error: invalid JSON body |
+| `401` | Invalid, expired, or revoked agent token |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error |
+
+**Error Codes**
+
+Errors use standard JSON-RPC 2.0 error responses with code, message, and optional structured data:
+
+| Code | HTTP | Description |
+|---|---|---|
+| `-32700` | 400 | Parse error: Invalid JSON |
+| `-32600` | 200 | Invalid Request |
+| `-32601` | 200 | Method not found |
+| `-32602` | 200 | Invalid params |
+| `-32603` | 200 | Internal error |
+| `-32003` | 200 | Insufficient scope for tool |
+| `-32004` | 200 | Spend limit exceeded |
+| `-32005` | 200 | Price changed during conversation |
+
+### GET /
+
+Liveness probe and protocol capability discovery endpoint for the MCP transport.
+
+**Access:** Public  
+**Rate limit:** `60/minute`
+
+**Request**
+
+None.
+
+**Response**
+
+`200 OK`
+
+```json
+{
+  "status": "healthy",
+  "transport": "stateless_http_post",
+  "endpoint": "/api/v1/mcp",
+  "protocolVersion": "2024-11-05"
+}
+```
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | MCP server transport is active and ready |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error |
+
+**Error Codes**
+
+Errors use the standard error envelope.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+## Error Codes
+
+Every standard HTTP error response uses the standard envelope:
+
+```json
+{
+  "error": {
+    "code": "invalid_agent_token",
+    "message": "Agent token not recognized",
+    "field": null,
+    "meta": null
+  }
+}
+```
+
+## Changelog
+
+- **2026-11-06**: Initial release of Model Context Protocol (MCP) serverless transport.
