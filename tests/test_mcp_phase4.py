@@ -276,6 +276,51 @@ async def test_delegated_payments_spend_caps_and_approval_link(client, admin_hea
     o_check = await client.get(f"/api/v1/orders/{order2_id}", headers=customer_auth)
     assert o_check.json()["status"] == "paid"
 
+    # 9. Test lifetime spend cap exhaustion on agent token
+    order3 = await make_order(client, customer_auth, admin_headers)
+    agent_capped_auth = await _issue_agent_token(
+        client,
+        customer_auth,
+        scopes=["checkout:pay"],
+        max_lifetime_spend_minor=order3["total_minor"],
+    )
+    # First payment consumes full lifetime budget
+    p3_1 = await client.post(
+        MCP_URL,
+        json={
+            "jsonrpc": "2.0",
+            "method": "tools/call",
+            "params": {
+                "name": "pay_with_saved_card",
+                "arguments": {"order_id": order3["id"]},
+            },
+            "id": 204,
+        },
+        headers=agent_capped_auth,
+    )
+    assert p3_1.status_code == 200
+    assert p3_1.json()["result"]["isError"] is False
+
+    # Second payment exceeds lifetime budget and is blocked
+    order4 = await make_order(client, customer_auth, admin_headers)
+    p3_2 = await client.post(
+        MCP_URL,
+        json={
+            "jsonrpc": "2.0",
+            "method": "tools/call",
+            "params": {
+                "name": "pay_with_saved_card",
+                "arguments": {"order_id": order4["id"]},
+            },
+            "id": 205,
+        },
+        headers=agent_capped_auth,
+    )
+    assert p3_2.status_code == 200
+    res_capped = p3_2.json()["result"]
+    assert res_capped["isError"] is True
+    assert "lifetime_spend_cap_exceeded" in res_capped["content"][0]["text"]
+
 
 async def test_order_status_and_cancellation_lifecycle(client, admin_headers):
     customer_auth = await register(client)

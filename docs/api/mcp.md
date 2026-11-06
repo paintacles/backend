@@ -147,7 +147,7 @@ Errors use the standard error envelope.
 | `get_active_cart` | `cart:read` | None | Active cart contents, line breakdown, and subtotal |
 | `add_item_to_cart` | `cart:write` | `variant_id` (str), `quantity` (int, 1-99) | Add variant quantity to customer active cart |
 | `remove_cart_item` | `cart:write` | `line_id` (str) | Remove line item from active cart |
-| `preview_cart` | `cart:write` | `lines` (array of `{variant_id, quantity}`) | Simulate pricing and availability without DB mutation |
+| `preview_cart` | `cart:read` | `lines` (array of `{variant_id, quantity}`) | Simulate pricing and availability without DB mutation |
 | `get_wishlist` | `wishlist:read` | None | Retrieve saved customer wishlist items |
 | `save_to_wishlist` | `wishlist:write` | `variant_id` (str) | Save variant to customer wishlist |
 | `move_wishlist_to_cart` | `wishlist:write` | `variant_id` (str), `quantity` (int, 1-99) | Move saved item from wishlist directly to active cart |

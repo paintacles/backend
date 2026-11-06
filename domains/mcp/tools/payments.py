@@ -79,36 +79,58 @@ async def pay_with_saved_card(
             },
         )
 
-    if (
-        context.max_lifetime_spend_minor is not None
-        and (context.spent_so_far_minor + order.total_minor) > context.max_lifetime_spend_minor
-    ):
-        raise AppError(
-            403,
-            "lifetime_spend_cap_exceeded",
-            (
-                f"Order total {order.total_minor} {order.currency} exceeds agent remaining lifetime "
-                f"spending budget ({context.spent_so_far_minor}/{context.max_lifetime_spend_minor} minor units)"
-            ),
-            meta={
-                "order_total_minor": order.total_minor,
-                "spent_so_far_minor": context.spent_so_far_minor,
-                "max_lifetime_spend_minor": context.max_lifetime_spend_minor,
-            },
+    spend_reserved = False
+    if context.token_id is not None and context.max_lifetime_spend_minor is not None:
+        # Atomically check and reserve lifetime budget in database to prevent concurrent double-spend
+        res = await db.execute(
+            update(AgentToken)
+            .where(
+                AgentToken.id == context.token_id,
+                (AgentToken.spent_so_far_minor + order.total_minor)
+                <= AgentToken.max_lifetime_spend_minor,
+            )
+            .values(spent_so_far_minor=AgentToken.spent_so_far_minor + order.total_minor)
         )
+        if res.rowcount == 0:
+            raise AppError(
+                403,
+                "lifetime_spend_cap_exceeded",
+                (
+                    f"Order total {order.total_minor} {order.currency} exceeds agent remaining lifetime "
+                    f"spending budget ({context.spent_so_far_minor}/{context.max_lifetime_spend_minor} minor units)"
+                ),
+                meta={
+                    "order_total_minor": order.total_minor,
+                    "spent_so_far_minor": context.spent_so_far_minor,
+                    "max_lifetime_spend_minor": context.max_lifetime_spend_minor,
+                },
+            )
+        spend_reserved = True
+        context.spent_so_far_minor += order.total_minor
 
     # 3. Resolve Usable Saved Card
+    async def _compensate_spend() -> None:
+        if spend_reserved and context.token_id is not None:
+            await db.execute(
+                update(AgentToken)
+                .where(AgentToken.id == context.token_id)
+                .values(spent_so_far_minor=AgentToken.spent_so_far_minor - order.total_minor)
+            )
+            context.spent_so_far_minor -= order.total_minor
+
     raw_card_id = arguments.get("saved_card_id")
     card_uuid: UUID | None = None
     if raw_card_id:
         try:
             card_uuid = UUID(str(raw_card_id).strip())
         except ValueError:
+            await _compensate_spend()
             raise AppError(400, "invalid_parameter", "saved_card_id must be a valid UUID") from None
     else:
         # Default to first active saved card
         cards, _ = await billing_service.list_cards(db, context.customer_id, 1, 10)
         if not cards:
+            await _compensate_spend()
             raise AppError(
                 404,
                 "card_not_found",
@@ -126,43 +148,53 @@ async def pay_with_saved_card(
             saved_card_id=card_uuid,
         )
     except CardNotFoundError:
+        await _compensate_spend()
         raise AppError(
             404, "card_not_found", f"Saved card '{card_uuid}' not found or unusable"
         ) from None
     except OrderNotPayableError as exc:
+        await _compensate_spend()
         raise AppError(409, "order_not_payable", str(exc)) from exc
     except PromotionHoldLapsedError:
+        await _compensate_spend()
         raise AppError(
             409,
             "promotion_hold_lapsed",
             "The promotional offer on this order has expired. Cancel the order and re-quote.",
         ) from None
     except (IllegalOrderTransitionError, PaymentInProgressError) as exc:
+        await _compensate_spend()
         raise AppError(409, "payment_in_progress", str(exc)) from exc
     except PaymentUnderReviewError:
+        await _compensate_spend()
         raise AppError(
             409,
             "payment_under_review",
             "This payment requires manual operator verification before proceeding.",
         ) from None
     except TooManyAttemptsError as exc:
+        await _compensate_spend()
         raise AppError(409, "too_many_attempts", str(exc)) from exc
     except PaymentProviderUnavailableError as exc:
+        await _compensate_spend()
         raise AppError(503, "payment_provider_unavailable", str(exc)) from exc
     except UnsupportedCurrencyError as exc:
+        await _compensate_spend()
         raise AppError(422, "unsupported_currency", str(exc)) from exc
+    except Exception:
+        await _compensate_spend()
+        raise
 
     # 5. Handle Outcome: Confirmed vs 3DS Requires Action
     if payment.status == PaymentStatus.CONFIRMED:
-        # Atomically increment spent_so_far_minor in database
-        if context.token_id is not None:
+        # If lifetime cap was not present, increment spent_so_far_minor now
+        if not spend_reserved and context.token_id is not None:
             await db.execute(
                 update(AgentToken)
                 .where(AgentToken.id == context.token_id)
                 .values(spent_so_far_minor=AgentToken.spent_so_far_minor + order.total_minor)
             )
             context.spent_so_far_minor += order.total_minor
-            await db.commit()
 
         summary = McpPaymentResponse(
             order_id=order.id,
@@ -182,6 +214,9 @@ async def pay_with_saved_card(
             "payment": summary.model_dump(mode="json"),
             "isError": False,
         }
+
+    if payment.status != PaymentStatus.REQUIRES_ACTION:
+        await _compensate_spend()
 
     if payment.status == PaymentStatus.REQUIRES_ACTION:
         auth_url = None
