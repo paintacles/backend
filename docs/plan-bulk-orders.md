@@ -2,6 +2,119 @@
 
 Format: `plan-creator` (atomic tasks, then verification, then validation). Conventions as in `docs/plan.md`. Task numbers are stable references. Status: planned, nothing built yet. This document is the backend half; the storefront gets its own plan after this merges and `openapi.json` is regenerated.
 
+## Start here (for an implementer who was not in the planning conversation)
+
+Everything below was verified by reading the code at `main` commit `f35f67d`. Function names are reliable, line numbers drift. Anything not verified is listed under "Unverified" so you can check it before relying on it.
+
+**How to work in this repo**
+
+- Read `CLAUDE.md` first, then `docs/plan.md` (task conventions) and the matching skill in `.agents/skills/` before writing code. Domains live in `domains/<name>/`, routers are mounted in `main.py` under `/api/v1`.
+- Run `uv run pytest`, `uv run ruff check .` and `uv run ruff format .`. Tests that end in `_pg.py` need Postgres.
+- Any change to a route needs the matching section in `docs/api/` in the same change. `tests/test_docs_contract.py` fails otherwise, and `openapi.json` must be regenerated with `python scripts/export_openapi.py`.
+- Customer-facing text never says "print on demand" and never names the fulfilment partner.
+- Money is integer minor units, never floats. Client-supplied prices are untrusted.
+- Test helpers: `tests/support.py` (`register`, `map_variant`, `expected_total`, `pay_body`), fixtures `client`, `db`, `admin_headers` in `tests/conftest.py`, and `tests/flutterwave_fake.py` for card payments.
+
+**Glossary**
+
+- **Organizer / buyer:** the customer who buys for a gathering. Must already have a Paintacles account.
+- **Event product:** a Printify product the owner created for one buyer, imported into our catalog as DRAFT. Its variant `price_minor` (USD minor units) is the **regular price**: what one unit would cost at storefront prices.
+- **Print provider:** Printify's manufacturer. Its id is `provider_refs["print_provider_id"]` on the variant map. Not the same as our `provider` field, which is `printify`.
+- **Printify Choice:** Printify's auto-routing option, where the seller does not pick the print provider. Not used for bulk orders.
+- **Floor:** the lowest per-unit USD price an admin may set: catalog cost plus a tax allowance, strictly above cost. Shipping is charged separately.
+- **Set price:** the per-unit USD price the admin chooses (at or above the floor). **Saving** shown to the buyer is regular subtotal minus the order's subtotal, shown only when positive.
+- **Kind:** `standard` or `bulk` on the order. Bulk means 20 or more units in one admin-created order.
+- **`bulk_meta`:** admin-only JSON on the order. Non-null means the order was created through the admin builder (either kind).
+- **Offline payment:** money received outside Flutterwave, recorded by the owner as a CONFIRMED payment with provider `offline`.
+- **Hold:** the existing wait after payment (`ORDER_HOLD_MINUTES`) before a paid order is sent to Printify.
+
+**Owner-side preconditions for an event product** (done by hand, outside this code)
+
+1. Create the product in Printify with a print provider chosen by hand, using the Catalog filter "Bulk discount eligible".
+2. Import it into our catalog (it arrives as DRAFT) and do not publish it.
+3. Set each variant's price (the regular price) and make sure each variant has a provider mapping with print files and provider refs. Whether import does this for you is verification 54.
+
+**Worked pricing example** (illustrative numbers, US destination, 20 units)
+
+- Catalog cost per unit 1913 (USD $19.13). Tax allowance 6%: 1913 x 1.06 = 2027.78, rounded up, so the floor is **2028**.
+- Regular price per unit 2999. The admin sets **2500**, which is at or above the floor, so it is accepted. 2000 would be refused with `price_below_floor`.
+- Items: 20 x 2500 = 50000. Provider shipping 5055 plus the 20% markup (`customer_shipping_usd`) = 6066. Buyer tax from `TAX_RATES` (US is 0). Total 56066.
+- Regular subtotal 20 x 2999 = 59980, so the buyer is shown "you save" 9980.
+- All of this is computed in USD and converted by `price()` into the buyer's currency with the stored FX rate.
+
+**API contract to build** (shapes the storefront will code against; the `docs/api/` sections in tasks 34 to 38 must match this)
+
+`POST /api/v1/admin/orders/bulk/quote` (any admin, writes nothing). Request:
+
+```json
+{
+  "customer_id": "uuid",
+  "lines": [{ "variant_id": "uuid", "quantity": 20, "unit_price_usd_minor": 2500 }],
+  "address_id": "uuid",
+  "currency": "USD",
+  "print_provider_confirmed": true
+}
+```
+
+`unit_price_usd_minor` is optional here (the quote then reports the floor). Send exactly one of `address_id` or `shipping_address` (the `AddressCreate` shape from `domains/customers/schemas.py`). Response:
+
+```json
+{
+  "kind": "bulk",
+  "currency": "USD",
+  "lines": [{
+    "variant_id": "uuid", "sku": "...", "title": "...", "quantity": 20,
+    "floor_unit_usd_minor": 2028, "regular_unit_usd_minor": 2999,
+    "set_unit_usd_minor": 2500, "unit_minor": 2500, "line_total_minor": 50000
+  }],
+  "subtotal_minor": 50000, "shipping_minor": 6066, "tax_minor": 0, "total_minor": 56066,
+  "regular_subtotal_minor": 59980, "you_save_minor": 9980,
+  "expectation": { "shipping_discount_expected": true, "product_discount": "unknown" }
+}
+```
+
+`POST /api/v1/admin/orders/bulk` (any admin, header `Idempotency-Key` required). Request: the quote request with `unit_price_usd_minor` required on every line, plus `notify_buyer` (default true). Response `201` (mirror how `orders/router.py: checkout` answers a replay):
+
+```json
+{ "id": "uuid", "order_number": "PT-...", "status": "pending_payment", "kind": "bulk",
+  "customer_id": "uuid", "currency": "USD", "total_minor": 56066 }
+```
+
+It deliberately does not return the admin order detail: that route discloses the recipient's phone and logs the read, which creating an order must not trigger. The admin opens the detail afterwards if needed.
+
+`POST /api/v1/payments/admin/orders/{order_id}/offline` (owner only). Request `{ "reason": "10+ chars", "confirmed": true, "method": "bank_transfer", "reference": "3 to 120 chars" }`. Response: the existing `AdminPayment` shape from `domains/admin/console_schemas.py`.
+
+Errors (all use the standard envelope with `error.code`):
+
+| Code | HTTP | Where |
+| --- | --- | --- |
+| `customer_not_found` | 404 | create, quote |
+| `variant_not_found` | 404 | create, quote |
+| `order_not_found` | 404 | offline payment |
+| `owner_required` | 403 | offline payment |
+| `price_below_floor` (`meta.floor_minor`, `meta.sku`) | 422 | create |
+| `cost_unknown`, `product_archived`, `mixed_print_providers`, `print_provider_unknown`, `provider_unconfirmed`, `bulk_requires_printify`, `bulk_quantity` (`meta.min`, `meta.max`) | 422 | create, quote |
+| `unconfirmed`, `invalid_kind` | 422 | offline payment, order list |
+| `idempotency_key_required` | same status as checkout | create |
+| `offline_payment_not_allowed` | 409 | offline payment |
+| `offline_refund_manual` | 409 | refund approval |
+
+Admin order detail gains `kind` and `bulk` (`created_by`, `floor_unit_usd_minor` and `regular_unit_usd_minor` and `set_unit_usd_minor` keyed by SKU, `allowance_percent`, `print_provider_id`, `provider_confirmed`, `expect_shipping_discount`, `threshold`, `observed` (`shipping_quoted`, `shipping_charged`, `shipping_discount_applied`) once routed, `offline_payment` (`method`, `reference`, `recorded_by`) once recorded). The customer's order gains `kind` and `bulk` (`regular_subtotal_minor`, `you_save_minor`) and nothing else.
+
+**Unverified (confirm by reading code before relying on it)**
+
+1. Whether a Printify import creates variant maps with print files (verification 54). This decides whether a fix is needed before task 13.
+2. Whether `PUT /fulfillment/variant-map` accepts `provider_refs` (task 33).
+3. The exact Printify order field names `total_price` and `total_tax` (task 20). The code already reads `total_shipping`.
+4. Whether `route_order` calls `send_to_production` or leaves the Printify order on hold (verification 48).
+5. Whether the `admin_headers` fixture is an owner, which the offline route needs.
+6. The status code and header handling `checkout` uses for a missing or replayed `Idempotency-Key`.
+7. The signatures of `_post_confirm`, `_lock_order` and the `fee_minor` column on `PaymentTransaction` (task 17).
+
+**Suggested slicing and done**
+
+One pull request is fine. If you split, keep docs with the routes they describe, because the docs contract test fails for a route without a section: (1) tasks 1 to 12 and 33, (2) 13 to 16, 21, 22, 27 to 29 with their docs, (3) 17 to 19, 30 with docs, (4) 20 and 23 to 26, (5) 31 and 32. Done means: all 77 tasks complete, `uv run pytest`, `ruff check` and `ruff format --check` green, `openapi.json` regenerated, and the owner has run task 75 in the sandbox.
+
 ## Why this exists
 
 - Souvenirs for gatherings (family reunions, church groups, office parties, school events) are bought by an **organizer**, in **bulk**, not by individual shoppers browsing. Market-wide Christmas statistics do not describe this buyer.
@@ -229,12 +342,12 @@ What the tests show:
 
 16. Add `create_bulk_order(db, admin_actor, request, idempotency_key)` in `domains/orders/bulk.py`
     Problem: an admin cannot create a payable order owned by the buyer.
-    Fix: return the existing order on `repository.get_order_by_key`; reject a set price below the floor with `PriceBelowFloorError`; build `Order(PENDING_PAYMENT, kind, bulk_meta, bulk_regular_subtotal_minor)` and lines as `checkout()` does (`generate_order_number`, `to_usd_minor`, `cost_minor` per line); record CREATED and a hidden ADJUSTMENT `bulk_order_created`; call `fulfillment_repo.freeze_print_files`; enqueue the buyer email unless `notify_buyer` is false; no cart, no promotion, no verified-email gate. `bulk_meta` holds: creator, floor, regular and set unit prices per SKU, allowance, print provider id, attestation, expected shipping discount, threshold.
+    Fix: return the existing order on `repository.get_order_by_key`; reject a set price below the floor with `PriceBelowFloorError`; build `Order(PENDING_PAYMENT, kind, bulk_meta, bulk_regular_subtotal_minor)` and lines as `checkout()` does (`generate_order_number`, `to_usd_minor`, `cost_minor` per line); record CREATED and a hidden ADJUSTMENT `bulk_order_created`; call `fulfillment_repo.freeze_print_files`; enqueue the buyer email unless `notify_buyer` is false; no cart, no promotion, no verified-email gate. The floor applies to both kinds; below the threshold only the bulk rules (one provider, attestation, Standard shipping) are skipped. `bulk_meta` holds: creator, floor, regular and set unit prices per SKU, allowance, print provider id, attestation, expected shipping discount, threshold.
     Touches: `domains/orders/bulk.py: create_bulk_order`
 
 17. Add `OFFLINE_PROVIDER = "offline"` and `record_offline_payment(db, admin, order_id, method, reference, reason, confirmed)` in `domains/payments/service.py`, and rewrite the module docstring claim that `mark_paid` is reachable only from `_confirm`
     Problem: an admin cannot record money received outside Flutterwave, and fulfillment requires a CONFIRMED payment.
-    Fix: lock the order with `_lock_order`; require `PENDING_PAYMENT` and `order.bulk_meta is not None`; allow no payment or a FAILED one; create `Payment(provider="offline", amount_minor=order.total_minor, status=CONFIRMED)` plus a succeeded charge `PaymentTransaction(reference=f"offline-{payment.id}", provider_ref=reference, fee_minor=0)`; call `orders_service.mark_paid` and `_post_confirm`; write `audit.record(..., "order_paid_offline", ...)`. The amount is never a client input.
+    Fix: lock the order with `_lock_order`; require `PENDING_PAYMENT` and `order.bulk_meta is not None`; allow no payment or a FAILED one; create `Payment(provider="offline", amount_minor=order.total_minor, status=CONFIRMED)` plus a succeeded charge `PaymentTransaction(reference=f"offline-{payment.id}", provider_ref=reference, fee_minor=0)`; call `orders_service.mark_paid` and `_post_confirm`; write `audit.record(..., "order_paid_offline", ...)`. The amount is never a client input. Also store `{method, reference, recorded_by}` under `bulk_meta["offline_payment"]` by assigning a new dict, so the admin order detail can show it.
     Touches: `domains/payments/service.py`
 
 18. Add `OfflinePaymentNotAllowedError` and `OfflineRefundManualError` to `domains/payments/errors.py`
@@ -289,7 +402,7 @@ What the tests show:
 
 28. Add `POST /admin/orders/bulk` in `domains/admin/console_router.py`
     Problem: no route creates the order.
-    Fix: require `Idempotency-Key` (`idempotency_key_required` like checkout), call `bulk.create_bulk_order` with `actor=f"admin:{admin.id}"`, write `audit.record(db, admin, "bulk_order_created", "order", order.id)`, return 201 with the admin order detail, 404 `customer_not_found` for a missing or deleted buyer. Declare both bulk routes before `/orders/{order_id}`.
+    Fix: require `Idempotency-Key` (`idempotency_key_required` like checkout), call `bulk.create_bulk_order` with `actor=f"admin:{admin.id}"`, write `audit.record(db, admin, "bulk_order_created", "order", order.id)`, return 201 with the compact `{id, order_number, status, kind, customer_id, currency, total_minor}` (not the admin order detail, which discloses the recipient's phone and logs the read), 404 `customer_not_found` for a missing or deleted buyer. Declare both bulk routes before `/orders/{order_id}`.
     Touches: `domains/admin/console_router.py`
 
 29. Add a `kind` filter to `list_orders()` in `domains/admin/console_router.py` and `console_service.list_orders`
@@ -299,7 +412,7 @@ What the tests show:
 
 30. Add `POST /payments/admin/orders/{order_id}/offline` in `domains/payments/admin_router.py`
     Problem: no route records an offline payment.
-    Fix: `require_owner`, a body of `ReasonedRequest` plus `method: Literal["bank_transfer","cash","other"]` and `reference: str` (3 to 120 chars), call `service.record_offline_payment`, map `UnconfirmedError` and `OfflinePaymentNotAllowedError`, and return the payment.
+    Fix: `require_owner`, a body extending `ReasonedRequest` (from `domains/admin/schemas.py`: `reason` 10+ chars and `confirmed`) plus `method: Literal["bank_transfer","cash","other"]` and `reference: str` (3 to 120 chars), call `service.record_offline_payment`, map `UnconfirmedError` (from `domains/admin/errors.py`) and `OfflinePaymentNotAllowedError`, and return the `AdminPayment` shape.
     Touches: `domains/payments/admin_router.py`, `domains/payments/schemas.py`
 
 31. Exclude `kind == "bulk"` orders from the paid-order walk in `domains/catalog/recommendation_repository.py`
