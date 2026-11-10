@@ -204,7 +204,8 @@ class ProductImage(IdMixin, Base):
     source_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     # The supplier mockup id this row represents (e.g. from Printify). Identity is preserved
     # here so `alt` can store human- and SEO-friendly copy without breaking sync reconciliation.
-    provider_mockup_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    # Text, not a short varchar: Printify's id embeds the camera label and can pass 64 characters.
+    provider_mockup_id: Mapped[str | None] = mapped_column(Text, nullable=True, index=True)
     alt: Mapped[str | None] = mapped_column(String(255), nullable=True)
     position: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     created_at: Mapped[datetime] = mapped_column(
