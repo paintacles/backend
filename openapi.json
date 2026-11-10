@@ -5660,7 +5660,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/BulkQuoteRequest"
+                "$ref": "#/components/schemas/BulkOrderQuoteRequest"
               }
             }
           },
@@ -5672,7 +5672,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/domains__orders__bulk_schemas__BulkQuoteResponse"
+                  "$ref": "#/components/schemas/BulkOrderQuoteResponse"
                 }
               }
             }
@@ -11039,7 +11039,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/domains__quotes__schemas__BulkQuoteResponse"
+                  "$ref": "#/components/schemas/BulkQuoteResponse"
                 }
               }
             }
@@ -11320,7 +11320,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/domains__quotes__schemas__BulkQuoteResponse"
+                  "$ref": "#/components/schemas/BulkQuoteResponse"
                 }
               }
             }
@@ -11377,7 +11377,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/domains__quotes__schemas__BulkQuoteResponse"
+                  "$ref": "#/components/schemas/BulkQuoteResponse"
                 }
               }
             }
@@ -19247,6 +19247,190 @@
         ],
         "title": "BulkLineIn"
       },
+      "BulkOrderQuoteLine": {
+        "properties": {
+          "variant_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Variant Id"
+          },
+          "sku": {
+            "type": "string",
+            "title": "Sku"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "quantity": {
+            "type": "integer",
+            "title": "Quantity"
+          },
+          "cost_unit_usd_minor": {
+            "type": "integer",
+            "title": "Cost Unit Usd Minor"
+          },
+          "regular_unit_usd_minor": {
+            "type": "integer",
+            "title": "Regular Unit Usd Minor"
+          },
+          "set_unit_usd_minor": {
+            "type": "integer",
+            "title": "Set Unit Usd Minor"
+          },
+          "unit_minor": {
+            "type": "integer",
+            "title": "Unit Minor"
+          },
+          "line_total_minor": {
+            "type": "integer",
+            "title": "Line Total Minor"
+          }
+        },
+        "type": "object",
+        "required": [
+          "variant_id",
+          "sku",
+          "title",
+          "quantity",
+          "cost_unit_usd_minor",
+          "regular_unit_usd_minor",
+          "set_unit_usd_minor",
+          "unit_minor",
+          "line_total_minor"
+        ],
+        "title": "BulkOrderQuoteLine"
+      },
+      "BulkOrderQuoteRequest": {
+        "properties": {
+          "customer_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Customer Id"
+          },
+          "lines": {
+            "items": {
+              "$ref": "#/components/schemas/BulkLineIn"
+            },
+            "type": "array",
+            "maxItems": 50,
+            "minItems": 1,
+            "title": "Lines"
+          },
+          "address_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Address Id"
+          },
+          "shipping_address": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AddressCreate"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "currency": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 3,
+                "minLength": 3,
+                "pattern": "^[A-Za-z]{3}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Currency"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "customer_id",
+          "lines"
+        ],
+        "title": "BulkOrderQuoteRequest"
+      },
+      "BulkOrderQuoteResponse": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "currency": {
+            "type": "string",
+            "title": "Currency"
+          },
+          "lines": {
+            "items": {
+              "$ref": "#/components/schemas/BulkOrderQuoteLine"
+            },
+            "type": "array",
+            "title": "Lines"
+          },
+          "subtotal_minor": {
+            "type": "integer",
+            "title": "Subtotal Minor"
+          },
+          "shipping_minor": {
+            "type": "integer",
+            "title": "Shipping Minor"
+          },
+          "tax_minor": {
+            "type": "integer",
+            "title": "Tax Minor"
+          },
+          "total_minor": {
+            "type": "integer",
+            "title": "Total Minor"
+          },
+          "regular_subtotal_minor": {
+            "type": "integer",
+            "title": "Regular Subtotal Minor"
+          },
+          "you_save_minor": {
+            "type": "integer",
+            "title": "You Save Minor"
+          },
+          "floor": {
+            "$ref": "#/components/schemas/BulkFloor"
+          },
+          "shipping_source": {
+            "type": "string",
+            "title": "Shipping Source"
+          },
+          "expectation": {
+            "$ref": "#/components/schemas/BulkExpectation"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "currency",
+          "lines",
+          "subtotal_minor",
+          "shipping_minor",
+          "tax_minor",
+          "total_minor",
+          "regular_subtotal_minor",
+          "you_save_minor",
+          "floor",
+          "shipping_source",
+          "expectation"
+        ],
+        "title": "BulkOrderQuoteResponse"
+      },
       "BulkOrdersCount": {
         "properties": {
           "type": {
@@ -19366,120 +19550,90 @@
         ],
         "title": "BulkQuoteCreateRequest"
       },
-      "BulkQuoteLine": {
+      "BulkQuoteResponse": {
         "properties": {
-          "variant_id": {
+          "id": {
             "type": "string",
             "format": "uuid",
-            "title": "Variant Id"
+            "title": "Id"
           },
-          "sku": {
-            "type": "string",
-            "title": "Sku"
+          "status": {
+            "$ref": "#/components/schemas/QuoteStatus"
           },
-          "title": {
-            "type": "string",
-            "title": "Title"
+          "product": {
+            "$ref": "#/components/schemas/FrozenProductSnapshot"
           },
           "quantity": {
             "type": "integer",
             "title": "Quantity"
           },
-          "cost_unit_usd_minor": {
-            "type": "integer",
-            "title": "Cost Unit Usd Minor"
-          },
-          "regular_unit_usd_minor": {
-            "type": "integer",
-            "title": "Regular Unit Usd Minor"
-          },
-          "set_unit_usd_minor": {
-            "type": "integer",
-            "title": "Set Unit Usd Minor"
-          },
-          "unit_minor": {
-            "type": "integer",
-            "title": "Unit Minor"
-          },
-          "line_total_minor": {
-            "type": "integer",
-            "title": "Line Total Minor"
-          }
-        },
-        "type": "object",
-        "required": [
-          "variant_id",
-          "sku",
-          "title",
-          "quantity",
-          "cost_unit_usd_minor",
-          "regular_unit_usd_minor",
-          "set_unit_usd_minor",
-          "unit_minor",
-          "line_total_minor"
-        ],
-        "title": "BulkQuoteLine"
-      },
-      "BulkQuoteRequest": {
-        "properties": {
-          "customer_id": {
-            "type": "string",
-            "format": "uuid",
-            "title": "Customer Id"
-          },
-          "lines": {
-            "items": {
-              "$ref": "#/components/schemas/BulkLineIn"
-            },
-            "type": "array",
-            "maxItems": 50,
-            "minItems": 1,
-            "title": "Lines"
-          },
-          "address_id": {
+          "target_delivery_date": {
             "anyOf": [
               {
                 "type": "string",
-                "format": "uuid"
+                "format": "date"
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Address Id"
+            "title": "Target Delivery Date"
           },
-          "shipping_address": {
+          "destination_country": {
+            "type": "string",
+            "title": "Destination Country"
+          },
+          "breakdown_notes": {
+            "type": "string",
+            "title": "Breakdown Notes"
+          },
+          "decline_reason": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/AddressCreate"
+                "$ref": "#/components/schemas/QuoteDeclineReason"
               },
               {
                 "type": "null"
               }
             ]
           },
-          "currency": {
+          "customer_message": {
             "anyOf": [
               {
-                "type": "string",
-                "maxLength": 3,
-                "minLength": 3,
-                "pattern": "^[A-Za-z]{3}$"
+                "type": "string"
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Currency"
+            "title": "Customer Message"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
           }
         },
-        "additionalProperties": false,
         "type": "object",
         "required": [
-          "customer_id",
-          "lines"
+          "id",
+          "status",
+          "product",
+          "quantity",
+          "target_delivery_date",
+          "destination_country",
+          "breakdown_notes",
+          "decline_reason",
+          "customer_message",
+          "created_at",
+          "updated_at"
         ],
-        "title": "BulkQuoteRequest"
+        "title": "BulkQuoteResponse"
       },
       "BulkResult": {
         "properties": {
@@ -21797,7 +21951,7 @@
           },
           "bulk": {
             "items": {
-              "$ref": "#/components/schemas/domains__quotes__schemas__BulkQuoteResponse"
+              "$ref": "#/components/schemas/BulkQuoteResponse"
             },
             "type": "array",
             "title": "Bulk"
@@ -31125,160 +31279,6 @@
           "levels"
         ],
         "title": "SyncRequest"
-      },
-      "domains__orders__bulk_schemas__BulkQuoteResponse": {
-        "properties": {
-          "kind": {
-            "type": "string",
-            "title": "Kind"
-          },
-          "currency": {
-            "type": "string",
-            "title": "Currency"
-          },
-          "lines": {
-            "items": {
-              "$ref": "#/components/schemas/BulkQuoteLine"
-            },
-            "type": "array",
-            "title": "Lines"
-          },
-          "subtotal_minor": {
-            "type": "integer",
-            "title": "Subtotal Minor"
-          },
-          "shipping_minor": {
-            "type": "integer",
-            "title": "Shipping Minor"
-          },
-          "tax_minor": {
-            "type": "integer",
-            "title": "Tax Minor"
-          },
-          "total_minor": {
-            "type": "integer",
-            "title": "Total Minor"
-          },
-          "regular_subtotal_minor": {
-            "type": "integer",
-            "title": "Regular Subtotal Minor"
-          },
-          "you_save_minor": {
-            "type": "integer",
-            "title": "You Save Minor"
-          },
-          "floor": {
-            "$ref": "#/components/schemas/BulkFloor"
-          },
-          "shipping_source": {
-            "type": "string",
-            "title": "Shipping Source"
-          },
-          "expectation": {
-            "$ref": "#/components/schemas/BulkExpectation"
-          }
-        },
-        "type": "object",
-        "required": [
-          "kind",
-          "currency",
-          "lines",
-          "subtotal_minor",
-          "shipping_minor",
-          "tax_minor",
-          "total_minor",
-          "regular_subtotal_minor",
-          "you_save_minor",
-          "floor",
-          "shipping_source",
-          "expectation"
-        ],
-        "title": "BulkQuoteResponse"
-      },
-      "domains__quotes__schemas__BulkQuoteResponse": {
-        "properties": {
-          "id": {
-            "type": "string",
-            "format": "uuid",
-            "title": "Id"
-          },
-          "status": {
-            "$ref": "#/components/schemas/QuoteStatus"
-          },
-          "product": {
-            "$ref": "#/components/schemas/FrozenProductSnapshot"
-          },
-          "quantity": {
-            "type": "integer",
-            "title": "Quantity"
-          },
-          "target_delivery_date": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "date"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Target Delivery Date"
-          },
-          "destination_country": {
-            "type": "string",
-            "title": "Destination Country"
-          },
-          "breakdown_notes": {
-            "type": "string",
-            "title": "Breakdown Notes"
-          },
-          "decline_reason": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/QuoteDeclineReason"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "customer_message": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Customer Message"
-          },
-          "created_at": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Created At"
-          },
-          "updated_at": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Updated At"
-          }
-        },
-        "type": "object",
-        "required": [
-          "id",
-          "status",
-          "product",
-          "quantity",
-          "target_delivery_date",
-          "destination_country",
-          "breakdown_notes",
-          "decline_reason",
-          "customer_message",
-          "created_at",
-          "updated_at"
-        ],
-        "title": "BulkQuoteResponse"
       }
     },
     "securitySchemes": {

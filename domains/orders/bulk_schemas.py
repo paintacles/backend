@@ -43,7 +43,7 @@ class _BulkRequest(BaseModel):
         return self
 
 
-class BulkQuoteRequest(_BulkRequest):
+class BulkOrderQuoteRequest(_BulkRequest):
     pass
 
 
@@ -57,7 +57,7 @@ class BulkCreateRequest(_BulkRequest):
         return self
 
 
-class BulkQuoteLine(BaseModel):
+class BulkOrderQuoteLine(BaseModel):
     variant_id: UUID
     sku: str
     title: str
@@ -84,10 +84,10 @@ class BulkExpectation(BaseModel):
     product_discount: Literal["unknown"] = "unknown"
 
 
-class BulkQuoteResponse(BaseModel):
+class BulkOrderQuoteResponse(BaseModel):
     kind: str
     currency: str
-    lines: list[BulkQuoteLine]
+    lines: list[BulkOrderQuoteLine]
     subtotal_minor: int
     shipping_minor: int
     tax_minor: int

@@ -42,8 +42,8 @@ from domains.orders import service as orders_service
 from domains.orders.bulk_schemas import (
     BulkCreated,
     BulkCreateRequest,
-    BulkQuoteRequest,
-    BulkQuoteResponse,
+    BulkOrderQuoteRequest,
+    BulkOrderQuoteResponse,
 )
 from domains.orders.errors import OrderNotFoundError
 from domains.orders.models import Order, OrderStatus
@@ -153,7 +153,7 @@ def payment_view(p: Payment) -> AdminPayment:
     )
 
 
-async def quote_bulk(db: AsyncSession, request: BulkQuoteRequest) -> BulkQuoteResponse:
+async def quote_bulk(db: AsyncSession, request: BulkOrderQuoteRequest) -> BulkOrderQuoteResponse:
     return await bulk.quote_bulk(db, request)
 
 

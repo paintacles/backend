@@ -423,7 +423,7 @@ What it shows: the discount appears at exactly 20 units, the quote the API gives
     Fix: add each class with the fields the response `meta` needs (`floor_minor`, `items_minor`, `print_provider_id`, `min`, `max`, `source`).
     Touches: `domains/orders/errors.py`
 
-12. Create `domains/orders/bulk_schemas.py` with `BulkLineIn`, `BulkQuoteRequest`, `BulkCreateRequest`, `BulkQuoteLine`, `BulkFloor`, `BulkQuoteResponse`, `BulkExpectation` and `BulkCreated`
+12. Create `domains/orders/bulk_schemas.py` with `BulkLineIn`, `BulkOrderQuoteRequest`, `BulkCreateRequest`, `BulkOrderQuoteLine`, `BulkFloor`, `BulkOrderQuoteResponse`, `BulkExpectation` and `BulkCreated`
     Problem: no contract exists for the admin bulk routes.
     Fix: `extra="forbid"`; `BulkLineIn(variant_id, quantity ge=1 le=10000, unit_price_usd_minor ge=1)`; the quote lets the price be omitted (the line is then priced at its regular price); create requires it; `lines` min 1 max 50; exactly one of `address_id` or `shipping_address`; `customer_id` and `notify_buyer` (default true); there is no provider attestation field; `BulkFloor` carries `cost_usd_minor`, `provider_shipping_usd_minor`, `tax_allowance_usd_minor`, `total_usd_minor`, `shipping_charged_usd_minor`, `min_items_usd_minor` and `headroom_usd_minor`; `BulkCreated` carries `id`, `order_number`, `status`, `kind`, `customer_id`, `currency`, `total_minor` and `pay_url`; responses never include supplier names.
     Touches: `domains/orders/bulk_schemas.py`

@@ -30,8 +30,8 @@ from domains.fulfillment.errors import DestinationNotServedError, ShippingUnavai
 from domains.orders.bulk_schemas import (
     BulkCreated,
     BulkCreateRequest,
-    BulkQuoteRequest,
-    BulkQuoteResponse,
+    BulkOrderQuoteRequest,
+    BulkOrderQuoteResponse,
 )
 from domains.orders.errors import (
     BulkQuantityError,
@@ -185,14 +185,14 @@ _BULK_ERRORS = (
 
 
 # Declared before `/orders/{order_id}`, so "bulk" is never read as an order id.
-@router.post("/orders/bulk/quote", response_model=BulkQuoteResponse)
+@router.post("/orders/bulk/quote", response_model=BulkOrderQuoteResponse)
 @limit("default")
 async def quote_bulk_order(
     request: Request,
-    body: BulkQuoteRequest,
+    body: BulkOrderQuoteRequest,
     _admin: Admin = Depends(current_admin),
     db: AsyncSession = Depends(get_db),
-) -> BulkQuoteResponse:
+) -> BulkOrderQuoteResponse:
     """Price an order for a buyer and show the floor (the least the items may total), writing
     nothing. Lines without a price are priced at their regular price so the headroom is visible."""
     _ = request

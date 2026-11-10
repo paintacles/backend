@@ -43,9 +43,9 @@ from domains.orders.bulk_schemas import (
     BulkCreateRequest,
     BulkExpectation,
     BulkFloor,
-    BulkQuoteLine,
-    BulkQuoteRequest,
-    BulkQuoteResponse,
+    BulkOrderQuoteLine,
+    BulkOrderQuoteRequest,
+    BulkOrderQuoteResponse,
 )
 from domains.orders.errors import (
     BulkQuantityError,
@@ -199,7 +199,7 @@ def assess_bulk(
 
 
 async def _destination(
-    db: AsyncSession, customer: Customer, request: BulkQuoteRequest
+    db: AsyncSession, customer: Customer, request: BulkOrderQuoteRequest
 ) -> orders_service.Destination:
     if request.address_id is not None:
         address = await customers_repo.get_address(db, customer.id, request.address_id)
@@ -238,7 +238,9 @@ async def _destination(
     return orders_service.Destination(phone=phone, **values)
 
 
-async def _prepare(db: AsyncSession, request: BulkQuoteRequest | BulkCreateRequest) -> Prepared:
+async def _prepare(
+    db: AsyncSession, request: BulkOrderQuoteRequest | BulkCreateRequest
+) -> Prepared:
     customer = await customers_repo.get_customer(db, request.customer_id)
     if customer is None or customer.deleted_at is not None:
         raise BuyerNotFoundError(request.customer_id)
@@ -346,18 +348,18 @@ def _saving(prepared: Prepared) -> int:
     return max(prepared.regular_subtotal_minor - prepared.breakdown.subtotal_minor, 0)
 
 
-async def quote_bulk(db: AsyncSession, request: BulkQuoteRequest) -> BulkQuoteResponse:
+async def quote_bulk(db: AsyncSession, request: BulkOrderQuoteRequest) -> BulkOrderQuoteResponse:
     """Price an order and show the floor, writing nothing, so the owner can see the headroom
     before choosing prices. A shipping answer that came from saved rates is reported in
     `shipping_source`; only creating refuses it."""
     prepared = await _prepare(db, request)
     by_sku = {line.sku: line for line in prepared.breakdown.lines}
     breakdown = prepared.breakdown
-    return BulkQuoteResponse(
+    return BulkOrderQuoteResponse(
         kind=prepared.assessment.kind,
         currency=prepared.currency,
         lines=[
-            BulkQuoteLine(
+            BulkOrderQuoteLine(
                 variant_id=ln.variant.id,
                 sku=ln.variant.sku,
                 title=ln.variant.title,
