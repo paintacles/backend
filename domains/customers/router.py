@@ -659,7 +659,7 @@ async def update_agent_token(
         raise AppError(status.HTTP_404_NOT_FOUND, "agent_token_not_found", str(exc)) from exc
     except ValueError as exc:
         raise AppError(
-            status.HTTP_422_UNPROCESSABLE_ENTITY, "invalid_spend_caps", str(exc)
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "invalid_spend_caps", str(exc)
         ) from exc
     return AgentTokenResponse(
         id=token.id,
