@@ -636,7 +636,7 @@ Headers:
 }
 ```
 
-The sweep report (schedule `20 5 * * *`; worker-mode equivalent `sync.retire_event_products`). At most 10 orders are handled a run, oldest first, and running it again changes nothing for an order already retired:
+The sweep report (schedule `20 5 * * *`; worker-mode equivalent `sync.retire_event_products`). At most 10 orders are handled a run: orders not yet looked at come first, then the ones looked at longest ago, so orders that stay stuck cannot keep newer ones waiting. Running it again changes nothing for an order already retired:
 
 | Field | Type | Notes |
 |---|---|---|

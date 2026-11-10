@@ -71,6 +71,7 @@ from domains.payments.errors import (
     TooManyRefundRequestsError,
 )
 from domains.payments.models import (
+    OFFLINE_REF_PREFIX,
     Payment,
     PaymentReview,
     PaymentReviewKind,
@@ -1245,7 +1246,7 @@ async def record_offline_payment(
     payment.currency = order.currency
     payment.provider = OFFLINE_PROVIDER
     payment.status = PaymentStatus.CONFIRMED
-    payment.provider_ref = reference
+    payment.provider_ref = f"{OFFLINE_REF_PREFIX}{reference}"
     payment.failure_code = None
     payment.next_action = None
     await repository.save(db, payment)
@@ -1257,7 +1258,7 @@ async def record_offline_payment(
         amount_minor=payment.amount_minor,
         status="succeeded",
         reference=f"offline-{payment.id}",
-        provider_ref=reference,
+        provider_ref=f"{OFFLINE_REF_PREFIX}{reference}",
         fee_minor=0,
         raw={"offline": recorded},
     )
@@ -1310,7 +1311,7 @@ async def confirm_manual_refund(
     ):
         raise ManualRefundNotPendingError(transaction_id, txn.status)
     actor = f"admin:{admin.id}"
-    txn.provider_ref = reference
+    txn.provider_ref = f"{OFFLINE_REF_PREFIX}{reference}"
     _with_raw(txn, sent={"method": method, "reference": reference, "recorded_by": actor})
     await repository.save(db, txn)
     settled = await _settle_refund(db, payment, txn, actor)

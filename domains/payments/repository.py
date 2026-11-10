@@ -129,16 +129,16 @@ async def stale_charge_ids(
 async def open_refund_ids(db: AsyncSession, older_than: datetime, limit: int) -> list[UUID]:
     # A manual refund (an offline payment returned by hand) is waiting on a person, not on the
     # provider, which has no record of it: polling it would send the provider a reference it
-    # has never seen.
-    manual = Payment.provider == "offline"
+    # has never seen. Judged on the transaction, not the payment: a card refund on a payment that
+    # was later recorded as offline (a late duplicate charge) is still the provider's to settle.
+    manual = PaymentTransaction.raw["manual"].as_boolean().is_(True)
     result = await db.execute(
         select(PaymentTransaction.id)
-        .join(Payment, Payment.id == PaymentTransaction.payment_id)
         .where(
             PaymentTransaction.kind == "refund",
             PaymentTransaction.status.in_(("initiated", "pending")),
             PaymentTransaction.created_at < older_than,
-            ~manual,
+            manual.is_not(True),
         )
         .order_by(PaymentTransaction.created_at, PaymentTransaction.id)
         .limit(limit)

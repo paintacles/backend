@@ -61,6 +61,13 @@ _OPEN = (OrderStatus.PENDING_PAYMENT, OrderStatus.PAID, OrderStatus.ROUTED)
 _ACTOR = "system:bulk-retention"
 
 
+async def _mark_checked(db: AsyncSession, order: Order, now: datetime) -> None:
+    """Note that this run looked at the order and could not retire it. The next run takes the
+    orders looked at longest ago first, so a few that stay stuck cannot fill every batch."""
+    order.bulk_meta = {**(order.bulk_meta or {}), "retire_checked_at": now.isoformat()}
+    await orders_repo.save(db, order)
+
+
 async def _blocked_by_refund(db: AsyncSession, order_id: UUID) -> bool:
     """An open refund request or a refund still in flight keeps the evidence: the order is not
     retired until the money has settled either way."""
@@ -157,7 +164,13 @@ async def retire_event_products(db: AsyncSession, now: datetime | None = None) -
                     Order.bulk_meta["retired_at"].as_string().is_(None),
                     Order.id.in_(ended),
                 )
-                .order_by(Order.created_at, Order.id)
+                # Never-checked orders first, then the one looked at longest ago: an order that
+                # keeps waiting (a refund, a published product) moves to the back each run.
+                .order_by(
+                    Order.bulk_meta["retire_checked_at"].as_string().asc().nulls_first(),
+                    Order.created_at,
+                    Order.id,
+                )
                 .limit(RETIRE_BATCH)
             )
         )
@@ -168,7 +181,9 @@ async def retire_event_products(db: AsyncSession, now: datetime | None = None) -
     for order in due:
         if await _blocked_by_refund(db, order.id):
             stats["waiting"] += 1
+            await _mark_checked(db, order, now)
             continue
+        stuck = False
         try:
             async with db.begin_nested():
                 outcomes = [
@@ -177,26 +192,33 @@ async def retire_event_products(db: AsyncSession, now: datetime | None = None) -
                 ]
                 if "kept" in outcomes:
                     stats["waiting"] += 1
-                    continue
-                cleared = await fulfillment_repo.clear_print_file_urls(db, order.id)
-                order.bulk_meta = {**(order.bulk_meta or {}), "retired_at": now.isoformat()}
-                await orders_repo.save(db, order)
-                await orders_repo.record_event(
-                    db,
-                    order,
-                    OrderEventKind.ADJUSTMENT,
-                    _ACTOR,
-                    # Not in the customer allowlist, so hidden from them.
-                    meta={"bulk_product_retired": {"print_files_cleared": cleared}},
-                )
-                await audit.record(
-                    db, (None, _ACTOR), "bulk_product_retired", "order", order.id, cleared=cleared
-                )
-                stats["retired"] += 1
+                    stuck = True
+                else:
+                    cleared = await fulfillment_repo.clear_print_file_urls(db, order.id)
+                    order.bulk_meta = {**(order.bulk_meta or {}), "retired_at": now.isoformat()}
+                    await orders_repo.save(db, order)
+                    await orders_repo.record_event(
+                        db,
+                        order,
+                        OrderEventKind.ADJUSTMENT,
+                        _ACTOR,
+                        # Not in the customer allowlist, so hidden from them.
+                        meta={"bulk_product_retired": {"print_files_cleared": cleared}},
+                    )
+                    await audit.record(
+                        db,
+                        (None, _ACTOR),
+                        "bulk_product_retired",
+                        "order",
+                        order.id,
+                        cleared=cleared,
+                    )
+                    stats["retired"] += 1
         except ProviderError as exc:
             # The provider did not answer (or refused): nothing was deleted here for this
-            # order, so the next run starts again.
+            # order, so a later run starts again.
             stats["failed"] += 1
+            stuck = True
             await ops_service.record_failure(
                 db,
                 "bulk.retire_product",
@@ -204,4 +226,6 @@ async def retire_event_products(db: AsyncSession, now: datetime | None = None) -
                 f"{type(exc).__name__}: {exc}",
                 {"order_id": str(order.id)},
             )
+        if stuck:
+            await _mark_checked(db, order, now)
     return stats

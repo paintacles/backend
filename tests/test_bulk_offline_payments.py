@@ -14,6 +14,7 @@ from domains.fulfillment.adapters.printify import PRINTIFY_STANDARD_SHIPPING
 from domains.fulfillment.models import Fulfillment
 from domains.ops.models import TaskOutbox
 from domains.orders.models import Order, OrderStatus
+from domains.payments import repository
 from domains.payments import service as payments_service
 from domains.payments.models import Payment, PaymentStatus, PaymentTransaction
 from tests.support import add_admin, make_order, pay_body, register
@@ -183,7 +184,10 @@ async def test_an_offline_payment_pays_the_order_exactly_like_a_card_payment(
     assert await _count(db, Invoice, Invoice.order_id == oid) == 1
     (txn,) = (await db.execute(select(PaymentTransaction))).scalars().all()
     assert (txn.kind, txn.status, txn.fee_minor) == ("charge", "succeeded", 0)
-    assert txn.reference.startswith("offline-") and txn.provider_ref == "TRF-88231"
+    assert txn.reference.startswith("offline-")
+    # Kept out of the provider's id space; the owner's own text is untouched in `raw`.
+    assert txn.provider_ref == "offline:TRF-88231"
+    assert txn.raw["offline"]["reference"] == "TRF-88231"
     audit = (
         (
             await db.execute(
@@ -402,7 +406,8 @@ async def test_the_owner_confirming_the_money_sent_settles_the_refund(
     assert done.json()["status"] == "refunded"
     assert done.json()["manual_refunds"][0]["status"] == "succeeded"
     await db.refresh(txn)
-    assert txn.status == "succeeded" and txn.provider_ref == "OUT-5521"
+    assert txn.status == "succeeded" and txn.provider_ref == "offline:OUT-5521"
+    assert txn.raw["sent"]["reference"] == "OUT-5521"
     assert txn.raw["sent"]["method"] == "bank_transfer"
     order = await db.get(Order, uuid.UUID(created["id"]))
     await db.refresh(order)
@@ -512,6 +517,34 @@ async def test_the_reconcile_sweep_never_asks_the_provider_about_a_manual_refund
     await db.refresh(txn)
     assert txn.status == "pending"
     assert scripted.refund_calls == []
+
+
+async def test_the_sweep_still_polls_a_card_refund_on_a_payment_recorded_as_offline(
+    client, db, admin_headers, scripted
+):
+    """A late duplicate card charge is refunded through the provider even though the order's own
+    payment is offline: only the manual refund is left to the owner."""
+    _, _created, pay, _ = await _paid_offline(client, db, admin_headers)
+    direct = {
+        "amount_minor": 1000,
+        "refund_reason": "preference",
+        "reason": "Part of the order goes back by hand",
+        "confirmed": True,
+    }
+    await client.post(f"{PAY}/{pay['id']}/refunds", json=direct, headers=admin_headers)
+    manual = await _manual_refund_txn(db)
+    card = PaymentTransaction(
+        payment_id=manual.payment_id,
+        kind="refund",
+        amount_minor=500,
+        status="pending",
+        provider_ref="rf_card_duplicate",
+        raw={"payment_review": str(uuid.uuid4())},
+    )
+    db.add(card)
+    await db.flush()
+    later = datetime.now(UTC) + timedelta(days=2)
+    assert await repository.open_refund_ids(db, later, 10) == [card.id]
 
 
 async def test_a_manual_refund_does_not_leak_to_the_buyer(client, db, admin_headers, scripted):

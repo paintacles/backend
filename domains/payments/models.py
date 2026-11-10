@@ -24,6 +24,10 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from core.base import Base, IdMixin, TimestampMixin
 
+# Stored in front of a reference an owner typed for money received outside the card processor, so
+# it can never equal a provider charge or refund id that webhooks and sweeps look up by.
+OFFLINE_REF_PREFIX = "offline:"
+
 
 class PaymentStatus(str, enum.Enum):
     PENDING = "pending"

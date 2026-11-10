@@ -184,6 +184,32 @@ async def test_a_product_that_is_no_longer_a_draft_is_never_deleted(
     assert await db.get(Product, pid) is not None and printify.deleted == []
 
 
+async def test_orders_that_stay_stuck_do_not_starve_the_ones_behind_them(
+    client, db, admin_headers, printify, monkeypatch
+):
+    """The batch is small. An order whose product was published by hand can never be retired, so
+    it must not be picked first on every run and keep a later order waiting forever."""
+    monkeypatch.setattr(bulk_retention, "RETIRE_BATCH", 1)
+    _, stuck, stuck_pid, _ = await _fulfilled(client, db, admin_headers, pf_id="pf-stuck")
+    (await db.get(Product, stuck_pid)).status = ProductStatus.ACTIVE
+    _, fine, fine_pid, _ = await _fulfilled(client, db, admin_headers, pf_id="pf-fine")
+    # Both are made in one transaction, so say which is older instead of leaving it to chance.
+    (await db.get(Order, uuid.UUID(stuck["id"]))).created_at = _after(-2)
+    (await db.get(Order, uuid.UUID(fine["id"]))).created_at = _after(-1)
+    await db.flush()
+
+    first = await bulk_retention.retire_event_products(db, _after(8))
+    assert first == {"retired": 0, "waiting": 1, "failed": 0}  # the older, stuck one
+    second = await bulk_retention.retire_event_products(db, _after(8))
+    assert second == {"retired": 1, "waiting": 0, "failed": 0}  # the next one gets its turn
+    assert printify.deleted == ["pf-fine"] and await db.get(Product, fine_pid) is None
+    assert await db.get(Product, stuck_pid) is not None
+    order = await db.get(Order, uuid.UUID(stuck["id"]))
+    await db.refresh(order)
+    assert order.bulk_meta["retire_checked_at"] and "retired_at" not in order.bulk_meta
+    assert uuid.UUID(fine["id"])
+
+
 async def test_an_open_refund_request_holds_the_order_back(client, db, admin_headers, printify):
     headers, created, pid, _ = await _fulfilled(client, db, admin_headers)
     pay = (await client.get(f"/api/v1/payments/orders/{created['id']}", headers=headers)).json()

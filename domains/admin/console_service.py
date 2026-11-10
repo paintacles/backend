@@ -49,6 +49,7 @@ from domains.orders.errors import OrderNotFoundError
 from domains.orders.models import Order, OrderStatus
 from domains.orders.schemas import OrderGift
 from domains.payments.models import (
+    OFFLINE_REF_PREFIX,
     Payment,
     PaymentReview,
     PaymentReviewStatus,
@@ -138,7 +139,8 @@ def payment_view(p: Payment) -> AdminPayment:
         amount_minor=p.amount_minor,
         currency=p.currency,
         provider=p.provider,
-        provider_ref=p.provider_ref,
+        # What the owner typed, without the prefix that keeps it out of the provider's id space.
+        provider_ref=p.provider_ref.removeprefix(OFFLINE_REF_PREFIX) if p.provider_ref else None,
         failure_code=p.failure_code,
         created_at=p.created_at,
         manual_refunds=[
