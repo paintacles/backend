@@ -5,6 +5,10 @@
     "GIT_COMMITTER_NAME": "Victor Alaba",
     "GIT_COMMITTER_EMAIL": "230865606+victoralaba@users.noreply.github.com"
   },
+  "attribution": {
+    "commit": "",
+    "pr": ""
+  },
   "hooks": {
     "SessionStart": [
       {
