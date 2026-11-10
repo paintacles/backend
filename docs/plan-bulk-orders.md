@@ -113,7 +113,7 @@ Admin order detail gains `kind` and `bulk` (`created_by`, `floor_unit_usd_minor`
 
 **Suggested slicing and done**
 
-One pull request is fine. If you split, keep docs with the routes they describe, because the docs contract test fails for a route without a section: (1) tasks 1 to 12 and 33, (2) 13 to 16, 21, 22, 27 to 29 with their docs, (3) 17 to 19, 30 with docs, (4) 20 and 23 to 26, (5) 31 and 32. Done means: all 77 tasks complete, `uv run pytest`, `ruff check` and `ruff format --check` green, `openapi.json` regenerated, and the owner has run task 75 in the sandbox.
+One pull request is fine. If you split, keep docs with the routes they describe, because the docs contract test fails for a route without a section: (1) tasks 1 to 12 and 33, (2) 13 to 16, 21, 22, 27 to 29 with their docs, (3) 17 to 19, 30 and A1 with docs, (4) 20 and 23 to 26, (5) 31 and 32. Done means: all 80 tasks complete, `uv run pytest`, `ruff check` and `ruff format --check` green, `openapi.json` regenerated, and the owner has run task 75 in the sandbox.
 
 ## Why this exists
 
@@ -221,6 +221,7 @@ What the tests show:
 12. **Free shipping never applies to bulk orders**, even if `FREE_SHIPPING_AT_USD_MINOR` is set later.
 13. **The floor is not rechecked at payment time**, same as normal checkout.
 14. **Bulk orders are excluded from the recommendation refresh by default**, and counted in analytics (the revenue is real).
+15. **The existing override-total action is refused on admin-created orders** (`override_not_allowed`). To change the price of an admin-created order, cancel it and create a new one, so the floor always holds.
 
 ## Open questions (the plan proceeds on the defaults above unless the owner decides otherwise)
 
@@ -242,6 +243,7 @@ What the tests show:
 - Orders created by an admin pay through the existing `/orders/{id}` pay step and `payments.initiate`, which requires the order's own customer.
 - `domains/notify`: every email needs a registry entry, template, sample context and a row in `docs/api/notify.md`.
 - Rewards, recommendations and analytics read paid orders (`promotions/qualification.py`, `catalog/recommendation_repository.py`, `analytics/repository.py`).
+- `admin/service.py: override_total` sets `order.total_minor` to any non-negative value on an unpaid order and checks no floor. Left alone, an admin could price a bulk order below the floor through it, defeating D8 and D9. Found while planning the storefront (the console offers that action on every unpaid order). Task A1 closes it. It is lettered, not numbered, so the existing task numbers stay stable.
 
 ## Deferred (each needs its own plan)
 
@@ -255,15 +257,15 @@ What the tests show:
 ## Order of work and conditions
 
 1. Run verification 54 first. If a Printify import does not create variant maps with print files, add a fix before task 13 that creates them.
-2. Build tasks 1 to 33, then docs 34 to 39. The storefront starts after the backend merges and the client is regenerated from `openapi.json`.
+2. Build tasks 1 to 33 and A1, then docs 34 to 39. The storefront starts after the backend merges and the client is regenerated from `openapi.json`.
 3. Read the matching skills in `.agents/skills/` before writing code, as `CLAUDE.md` requires.
 4. Printify has no sandbox. A routed order is real unless cancelled while on hold. Check task 48 before the sandbox run (task 75).
 5. Refresh the context graph with `trail build` after the big changes (the CLI was not available while planning).
 6. Commit with the owner's identity and no co-author trailers.
 
-## Task List: 39 problems → 77 tasks
+## Task List: 40 problems → 80 tasks
 
-### Fix Tasks (39)
+### Fix Tasks (40)
 
 1. Add `kind`, `bulk_meta` and `bulk_regular_subtotal_minor` to `Order` in `domains/orders/models.py`
    Problem: orders cannot be tagged bulk or carry admin-only pricing data.
@@ -460,7 +462,12 @@ What the tests show:
     Fix: run the script and commit the result.
     Touches: `openapi.json`
 
-### Verification Tasks (18)
+A1. Reject `override_total` on admin-created orders in `domains/admin/service.py`
+    Problem: `override_total` sets `order.total_minor` to any non-negative value on an unpaid order, so an admin could lower a bulk order below its floor and defeat D8 and D9.
+    Fix: after loading the order, raise `OverrideNotAllowedError(order_id, "admin_created")` when `order.bulk_meta is not None`, and add that reason to the `override_not_allowed` entry in `docs/api/admin.md`. To change an admin-created order's price, cancel it and create a new one.
+    Touches: `domains/admin/service.py: override_total`, `docs/api/admin.md`
+
+### Verification Tasks (19)
 
 40. Verify the migration matches the model
     Check: column types, defaults and constraint name `ck_orders_kind_valid` are identical in `orders/models.py` and the migration; downgrade reverses upgrade.
@@ -534,7 +541,11 @@ What the tests show:
     Check: `_shipping_for`, `_rate_for` and `_generate_order_number` no longer appear anywhere in the repo.
     Method: grep for the old names.
 
-### Validation Tasks (20)
+A2. Verify nothing else changes an admin-created order's total or lines after creation
+    Check: the only writers of `Order.total_minor` and `OrderItem.unit_minor` are `checkout`, `create_bulk_order` and `override_total` (now refused for admin-created orders), and no promotion or refund path rewrites them.
+    Method: grep for assignments to both fields across `domains/`.
+
+### Validation Tasks (21)
 
 58. Run the migration both ways
     Command: `uv run alembic upgrade head`, `uv run alembic downgrade -1`, `uv run alembic upgrade head`, `uv run alembic heads`
@@ -636,4 +647,9 @@ What the tests show:
     Expected: only the standard order contributes.
     Validates: 31.
 
-Total: 39 fixes + 18 verifications + 20 validations = 77 tasks
+A3. Assert override-total is refused on an admin-created order
+    Input: `POST /admin/orders/{id}/override-total` with a total below the floor on an unpaid bulk order, then the same call on an unpaid retail order.
+    Expected: 409 `override_not_allowed` for the bulk order and an unchanged total; the retail order still reprices.
+    Validates: A1, A2.
+
+Total: 40 fixes + 19 verifications + 21 validations = 80 tasks
