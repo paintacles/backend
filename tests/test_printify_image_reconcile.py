@@ -419,3 +419,25 @@ def test_image_cleanup_is_registered_in_both_modes():
     signature(run_image_cleanup).bind(
         None, image_id="row-id", keys=["renditions/x/320.webp"], attempt=0
     )
+
+
+async def test_a_mockup_id_longer_than_64_characters_is_stored_whole(db, raw):
+    # Printify's id embeds the camera label, so it can be long; a 64-character column made
+    # the import fail on Postgres (SQLite ignores varchar length, hence the type check below).
+    payload = _small(raw)
+    long_id = f"{raw['id']}_1234567_7654321_person-2-front-closeup-with-a-very-long-camera-label"
+    assert len(long_id) > 64
+    payload["images"][0]["mockup_id"] = long_id
+
+    product, _ = await printify_sync.import_printify_product(db, payload, None)
+    await db.flush()
+
+    assert long_id in {i.provider_mockup_id for i in product.images}
+
+
+def test_provider_mockup_id_has_no_length_cap():
+    from sqlalchemy import Text
+
+    from domains.catalog.models import ProductImage
+
+    assert isinstance(ProductImage.__table__.c.provider_mockup_id.type, Text)
