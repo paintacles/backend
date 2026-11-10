@@ -155,7 +155,8 @@ Admin order detail gains `kind` and `bulk`: `created_by`, `cost_unit_usd_minor` 
 - B21: `admin_manual_refund_due` goes to every active owner (every active admin when there is none), the same as `admin_quote_waiting`.
 - B23: cancellation is recorded as a CANCELLED order event, so the 7 day rule uses the first FULFILLED or CANCELLED event.
 - The retirement sweep also waits for a pending manual refund, a product that another open order or a cart uses, and a product that is no longer a draft.
-- Still open: B30 (needs the owner's second product), task 75 (owner's sandbox run), the Postgres-only race test `tests/test_bulk_orders_concurrency_pg.py` (written, skipped without `PAINT_TEST_DB_URL`), and running the migration against Postgres (checked as offline SQL only).
+- B30 is done (2026-11-10, run by the developer with the shop's own token through the shipping calculator, which creates no order): see Evidence.
+- Still open: task 75 (owner's sandbox run), the Postgres-only race test `tests/test_bulk_orders_concurrency_pg.py` (written, skipped without `PAINT_TEST_DB_URL`), and running the migration against Postgres (checked as offline SQL only).
 
 **Suggested slicing and done**
 
@@ -271,7 +272,20 @@ What it shows: the discount appears at exactly 20 units, the quote the API gives
 ### Still an assumption (verify, do not rely)
 
 - **The order Printify creates through the API is charged the bulk discounts.** The calculator the API exposes already returns the discounted shipping (table above), which is strong evidence for shipping. The charge on a real order is only visible in its `total_shipping`, `total_price` and `total_tax`, and the product discount is not visible before an order exists. The article does not name the API, and a search-tool summary that said API orders are eligible reworded the article and cited third-party sites, so it is not evidence. Verification: task 75 (sandbox run) and task 20 (records what Printify actually charged).
-- **The shipping discount follows the print provider and the product discount follows the blueprint.** This is the owner's reading. Printify's bulk page says "at least 20 similar items from the same Print Provider" and does not define "similar". The help center article could not be fetched in round 2, and third-party summaries disagree on the product discount threshold (5 or 51 units). The calculator was tested only with variants of one product. Task B30 tests two blueprints on one provider once the owner adds a second product. The plan does not depend on the answer: the builder allows mixed products on one provider, and the floor never assumes a product discount.
+- **The shipping discount follows the print provider, counted across blueprints (B30, run 2026-11-10).** The shop has one product on each non-Choice provider (29 and 219), so the calculator was called with catalog line items (`print_provider_id`, `blueprint_id`, `variant_id`) for provider 29 (Monster Digital), US destination, Standard, amounts in cents:
+
+  | Lines | Standard shipping |
+  |---|---|
+  | 19 tees (one variant) | 4855 |
+  | 20 tees (one variant) | 2020 |
+  | 10 tees + 10 tees (two variants) | 2020 |
+  | 10 tees + 9 hoodies (19 units, two blueprints) | 5246 |
+  | 10 tees + 10 hoodies (20 units, two blueprints) | 2870 |
+  | 20 hoodies | 3720 |
+  | 19 mugs / 20 mugs | 6331 / 6640 |
+  | 10 tees + 9 mugs / 10 tees + 10 mugs | 5896 / 6205 |
+
+  The discount starts at 20 units, and two blueprints on one provider count together: tees plus hoodies at 20 units cost the average of the two discounted 20 unit prices (2870), and at 19 units cost the undiscounted price. Mugs got no discount at 20 units, with or without tees, so it depends on the product type, not only on the provider. Nothing in the code needs to change: the floor uses the live quote for the exact order, so a product without the discount has a higher floor and a higher shipping charge to the buyer, and `expectation.shipping_discount_expected` is only a hint. The owner should compare the quote with the calculator for a product type not listed here. The product discount follows the blueprint only on the owner's reading; it shows only on a real order (task 75).
 - That Choice products can never be bulk-discounted. Two tests showed none (the dashboard clock at 100 units and the calculator at 20 units of a Choice product) and the article is silent. Choice is refused for bulk orders by provider id, so the plan never depends on it.
 - Whether `total_price` and `total_tax` are the exact field names in Printify's order response. The code already reads `total_shipping`.
 
@@ -304,11 +318,11 @@ What it shows: the discount appears at exactly 20 units, the quote the API gives
 
 ## Open questions (the plan proceeds on the defaults above unless the owner decides otherwise)
 
-1. What should the bulk reward be, and should it key on the number of bulk orders (built: `bulk_orders_count`), units or spend? Tasks 32 and B14 build the rule type, not the reward itself.
-2. Is the pay link path right? The storefront's order page is `src/routes/orders/[id]` (checked in the frontend repo: the account list links to it, it shows the pay step for an unpaid order, and a signed-out visitor is sent to sign in and back), so the plan uses `/orders/{id}`. The owner said the first guess was not the right URL. If another path is meant, change `ORDER_PAGE_PATH` in task B1.
+1. Closed: the rule is built to match the existing ones (`type` plus `min`, like `orders_count`), and the reward itself is an ordinary loyalty promotion the owner creates in the promotions admin, which already emails `reward_issued`. Units or spend can be added as rule types later if wanted.
+2. Is the pay link path right? The storefront's order page is `src/routes/orders/[id]` (checked in the frontend repo: the account list links to it, it shows the pay step for an unpaid order, and a signed-out visitor is sent to sign in and back), so the plan uses `/orders/{id}`. The owner said the first guess was not the right URL. Re-checked in the frontend repo on 2026-11-10: `src/routes/orders/[id]/+page.svelte` shows `PaymentStep` while the status is `pending_payment`. Closed.
 3. Confirm excluding bulk orders from recommendations (task 31).
 4. The tax estimate is `US:6,DEFAULT:6` from US observations only. Other destinations need the first real orders to calibrate it. Task 20 records `tax_charged`.
-5. Does the product discount follow the blueprint, as the owner believes, or the provider? Task B30 tests the shipping side. The product side shows only on a real order.
+5. Does the product discount follow the blueprint, as the owner believes, or the provider? B30 settled the shipping side (the provider, across blueprints, from 20 units, not for mugs). The product side shows only on a real order.
 6. Wording of the retention promise: the sweep deletes within about 7 days, but database backups age out later. The policy text should say custom designs are deleted from our systems after that time and that backups follow their own cycle, unless the owner prefers a different promise.
 
 ## What in the code shaped the plan
@@ -346,7 +360,7 @@ What it shows: the discount appears at exactly 20 units, the quote the API gives
 3. Read the matching skills in `.agents/skills/` before writing code, as `CLAUDE.md` requires.
 4. Printify has no sandbox. A routed order is real unless cancelled while on hold. Check task 48 before the sandbox run (task 75).
 5. Refresh the context graph with `trail build` after the big changes (the CLI was not available while planning).
-6. Run B30 as soon as the owner adds a second product on the same non-Choice provider. It needs no code and settles open question 5 for shipping.
+6. B30 is done: it needed no second product, because the calculator accepts catalog line items.
 7. Build the retirement sweep (B9 to B13) last. It adds a scheduled job, so `CLAUDE.md` requires the cron manifest and docs, the sync script and a pull request in `paintacles/cron` in the same change, and this repo's pull request must say the cron repo needs a matching one.
 
 ## Task List: 55 problems → 111 tasks
@@ -876,7 +890,7 @@ B29. Assert the Printify delete adapter
     Validates: B9.
 
 B30. Run the shipping calculator for two blueprints on one provider (owner and developer)
-    Command: after the owner adds a second product on the same non-Choice provider as an existing one, call `POST /shops/{shop}/orders/shipping.json` with 10 units of each and compare with 20 units of one; record the result in Evidence.
+    Command: call `POST /shops/{shop}/orders/shipping.json` with catalog line items (`print_provider_id`, `blueprint_id`, `variant_id`) for two blueprints on one provider, 10 units of each, and compare with 20 units of one; record the result in Evidence. Done 2026-11-10.
     Expected: the answer says whether the shipping discount follows the provider across blueprints. It creates no order. The product discount can only be read from a real order (task 75).
     Validates: 15, B16.
 
