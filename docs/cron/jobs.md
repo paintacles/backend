@@ -79,6 +79,7 @@ only a clock: it knows when each route is due and calls it. All the real work ha
 | `release-held-orders` | Orders and fulfilment | every 15 min | **Critical** (backstop) | A lost release task leaves a paid order unprinted. |
 | `reconcile-payments` | Payments | every 10 min | **Critical** (backstop) | A lost payment webhook leaves a paid order looking unpaid. |
 | `reconcile-fulfillments` | Orders and fulfilment | hourly, at :00 | High (backstop) | Order status stops advancing when a supplier webhook is lost. |
+| `retire-event-products` | Orders and fulfilment | daily 05:20 | Medium | Event products and their design file addresses are kept past the days customers were told, so the "we do not keep your designs" promise stops being true. |
 | `printify-availability` | Orders and fulfilment | every 15 min | High | Products that can no longer be bought stay on the storefront highlights. |
 | `printify-shipping` | Orders and fulfilment | daily 03:00 | Medium | Shipping rate fallback goes stale (only matters when live quotes fail). |
 | `image-renditions` | Catalog | every 10 min (backstop) | Medium | New product images stay unresized. |
@@ -162,6 +163,22 @@ For every job: the request is `POST /internal/sync/<id>` unless stated, with `X-
 - **Response:** `{"swept": 4, "advanced": 1, "failed": 0}`. `advanced > 0` just means a webhook was
   missed and this repaired it.
 - **Worrying:** `failed` above 0 repeatedly.
+
+#### `retire-event-products`: delete custom designs after the event
+- **What it does:** for each admin-created order (bulk or event order) that was fulfilled or
+  cancelled at least `BULK_RETIRE_AFTER_DAYS` (7) days ago, deletes its event product here and at the
+  print supplier, and empties the design file addresses stored for the order's lines. The order
+  itself stays: its item titles, quantities and prices are the record of the sale.
+- **Safe to repeat:** an order is done once it has a `retired_at`. A supplier that does not answer
+  leaves the product in place and the next run finishes it; a product the supplier no longer has
+  counts as done. At most 10 orders a run, oldest first, one failing order never stops the rest.
+- **What it leaves alone:** an order with an open refund request or a refund still in flight, a
+  product another unfinished order or a cart still uses, and a product that is no longer a draft.
+- **Response:** `{"retired": n, "waiting": n, "failed": n}`. `waiting` is orders held back for the
+  reasons above and tried again on the next run.
+- **Worrying:** `failed` above 0 on several days running (the supplier is refusing or unreachable),
+  or `waiting` that never clears. Failures are listed in the admin console's failed jobs under
+  `bulk.retire_product`.
 
 #### `printify-availability`: stock and availability check
 - **What it does:** re-reads stock for the products checked longest ago, writes stock levels, and

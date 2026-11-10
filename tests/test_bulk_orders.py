@@ -13,6 +13,8 @@ from sqlalchemy import func, select
 
 from domains.catalog.models import Variant
 from domains.fulfillment.adapters.test_adapter import TestAdapter
+from domains.inventory import service as inventory_service
+from domains.inventory.schemas import LevelSnapshot
 from domains.orders import bulk
 from domains.orders.models import Order, OrderEvent
 from tests.support import map_variant, register
@@ -75,6 +77,14 @@ async def event_product(
     )
     assert r.status_code == 201, r.text[:300]
     ids = [v["id"] for v in r.json()["variants"]]
+    # Stock at the provider, as the availability sweep records for an imported product: without
+    # it the order's routing rationale reads "no provider holds stock" and waits for a person.
+    await inventory_service.ensure_locations(db)
+    await inventory_service.sync_levels(
+        db,
+        "printify",
+        [LevelSnapshot(sku=v["sku"], quantity=50) for v in r.json()["variants"]],
+    )
     for vid in ids:
         row = await db.get(Variant, uuid.UUID(vid))
         if cost is not None:

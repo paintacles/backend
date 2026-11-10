@@ -143,6 +143,18 @@
       "summary": "Queues the one reminder email for each cart left alone for the reminder delay."
     },
     {
+      "id": "retire-event-products",
+      "label": "Retire event products",
+      "group": "Orders and fulfilment",
+      "kind": "sweep",
+      "method": "POST",
+      "path": "/internal/sync/retire-event-products",
+      "cron": "20 5 * * *",
+      "secret": true,
+      "worker_task": "retire_event_products",
+      "summary": "Deletes the event product of each admin-created order, here and at the print provider, and clears the design file addresses stored for it, once the order has been fulfilled or cancelled for the retirement delay."
+    },
+    {
       "id": "abandon-carts",
       "label": "Mark abandoned carts",
       "group": "Customer messages",

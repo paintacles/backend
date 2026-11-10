@@ -8,6 +8,10 @@ Spend and order counts only include **settled** orders: delivered, delivered lon
 be past the defect window (`REWARD_SETTLE_DAYS`), and never refunded (not even partly). A
 customer who buys, gets a refund and buys again does not climb toward a milestone.
 
+Admin-created bulk orders (an organizer buying for a gathering) do not count toward the retail
+rules (`orders_count`, `orders_in_window`, `lifetime_spend`): one 100 unit order would otherwise
+read as a single order and its whole value. They have a rule of their own, `bulk_orders_count`.
+
 Birthday: the profile stores only a month. The `birthday_month` rule is true during that month
 and is used for nothing else.
 """
@@ -25,7 +29,14 @@ from domains.catalog import repository as catalog_repo
 from domains.catalog import service as catalog_service
 from domains.catalog.models import Collection, Product, Variant
 from domains.customers.models import Customer
-from domains.orders.models import Order, OrderEvent, OrderEventKind, OrderItem, OrderStatus
+from domains.orders.models import (
+    ORDER_KIND_BULK,
+    Order,
+    OrderEvent,
+    OrderEventKind,
+    OrderItem,
+    OrderStatus,
+)
 from domains.payments.models import Payment, PaymentTransaction
 
 
@@ -55,6 +66,13 @@ class LifetimeSpend(_Rule):
     min_usd_minor: int = Field(..., ge=100, le=1_000_000_000)
 
 
+class BulkOrdersCount(_Rule):
+    """At least `min` settled admin-created bulk orders: the organizer who comes back."""
+
+    type: Literal["bulk_orders_count"]
+    min: int = Field(..., ge=1, le=100)
+
+
 class BirthdayMonth(_Rule):
     """It is the customer's birthday month."""
 
@@ -79,13 +97,16 @@ AnyRule = Annotated[
     OrdersCount
     | OrdersInWindow
     | LifetimeSpend
+    | BulkOrdersCount
     | BirthdayMonth
     | PurchasedProduct
     | PurchasedCollection,
     Field(discriminator="type"),
 ]
 # Loyalty rewards are for milestones and frequency (and birthdays), not for one purchase.
-LOYALTY_TYPES = frozenset({"orders_count", "orders_in_window", "lifetime_spend", "birthday_month"})
+LOYALTY_TYPES = frozenset(
+    {"orders_count", "orders_in_window", "lifetime_spend", "bulk_orders_count", "birthday_month"}
+)
 
 
 class Qualification(BaseModel):
@@ -117,6 +138,7 @@ def _settled(now: datetime, settle_days: int):
         select(
             Order.id.label("order_id"),
             Order.customer_id.label("customer_id"),
+            Order.kind.label("kind"),
             Order.total_usd_minor.label("usd"),
             delivered.c.at.label("settled_at"),
         )
@@ -157,7 +179,15 @@ async def build(
             count = (
                 select(func.count())
                 .select_from(settled)
-                .where(settled.c.customer_id == Customer.id)
+                .where(settled.c.customer_id == Customer.id, settled.c.kind != ORDER_KIND_BULK)
+                .scalar_subquery()
+            )
+            parts.append(count >= rule.min)
+        elif isinstance(rule, BulkOrdersCount):
+            count = (
+                select(func.count())
+                .select_from(settled)
+                .where(settled.c.customer_id == Customer.id, settled.c.kind == ORDER_KIND_BULK)
                 .scalar_subquery()
             )
             parts.append(count >= rule.min)
@@ -167,6 +197,7 @@ async def build(
                 .select_from(settled)
                 .where(
                     settled.c.customer_id == Customer.id,
+                    settled.c.kind != ORDER_KIND_BULK,
                     settled.c.settled_at >= now - timedelta(days=rule.days),
                 )
                 .scalar_subquery()
@@ -175,7 +206,7 @@ async def build(
         elif isinstance(rule, LifetimeSpend):
             spent = (
                 select(func.coalesce(func.sum(settled.c.usd), 0))
-                .where(settled.c.customer_id == Customer.id)
+                .where(settled.c.customer_id == Customer.id, settled.c.kind != ORDER_KIND_BULK)
                 .scalar_subquery()
             )
             parts.append(spent >= rule.min_usd_minor)
