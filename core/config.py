@@ -784,6 +784,81 @@ def shipping_markup_percent() -> Decimal:
     return _env_decimal("SHIPPING_MARKUP_PERCENT", "20", "0", "100")
 
 
+def bulk_min_units() -> int:
+    """Units in one admin-created order at which it becomes a bulk order (default 20, the
+    threshold of the print provider's shipping discount).
+
+    :return: The minimum unit count for a bulk order.
+    """
+    return _env_int("BULK_MIN_UNITS", 20, 2, 1000)
+
+
+def bulk_max_units() -> int:
+    """Most units one bulk order may hold (default 1000); never below the bulk minimum.
+
+    :return: The unit ceiling for a bulk order.
+    """
+    return max(_env_int("BULK_MAX_UNITS", 1000, 20, 10000), bulk_min_units())
+
+
+def _bulk_tax_table() -> dict[str, Decimal]:
+    """BULK_COST_TAX_PERCENT parsed ("US:6,DEFAULT:6"): the estimate of the tax the print
+    provider charges on the cost of an order, per destination country. `DEFAULT` is required so
+    every destination has an answer; a malformed entry fails at boot rather than at the first
+    order."""
+    raw = os.environ.get("BULK_COST_TAX_PERCENT", "").strip() or "US:6,DEFAULT:6"
+    table: dict[str, Decimal] = {}
+    for part in raw.split(","):
+        if not part.strip():
+            continue
+        country, sep, percent = part.partition(":")
+        country = country.strip().upper()
+        if not sep or not country:
+            raise ConfigError("BULK_COST_TAX_PERCENT entries must look like US:6")
+        try:
+            value = Decimal(percent.strip())
+        except InvalidOperation:
+            raise ConfigError("BULK_COST_TAX_PERCENT percentages must be numbers") from None
+        if not value.is_finite() or not Decimal(0) <= value <= Decimal(30):
+            raise ConfigError("BULK_COST_TAX_PERCENT percentages must be between 0 and 30")
+        table[country] = value
+    if "DEFAULT" not in table:
+        raise ConfigError("BULK_COST_TAX_PERCENT must include a DEFAULT entry")
+    return table
+
+
+def bulk_cost_tax_percent(country: str) -> Decimal:
+    """Estimated percentage of an order's cost that the print provider charges as tax, for this
+    destination country (falls back to DEFAULT). Printify's tax cannot be simulated, so this is
+    an estimate to be corrected from the tax recorded on real orders.
+
+    :param country: Two-letter destination country code.
+    :return: The percentage as a Decimal.
+    """
+    table = _bulk_tax_table()
+    return table.get(country.upper(), table["DEFAULT"])
+
+
+def bulk_blocked_print_provider_ids() -> frozenset[str]:
+    """Print provider ids a bulk order refuses (default "99", Printify Choice, whose real
+    manufacturer the seller does not pick and which showed no bulk discount).
+
+    :return: The blocked provider ids, as strings.
+    """
+    raw = os.environ.get("BULK_BLOCKED_PRINT_PROVIDER_IDS")
+    raw = "99" if raw is None else raw
+    return frozenset(part.strip() for part in raw.split(",") if part.strip())
+
+
+def bulk_retire_after_days() -> int:
+    """Days after an admin-created order is fulfilled or cancelled that its event product and
+    the stored design file addresses are deleted (default 7).
+
+    :return: The retirement delay in days.
+    """
+    return _env_int("BULK_RETIRE_AFTER_DAYS", 7, 1, 90)
+
+
 def shipping_quote_timeout_seconds() -> Decimal:
     """Timeout in seconds for requesting real-time shipping quotes from provider.
 

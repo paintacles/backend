@@ -48,6 +48,10 @@ TEMPLATE_META: dict[str, TemplateMeta] = {
         True,
         {**_NAME, "hold_minutes": 0, "release_at": "", "is_gift": False},
     ),
+    # An admin-created order waiting for its buyer to pay: the money trail, so mandatory.
+    "bulk_order_ready": TemplateMeta(
+        CUSTOMER, ORDER_MONEY, True, {**_NAME, **_LINK, "retire_days": 7}
+    ),
     "order_shipped": TemplateMeta(
         CUSTOMER,
         ORDER_UPDATES,
@@ -60,7 +64,7 @@ TEMPLATE_META: dict[str, TemplateMeta] = {
         CUSTOMER, ORDER_MONEY, True, {**_NAME, "discount_raw": 0, "discount": "", "lines": []}
     ),
     "credit_note_issued": TemplateMeta(CUSTOMER, ORDER_MONEY, True),
-    "refund_approved": TemplateMeta(CUSTOMER, ORDER_MONEY, True),
+    "refund_approved": TemplateMeta(CUSTOMER, ORDER_MONEY, True, {"manual": False}),
     "refund_declined": TemplateMeta(CUSTOMER, ORDER_MONEY, True),
     "charge_returned": TemplateMeta(CUSTOMER, ORDER_MONEY, True, {"kind": ""}),
     "account_verify_email": TemplateMeta(
@@ -131,6 +135,20 @@ TEMPLATE_META: dict[str, TemplateMeta] = {
             "customer_email": "",
             "customer_name": "",
             "details": "",
+            **_LINK,
+        },
+    ),
+    # A refund on an offline payment: the owner sends the money by hand and confirms it.
+    "admin_manual_refund_due": TemplateMeta(
+        STAFF,
+        ADMIN,
+        True,
+        {
+            **_NAME,
+            "order_number": "",
+            "amount": "",
+            "original_method": "",
+            "original_reference": "",
             **_LINK,
         },
     ),

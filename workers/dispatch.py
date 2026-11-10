@@ -102,6 +102,63 @@ async def enqueue_order_confirmation(
     )
 
 
+async def enqueue_bulk_order_ready(
+    db: AsyncSession,
+    *,
+    order_id: object,
+    order_number: str,
+    total_minor: int,
+    currency: str,
+    to_email: str,
+    to_name: str,
+    link: str,
+) -> None:
+    """An admin-created order is waiting for its buyer to pay. Written with the order, so a
+    rolled-back creation sends nothing, and keyed on the order so a replayed create sends
+    nothing twice. The retention delay is stated because the buyer's designs are deleted."""
+    from core.config import bulk_retire_after_days
+
+    await _send(
+        db,
+        f"order:{order_id}:bulk-ready",
+        "bulk_order_ready",
+        to_email,
+        to_name,
+        {
+            "order_number": order_number,
+            "name": to_name,
+            "total": format_money(total_minor, currency),
+            "link": link,
+            "retire_days": bulk_retire_after_days(),
+        },
+    )
+
+
+async def enqueue_admin_manual_refund_due(
+    db: AsyncSession,
+    *,
+    transaction_id: object,
+    order_number: str,
+    amount_minor: int,
+    currency: str,
+    original_method: str,
+    original_reference: str,
+    link: str,
+) -> int:
+    """Tell the owners that a refund on an offline payment is waiting for them to send. Goes to
+    the same people as the other staff alerts. Returns how many were queued."""
+    return await enqueue_staff_alert(
+        db,
+        kind="manual_refund_due",
+        dedupe=f"refund:{transaction_id}:manual-due",
+        order_number=order_number,
+        amount=format_money(amount_minor, currency),
+        original_method=original_method,
+        original_reference=original_reference,
+        link=link,
+    )
+
+
 async def enqueue_order_shipped(
     db: AsyncSession,
     *,

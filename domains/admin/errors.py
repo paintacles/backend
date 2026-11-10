@@ -2,6 +2,10 @@
 
 from uuid import UUID
 
+# The "status" an override is refused with when the order was built in the admin builder, whose
+# prices are checked against a floor that an override would bypass.
+ADMIN_CREATED = "admin_created"
+
 
 class OverrideNotAllowedError(Exception):
     def __init__(self, order_id: UUID, status: str) -> None:
@@ -10,7 +14,13 @@ class OverrideNotAllowedError(Exception):
         :param order_id: Order UUID.
         :param status: Current order status string.
         """
-        super().__init__(f"override allowed only before charge, order is {status}: {order_id}")
+        if status == ADMIN_CREATED:
+            super().__init__(
+                f"the total of an admin-created order cannot be overridden: {order_id}. "
+                "Cancel it and create a new one so the price floor always holds"
+            )
+        else:
+            super().__init__(f"override allowed only before charge, order is {status}: {order_id}")
         self.order_id = order_id
         self.status = status
 

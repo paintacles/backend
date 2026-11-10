@@ -163,3 +163,27 @@ class ChargeCheckUnavailableError(PaymentProviderUnavailableError):
 
     def __init__(self, payment_id: UUID) -> None:
         super().__init__(payment_id)
+
+
+class OfflinePaymentNotAllowedError(Exception):
+    """The order is not an admin-created order waiting for payment with no payment in the way."""
+
+    def __init__(self, order_id: UUID, state: str) -> None:
+        super().__init__(f"an offline payment cannot be recorded ({state}): {order_id}")
+        self.order_id = order_id
+        self.state = state
+
+
+class ManualRefundNotPendingError(Exception):
+    """The transaction is not a manual refund still waiting for the owner to send the money."""
+
+    def __init__(self, transaction_id: UUID, status: str) -> None:
+        super().__init__(f"not a pending manual refund (status {status}): {transaction_id}")
+        self.transaction_id = transaction_id
+        self.status = status
+
+
+class RefundNotFoundError(Exception):
+    def __init__(self, transaction_id: UUID) -> None:
+        super().__init__(f"refund not found: {transaction_id}")
+        self.transaction_id = transaction_id

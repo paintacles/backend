@@ -13,7 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.config import SUPPORTED_CURRENCIES, fx_max_age_hours
-from domains.admin.errors import OverrideNotAllowedError, UnconfirmedError
+from domains.admin.errors import ADMIN_CREATED, OverrideNotAllowedError, UnconfirmedError
 from domains.admin.schemas import ReviewItem
 from domains.catalog.models import Product
 from domains.fulfillment import service as fulfillment_service
@@ -291,6 +291,10 @@ async def override_total(
         raise OrderNotFoundError(order_id)
     if order.status != OrderStatus.PENDING_PAYMENT:
         raise OverrideNotAllowedError(order_id, order.status.value)
+    if order.bulk_meta is not None:
+        # An admin-created order was priced against a floor (cost, shipping and tax). Letting an
+        # override lower it would defeat that: cancel it and create a new one instead.
+        raise OverrideNotAllowedError(order_id, ADMIN_CREATED)
     old_total = order.total_minor
     order.total_minor = new_total_minor
     order.total_usd_minor = snapshot_to_usd_minor(

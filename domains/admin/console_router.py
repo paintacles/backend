@@ -5,7 +5,7 @@ from collections.abc import Awaitable
 from datetime import datetime
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Request, status
+from fastapi import APIRouter, Depends, Header, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.db import get_db
@@ -25,16 +25,38 @@ from domains.admin.deps import current_admin
 from domains.admin.errors import UnconfirmedError
 from domains.admin.models import Admin
 from domains.admin.schemas import ReasonedRequest
+from domains.customers.errors import AddressNotFoundError
+from domains.fulfillment.errors import DestinationNotServedError, ShippingUnavailableError
+from domains.orders.bulk_schemas import (
+    BulkCreated,
+    BulkCreateRequest,
+    BulkQuoteRequest,
+    BulkQuoteResponse,
+)
 from domains.orders.errors import (
+    BulkQuantityError,
+    BulkRequiresPrintifyError,
+    BuyerNotFoundError,
+    CostUnknownError,
     IllegalOrderTransitionError,
+    MixedPrintProvidersError,
     OrderInProductionError,
     OrderNotFoundError,
+    PriceBelowFloorError,
+    PrintProviderBlockedError,
+    PrintProviderUnknownError,
+    ProductArchivedError,
+    ShippingNotLiveError,
+    UnsupportedCurrencyError,
+    VariantNotFoundError,
+    VariantUnavailableError,
 )
-from domains.orders.models import OrderStatus
+from domains.orders.models import ORDER_KIND_BULK, ORDER_KIND_STANDARD, OrderStatus
 
 router = APIRouter(prefix="/admin", tags=["admin-console"])
 
 _STATUSES = {s.value for s in OrderStatus}
+_KINDS = {ORDER_KIND_STANDARD, ORDER_KIND_BULK}
 
 
 def _unconfirmed(exc: UnconfirmedError) -> AppError:
@@ -56,6 +78,154 @@ def _not_found(code: str, exc: Exception) -> AppError:
     return AppError(status.HTTP_404_NOT_FOUND, code, str(exc))
 
 
+# -- bulk and event orders ------------------------------------------------------------------
+
+
+def _bulk_errors(exc: Exception) -> AppError:
+    """The one mapping of bulk builder failures, shared by the quote and the create."""
+    unprocessable = status.HTTP_422_UNPROCESSABLE_CONTENT
+    if isinstance(exc, BuyerNotFoundError):
+        return _not_found("customer_not_found", exc)
+    if isinstance(exc, VariantNotFoundError):
+        return _not_found("variant_not_found", exc)
+    if isinstance(exc, AddressNotFoundError):
+        return _not_found("address_not_found", exc)
+    if isinstance(exc, VariantUnavailableError):
+        return AppError(
+            status.HTTP_409_CONFLICT,
+            "variant_unavailable",
+            str(exc),
+            meta={"variant_id": str(exc.variant_id), "reason": exc.reason},
+        )
+    if isinstance(exc, UnsupportedCurrencyError):
+        return AppError(unprocessable, "unsupported_currency", str(exc), field="currency")
+    if isinstance(exc, PriceBelowFloorError):
+        return AppError(
+            unprocessable,
+            "price_below_floor",
+            "The items total less than the order may: shipping, tax and cost would not be "
+            "covered. Raise the prices.",
+            meta={"floor_minor": exc.floor_minor, "items_minor": exc.items_minor},
+        )
+    if isinstance(exc, ShippingNotLiveError):
+        return AppError(
+            unprocessable,
+            "shipping_quote_not_live",
+            "The shipping price could not be asked live, so it carries no bulk discount. "
+            "Try again in a moment.",
+            meta={"source": exc.source},
+        )
+    if isinstance(exc, CostUnknownError):
+        return AppError(
+            unprocessable,
+            "cost_unknown",
+            "A line has no known cost, so no price floor can be computed.",
+            meta={"variant_id": str(exc.variant_id)},
+        )
+    if isinstance(exc, ProductArchivedError):
+        return AppError(
+            unprocessable,
+            "product_archived",
+            str(exc),
+            meta={"variant_id": str(exc.variant_id)},
+        )
+    if isinstance(exc, MixedPrintProvidersError):
+        return AppError(unprocessable, "mixed_print_providers", str(exc))
+    if isinstance(exc, PrintProviderUnknownError):
+        return AppError(unprocessable, "print_provider_unknown", str(exc))
+    if isinstance(exc, PrintProviderBlockedError):
+        return AppError(
+            unprocessable,
+            "print_provider_blocked",
+            str(exc),
+            meta={"print_provider_id": exc.print_provider_id},
+        )
+    if isinstance(exc, BulkRequiresPrintifyError):
+        return AppError(unprocessable, "bulk_requires_printify", str(exc))
+    if isinstance(exc, BulkQuantityError):
+        return AppError(
+            unprocessable,
+            "bulk_quantity",
+            str(exc),
+            meta={"min": exc.minimum, "max": exc.maximum},
+        )
+    if isinstance(exc, ShippingUnavailableError):
+        return AppError(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "shipping_unavailable",
+            "Shipping cannot be priced right now. Try again in a moment.",
+        )
+    if isinstance(exc, DestinationNotServedError):
+        return AppError(
+            unprocessable,
+            "destination_not_served",
+            "These items cannot be shipped to that country.",
+        )
+    raise exc
+
+
+_BULK_ERRORS = (
+    BuyerNotFoundError,
+    VariantNotFoundError,
+    AddressNotFoundError,
+    VariantUnavailableError,
+    UnsupportedCurrencyError,
+    PriceBelowFloorError,
+    ShippingNotLiveError,
+    CostUnknownError,
+    ProductArchivedError,
+    MixedPrintProvidersError,
+    PrintProviderUnknownError,
+    PrintProviderBlockedError,
+    BulkRequiresPrintifyError,
+    BulkQuantityError,
+    ShippingUnavailableError,
+    DestinationNotServedError,
+)
+
+
+# Declared before `/orders/{order_id}`, so "bulk" is never read as an order id.
+@router.post("/orders/bulk/quote", response_model=BulkQuoteResponse)
+@limit("default")
+async def quote_bulk_order(
+    request: Request,
+    body: BulkQuoteRequest,
+    _admin: Admin = Depends(current_admin),
+    db: AsyncSession = Depends(get_db),
+) -> BulkQuoteResponse:
+    """Price an order for a buyer and show the floor (the least the items may total), writing
+    nothing. Lines without a price are priced at their regular price so the headroom is visible."""
+    _ = request
+    try:
+        return await service.quote_bulk(db, body)
+    except _BULK_ERRORS as exc:
+        raise _bulk_errors(exc) from exc
+
+
+@router.post("/orders/bulk", response_model=BulkCreated, status_code=status.HTTP_201_CREATED)
+@limit("default")
+async def create_bulk_order(
+    request: Request,
+    body: BulkCreateRequest,
+    admin: Admin = Depends(current_admin),
+    db: AsyncSession = Depends(get_db),
+    idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
+) -> BulkCreated:
+    """Create an order for a buyer, who pays it from their own account. Idempotent by key: a
+    replay returns the same order. The response carries the buyer's pay link."""
+    _ = request
+    if not idempotency_key:
+        raise AppError(
+            status.HTTP_400_BAD_REQUEST,
+            "idempotency_key_required",
+            "Idempotency-Key header is required",
+        )
+    try:
+        return await service.create_bulk_order(db, admin, body, idempotency_key)
+    except _BULK_ERRORS as exc:
+        raise _bulk_errors(exc) from exc
+
+
 # -- orders ---------------------------------------------------------------------------------
 
 
@@ -64,6 +234,7 @@ def _not_found(code: str, exc: Exception) -> AppError:
 async def list_orders(
     request: Request,
     status_filter: str | None = None,
+    kind: str | None = None,
     email: str | None = None,
     number: str | None = None,
     since: datetime | None = None,
@@ -81,8 +252,16 @@ async def list_orders(
             f"status must be one of {sorted(_STATUSES)}",
             field="status_filter",
         )
+    if kind is not None and kind not in _KINDS:
+        raise AppError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "invalid_kind",
+            f"kind must be one of {sorted(_KINDS)}",
+            field="kind",
+        )
     items, total = await service.list_orders(
         db,
+        kind=kind,
         status=status_filter,
         email=email,
         number=number,

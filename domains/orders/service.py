@@ -103,7 +103,7 @@ _ORDER_NUMBER_ATTEMPTS = 5
 GIFT_CART_NOTICE = "Everything in this cart is sent together as one gift, to one address."
 
 
-async def _generate_order_number(db: AsyncSession) -> str:
+async def generate_order_number(db: AsyncSession) -> str:
     for _ in range(_ORDER_NUMBER_ATTEMPTS):
         candidate = f"P-{uuid.uuid4().hex[:8].upper()}"
         if not await repository.order_number_taken(db, candidate):
@@ -171,7 +171,7 @@ async def resolve_currency(db: AsyncSession, customer_id: UUID, requested: str |
     return code
 
 
-async def _rate_for(db: AsyncSession, currency: str) -> FxRate | None:
+async def rate_for(db: AsyncSession, currency: str) -> FxRate | None:
     return None if currency == "USD" else await catalog_repo.get_rate(db, currency)
 
 
@@ -188,7 +188,7 @@ async def add_item(
     found = (await catalog_repo.get_variants_with_status(db, [data.variant_id])).get(
         data.variant_id
     )
-    rate = await _rate_for(db, currency)
+    rate = await rate_for(db, currency)
     reason = (
         "retired"
         if found is None
@@ -224,7 +224,7 @@ async def _unavailable_reasons(
 ) -> tuple[dict[UUID, tuple[object, str | None]], FxRate | None]:
     """For each variant, (variant, reason it cannot be bought or None): the one rule that cart,
     preview and checkout all apply."""
-    rate = await _rate_for(db, currency)
+    rate = await rate_for(db, currency)
     now = datetime.now(UTC)
     found = await catalog_repo.get_variants_with_status(db, variant_ids)
     out: dict[UUID, tuple[object, str | None]] = {}
@@ -345,7 +345,7 @@ async def set_item_quantity(
             "retired"
             if found is None
             else rules.unavailable_reason(
-                found[0], found[1], await _rate_for(db, currency), currency=currency
+                found[0], found[1], await rate_for(db, currency), currency=currency
             )
         )
         if reason is not None:
@@ -440,7 +440,7 @@ async def cart_view(db: AsyncSession, cart: Cart, currency: str) -> CartResponse
     """The cart as the customer should see it: each line priced and judged by the same
     rules checkout applies, in the chosen currency, so nothing surprising waits at checkout.
     `changes` lists what moved since the customer last saw it (see `acknowledge_cart`)."""
-    rate = await _rate_for(db, currency)
+    rate = await rate_for(db, currency)
     now = datetime.now(UTC)
     variants = await catalog_repo.get_variants_with_status(db, [i.variant_id for i in cart.items])
     items: list[CartItemResponse] = []
@@ -600,7 +600,7 @@ async def acknowledge_cart(
         raise CartNotFoundError(cart_id)
     if cart.status != CartStatus.ACTIVE:
         raise CartConvertedError(cart_id)
-    rate = await _rate_for(db, currency)
+    rate = await rate_for(db, currency)
     now = datetime.now(UTC)
     variants = await catalog_repo.get_variants_with_status(db, [i.variant_id for i in cart.items])
     for item in cart.items:
@@ -701,7 +701,7 @@ async def build_quote(
     order, so they cannot disagree. `strict` (checkout) refuses on the first unavailable
     line; otherwise unavailable lines are reported and left out of the totals."""
     now = datetime.now(UTC)
-    rate = await _rate_for(db, currency)
+    rate = await rate_for(db, currency)
     variants = await catalog_repo.get_variants_with_status(db, [i.variant_id for i in cart.items])
     quote_lines: list[tuple[UUID, str, str, int, int, int | None]] = []
     priced: list[PricedLine] = []
@@ -753,7 +753,7 @@ async def build_quote(
     shipping_usd = 0
     provider, _ = choose_provider([line.sku for line in priced], availability)
     if priced:
-        shipping = await _shipping_for(db, provider, quote_lines, dest, now)
+        shipping = await shipping_for(db, provider, quote_lines, dest, now)
         shipping_usd = customer_shipping_usd(shipping.usd_minor)
 
     evaluation, applied = await _promotion_for_cart(db, cart, inputs, rate)
@@ -810,7 +810,7 @@ async def build_quote(
     )
 
 
-async def _shipping_for(
+async def shipping_for(
     db: AsyncSession,
     provider: str,
     lines: list[tuple[UUID, str, str, int, int, int | None]],
@@ -921,7 +921,7 @@ async def checkout(
         raise PriceChangedError(breakdown.total_minor, currency, quote)
 
     order = Order(
-        order_number=await _generate_order_number(db),
+        order_number=await generate_order_number(db),
         customer_id=customer_id,
         status=OrderStatus.PENDING_PAYMENT,
         idempotency_key=idempotency_key,

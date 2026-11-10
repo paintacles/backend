@@ -25,6 +25,7 @@ from core.crypto import decrypt_field
 from core.logging import get_logger
 from domains.fulfillment import repository
 from domains.fulfillment.adapters import registry
+from domains.fulfillment.adapters.printify import PRINTIFY_STANDARD_SHIPPING
 from domains.fulfillment.errors import (
     CancelNotAllowedError,
     FulfillmentNotFoundError,
@@ -234,7 +235,11 @@ async def route(
                 ),
                 lines=lines,
             ),
-            **({"shipping_method": 1} if adapter.name == "printify" else {}),
+            **(
+                {"shipping_method": PRINTIFY_STANDARD_SHIPPING}
+                if adapter.name == "printify"
+                else {}
+            ),
         )
     except ProviderLineUnmapped as exc:
         # Raised before any request was sent: the order stays paid and unrouted, and the
@@ -250,7 +255,7 @@ async def route(
         carrier=created.carrier,
         raw={
             "create": _redact_recipient(created.raw),
-            "shipping_method": 1 if order.provider == "printify" else None,
+            "shipping_method": PRINTIFY_STANDARD_SHIPPING if order.provider == "printify" else None,
             "files_source": files_source,
         },
     )

@@ -76,6 +76,10 @@ WEBHOOK_TOPICS = {
     "product:publish:failed",
 }
 
+# Printify's shipping_method for Standard. Every order we send uses it: bulk shipping discounts
+# apply only to Standard, and the buyer's shipping is quoted for it.
+PRINTIFY_STANDARD_SHIPPING = 1
+
 
 class PrintifyAdapter:
     name = "printify"
@@ -311,7 +315,9 @@ class PrintifyAdapter:
             raw=data,
         )
 
-    async def create_order(self, payload: CreateOrder, shipping_method: int = 1) -> ProviderOrder:
+    async def create_order(
+        self, payload: CreateOrder, shipping_method: int = PRINTIFY_STANDARD_SHIPPING
+    ) -> ProviderOrder:
         if shipping_method not in (1, 2, 3, 4):
             raise ValueError(f"unknown Printify shipping_method: {shipping_method}")
         address_to = self.build_address(payload.recipient)

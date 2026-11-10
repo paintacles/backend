@@ -28,7 +28,7 @@ from domains.notify.samples import SAMPLE_CONTEXTS
 
 
 def test_there_are_thirty_nine_templates_and_each_is_described():
-    assert len(TEMPLATES) == 42
+    assert len(TEMPLATES) == 44
     assert set(TEMPLATES) == set(TEMPLATE_META) == set(SAMPLE_CONTEXTS)
 
 
@@ -108,6 +108,7 @@ def test_an_unknown_template_is_refused():
 
 SUBJECTS = {
     "order_confirmation": "Payment received for order PT-10042",
+    "bulk_order_ready": "Order PT-10042 is ready for payment",
     "order_shipped": "Order PT-10042 has shipped",
     "order_delivered": "Order PT-10042 was delivered",
     "order_cancelled": "Order PT-10042 cancelled",
@@ -148,6 +149,7 @@ SUBJECTS = {
     "gift_check_in": "Have you received your gift?",
     "quote_received": "We received your quote request for Harbour at Dusk Hoodie",
     "admin_quote_waiting": "New personalisation quote waiting for review",
+    "admin_manual_refund_due": "Send a $524.24 refund for order PT-10042",
     "quote_declined": "Update on your quote request for Harbour at Dusk Hoodie",
 }
 
@@ -514,3 +516,33 @@ def test_one_logo_or_an_insecure_one_falls_back_to_the_wordmark(monkeypatch, lig
     monkeypatch.setenv("EMAIL_LOGO_DARK_URL", dark)
     html = render("order_cancelled", SAMPLE_CONTEXTS["order_cancelled"])[1]
     assert "<img" not in html and ">Paintacles</span>" in html
+
+
+def test_the_bulk_order_email_states_how_long_designs_are_kept_and_avoids_forbidden_words():
+    _, html, text = render("bulk_order_ready", SAMPLE_CONTEXTS["bulk_order_ready"])
+    for body in (html, text):
+        assert "7 days after your order is delivered or cancelled" in body
+        assert "do not keep them" in body
+        assert "print on demand" not in body.lower() and "printify" not in body.lower()
+    assert "https://shop.example.com/orders/" in text
+
+
+def test_the_manual_refund_email_says_the_owner_sends_the_money():
+    subject, html, text = render(
+        "admin_manual_refund_due", SAMPLE_CONTEXTS["admin_manual_refund_due"]
+    )
+    for body in (html, text):
+        assert "send the money yourself" in body
+        assert "TRF-88231" in body
+    assert "card" not in subject.lower()
+
+
+def test_a_refund_on_an_offline_payment_is_not_described_as_a_card_refund():
+    context = {**SAMPLE_CONTEXTS["refund_approved"], "manual": True}
+    _, html, text = render("refund_approved", context)
+    for body in (html, text):
+        assert "send the refund to you ourselves" in body
+        assert "card issuer" not in body and "Card refunds" not in body
+        assert "printify" not in body.lower()
+    _, _, card_text = render("refund_approved", SAMPLE_CONTEXTS["refund_approved"])
+    assert "Card refunds" in card_text

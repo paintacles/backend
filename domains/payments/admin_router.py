@@ -21,12 +21,18 @@ from core.errors import AppError
 from core.pagination import PaginatedResponse, PaginationParams, pagination
 from core.rate_limit import limit
 from core.security import TokenPayload
+from domains.admin.console_schemas import AdminPayment
+from domains.admin.console_service import payment_view
 from domains.admin.deps import require_owner
+from domains.admin.errors import UnconfirmedError
 from domains.admin.models import Admin
 from domains.payments import service
 from domains.payments.errors import (
     ChargeCheckUnavailableError,
     ChargeNotRefundableError,
+    ManualRefundNotPendingError,
+    OfflinePaymentNotAllowedError,
+    OrderNotPayableError,
     OverRefundError,
     PaymentNotFoundError,
     PaymentProviderUnavailableError,
@@ -34,6 +40,7 @@ from domains.payments.errors import (
     PaymentReviewNotOpenError,
     RefundNotAllowedError,
     RefundNotConfirmedError,
+    RefundNotFoundError,
     RefundRequestNotFoundError,
     RefundRequestNotOpenError,
     ReviewRefundUnsupportedError,
@@ -52,6 +59,8 @@ from domains.payments.schemas import (
     AdminPaymentReviewResponse,
     AdminRefundCreate,
     AdminRefundRequestResponse,
+    ManualRefundSentRequest,
+    OfflinePaymentRequest,
     RefundDecisionRequest,
 )
 
@@ -245,6 +254,70 @@ async def refund_directly(
         PaymentProviderUnavailableError,
     ) as exc:
         raise _errors(exc) from exc
+
+
+# -- offline payments and their manual refunds -------------------------------------------------
+
+
+@router.post("/orders/{order_id}/offline", response_model=AdminPayment)
+@limit("default")
+async def record_offline_payment(
+    request: Request,
+    order_id: UUID,
+    body: OfflinePaymentRequest,
+    owner: Admin = Depends(require_owner),
+    db: AsyncSession = Depends(get_db),
+) -> AdminPayment:
+    """Record money received outside the card processor for an admin-created order. Owner only.
+    The amount is the order total. The order is paid exactly as after a card payment."""
+    _ = request
+    try:
+        payment = await service.record_offline_payment(
+            db, owner, order_id, body.method, body.reference, body.reason, body.confirmed
+        )
+    except UnconfirmedError as exc:
+        raise AppError(status.HTTP_422_UNPROCESSABLE_CONTENT, "unconfirmed", str(exc)) from exc
+    except OrderNotPayableError as exc:
+        raise AppError(status.HTTP_404_NOT_FOUND, "order_not_found", str(exc)) from exc
+    except OfflinePaymentNotAllowedError as exc:
+        raise AppError(
+            status.HTTP_409_CONFLICT,
+            "offline_payment_not_allowed",
+            "An offline payment can be recorded only on an admin-created order that is waiting "
+            "for payment and has no payment in progress.",
+            meta={"state": exc.state},
+        ) from exc
+    return payment_view(payment)
+
+
+@router.post("/refunds/{transaction_id}/manual-sent", response_model=AdminPayment)
+@limit("default")
+async def confirm_manual_refund(
+    request: Request,
+    transaction_id: UUID,
+    body: ManualRefundSentRequest,
+    owner: Admin = Depends(require_owner),
+    db: AsyncSession = Depends(get_db),
+) -> AdminPayment:
+    """Confirm that the owner sent the money for a refund on an offline payment. Owner only.
+    Only now does the payment read as refunded."""
+    _ = request
+    try:
+        payment = await service.confirm_manual_refund(
+            db, owner, transaction_id, body.method, body.reference, body.reason, body.confirmed
+        )
+    except UnconfirmedError as exc:
+        raise AppError(status.HTTP_422_UNPROCESSABLE_CONTENT, "unconfirmed", str(exc)) from exc
+    except RefundNotFoundError as exc:
+        raise AppError(status.HTTP_404_NOT_FOUND, "refund_not_found", str(exc)) from exc
+    except ManualRefundNotPendingError as exc:
+        raise AppError(
+            status.HTTP_409_CONFLICT,
+            "manual_refund_not_pending",
+            "This is not a manual refund that is still waiting to be sent.",
+            meta={"status": exc.status},
+        ) from exc
+    return payment_view(payment)
 
 
 # -- payment reviews -----------------------------------------------------------------------

@@ -1,0 +1,12 @@
+{% set subject = "Order " ~ order_number ~ " is ready for payment" %}
+{% set preheader = "The total is " ~ total ~ ". Sign in to review and pay." %}
+Hi {{ name }}, we set up order {{ order_number }} for you. The total is {{ total }}.
+
+Sign in to your account to review it and pay. We start making it once your payment is confirmed.
+{% if link|safe_url %}
+
+Review and pay:
+{{ link|safe_url }}
+{% endif %}
+
+Your custom designs are made for this order only. We do not keep them: they are deleted {{ retire_days }} days after your order is delivered or cancelled.

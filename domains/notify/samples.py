@@ -37,6 +37,13 @@ SAMPLE_CONTEXTS: dict[str, dict[str, Any]] = {
         "release_at": "2026-10-17 15:00 UTC",
         "is_gift": False,
     },
+    "bulk_order_ready": {
+        "name": "Ada",
+        "order_number": "PT-10042",
+        "total": "$524.24",
+        "link": "https://shop.example.com/orders/7d444840-9dc0-11d1-b245-5ffdce74fad2",
+        "retire_days": 7,
+    },
     "order_shipped": {
         "order_number": "PT-10042",
         "carrier": "DHL",
@@ -216,6 +223,14 @@ SAMPLE_CONTEXTS: dict[str, dict[str, Any]] = {
         "customer_name": "Ada Lovelace",
         "customer_email": "ada@example.com",
         "details": "Text: Ada 2019 under artwork",
+        "link": _ADMIN_LINK,
+    },
+    "admin_manual_refund_due": {
+        "name": "Sam",
+        "order_number": "PT-10042",
+        "amount": "$524.24",
+        "original_method": "bank transfer",
+        "original_reference": "TRF-88231",
         "link": _ADMIN_LINK,
     },
     "quote_declined": {
