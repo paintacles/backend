@@ -1,6 +1,6 @@
 # Paintacles Backend: Admin-Created Bulk Orders Plan
 
-Format: `plan-creator` (atomic tasks, then verification, then validation). Conventions as in `docs/plan.md`. Task numbers are stable references. Status: planned, nothing built yet. Revised in round 2 after owner review and a live check against the owner's Printify shop: the original tasks keep their numbers, and the tasks added in round 2 are lettered B1 onward. This document is the backend half; the storefront half is `src/docs/plan-bulk-orders.md` in `paintacles/frontend` and carries the same revision.
+Format: `plan-creator` (atomic tasks, then verification, then validation). Conventions as in `docs/plan.md`. Task numbers are stable references. Status: built (all fix tasks 1 to 39, A1 and B1 to B15), with the checks below still open for the owner. Revised in round 2 after owner review and a live check against the owner's Printify shop: the original tasks keep their numbers, and the tasks added in round 2 are lettered B1 onward. This document is the backend half; the storefront half is `src/docs/plan-bulk-orders.md` in `paintacles/frontend` and carries the same revision.
 
 ## Start here (for an implementer who was not in the planning conversation)
 
@@ -146,6 +146,16 @@ Admin order detail gains `kind` and `bulk`: `created_by`, `cost_unit_usd_minor` 
 10. How the existing refund decision email is worded and templated (task B8), and who receives `admin_quote_waiting` (verification B21).
 11. Which timestamp marks a cancelled order, for the 7 day rule (verification B23).
 12. Whether the storefront path `/orders/{id}` is the one the owner means (open question 2).
+
+**Implementation notes (what building it showed)**
+
+- Verification 54 and B20: a Printify import creates the variant maps with `print_provider_id` as an integer, and print files are wired from the stored artwork. The code compares provider ids as text, so `99` and `"99"` are the same.
+- Verification 48: `route_order` creates the Printify order and never calls `send_to_production`, so a routed order sits at Printify until Printify auto-approves it (its docs say within 24 hours) or someone approves it in the dashboard. Check this before the sandbox run (task 75).
+- Verification 33: `PUT /fulfillment/variant-map` accepts `provider_refs`; `tests/support.py: map_variant` now passes it.
+- B21: `admin_manual_refund_due` goes to every active owner (every active admin when there is none), the same as `admin_quote_waiting`.
+- B23: cancellation is recorded as a CANCELLED order event, so the 7 day rule uses the first FULFILLED or CANCELLED event.
+- The retirement sweep also waits for a pending manual refund, a product that another open order or a cart uses, and a product that is no longer a draft.
+- Still open: B30 (needs the owner's second product), task 75 (owner's sandbox run), the Postgres-only race test `tests/test_bulk_orders_concurrency_pg.py` (written, skipped without `PAINT_TEST_DB_URL`), and running the migration against Postgres (checked as offline SQL only).
 
 **Suggested slicing and done**
 
