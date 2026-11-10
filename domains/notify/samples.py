@@ -44,6 +44,13 @@ SAMPLE_CONTEXTS: dict[str, dict[str, Any]] = {
         "link": "https://shop.example.com/orders/7d444840-9dc0-11d1-b245-5ffdce74fad2",
         "retire_days": 7,
     },
+    "bulk_payment_reminder": {
+        "name": "Ada",
+        "order_number": "PT-10042",
+        "total": "$524.24",
+        "link": "https://shop.example.com/orders/7d444840-9dc0-11d1-b245-5ffdce74fad2",
+    },
+    "bulk_design_deleted": {"name": "Ada", "order_number": "PT-10042", "retire_days": 7},
     "order_shipped": {
         "order_number": "PT-10042",
         "carrier": "DHL",
@@ -231,6 +238,16 @@ SAMPLE_CONTEXTS: dict[str, dict[str, Any]] = {
         "amount": "$524.24",
         "original_method": "bank transfer",
         "original_reference": "TRF-88231",
+        "link": _ADMIN_LINK,
+    },
+    "admin_bulk_order_paid": {
+        "name": "Sam",
+        "order_number": "PT-10042",
+        "total": "$524.24",
+        "offline": True,
+        "method": "bank transfer",
+        "reference": "TRF-88231",
+        "recorded_by": "Sam Owner",
         "link": _ADMIN_LINK,
     },
     "quote_declined": {

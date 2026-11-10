@@ -212,6 +212,21 @@ async def pull_retire_event_products(
     return await run_retire_event_products(db)
 
 
+@router.post("/sync/bulk-payment-reminders", response_model=dict)
+@limit("default")
+async def pull_bulk_payment_reminders(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    x_task_secret: str | None = Header(None, alias="X-Task-Secret"),
+) -> dict:
+    """Serverless mirror of the daily sweep that reminds buyers of unpaid admin-created orders."""
+    _ = request
+    _require_pull_secret(x_task_secret)
+    from workers.tasks.sync import run_bulk_payment_reminders
+
+    return await run_bulk_payment_reminders(db)
+
+
 @router.post("/sync/expire-promotions", response_model=dict)
 @limit("default")
 async def pull_expire_promotions(

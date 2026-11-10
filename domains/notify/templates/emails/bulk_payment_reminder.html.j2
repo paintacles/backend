@@ -1,0 +1,11 @@
+{% extends "layouts/message.html.j2" %}
+{% import "macros/ui.html.j2" as ui with context %}
+{% set eyebrow = "Your order" %}
+{% set heading = "Your order is still waiting for payment" %}
+{% set action_label = "Review and pay" %}
+{% set action_url = link | safe_url %}
+{% block body %}
+{% call ui.paragraph() %}Hi {{ name }}, order {{ order_number }} is still waiting for your payment. The total is {{ total }}.{% endcall %}
+{% call ui.paragraph() %}We start making it once your payment is confirmed.{% endcall %}
+{% call ui.paragraph() %}If you have already paid us directly, you can ignore this message while we match your payment.{% endcall %}
+{% endblock %}

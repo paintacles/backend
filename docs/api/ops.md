@@ -774,6 +774,61 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 | `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
 | `rate_limited` | 429 | null | `limit` | Too many requests |
 
+### POST /internal/sync/bulk-payment-reminders
+
+Queues the one reminder email for each admin-created order its buyer has not paid for `BULK_PAYMENT_REMINDER_DAYS` (default 3), at most 100 orders per run. An order with a payment in progress, a paid or cancelled order and an ordinary customer order are left alone. Each order is marked when its reminder is queued, so it is never reminded twice, even when its buyer cannot be mailed.
+
+**Access:** Scheduler call, authenticated by the `X-Task-Secret` header  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Headers:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `X-Task-Secret` | string | Yes | - | The shared secret `TASK_PULL_SECRET`. Missing or wrong is `401 bad_task_secret`; when the server has none configured the routes answer `503 pull_unconfigured`. |
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "reminders": 2,
+  "skipped": 0
+}
+```
+
+The sweep report (schedule `40 17 * * *`; worker-mode equivalent `sync.bulk_payment_reminders`):
+
+| Field | Type | Notes |
+|---|---|---|
+| `reminders` | integer | Reminder emails actually queued. |
+| `skipped` | integer | Orders paid or claimed by another run in the meantime, buyers who cannot be mailed, and emails the send gate stopped. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | The `X-Task-Secret` header is missing or wrong |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+| `503` | The server has no `TASK_PULL_SECRET`, so the scheduler routes are disabled |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `bad_task_secret` | 401 | null | - | The `X-Task-Secret` header is missing or wrong. |
+| `pull_unconfigured` | 503 | null | - | The server has no `TASK_PULL_SECRET`, so the scheduler routes are disabled. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
 ### POST /internal/sync/cart-reminders
 
 Queues the one reminder email for each cart left alone for `CART_REMINDER_HOURS`, at most 100 carts per run.
@@ -1218,10 +1273,15 @@ Every route-specific code this domain returns, with the routes that can return i
 
 | Code | HTTP | When | Routes |
 |---|---|---|---|
-| `bad_task_secret` | 401 | The `X-Task-Secret` header is missing or wrong. | `POST /internal/sync/abandon-carts`; `POST /internal/sync/cart-reminders`; `POST /internal/sync/expire-promotions`; `POST /internal/sync/image-renditions`; `POST /internal/sync/notify-health`; `POST /internal/sync/printify-availability`; `POST /internal/sync/printify-shipping`; `POST /internal/sync/promotion-rewards`; `POST /internal/sync/prune-visits`; `POST /internal/sync/purge-outbox`; `POST /internal/sync/recommendations`; `POST /internal/sync/reconcile-fulfillments`; `POST /internal/sync/reconcile-payments`; `POST /internal/sync/release-held-orders`; `POST /internal/sync/retire-event-products`; `POST /internal/sync/review-aggregates`; `POST /internal/sync/review-requests`; `POST /internal/sync/wishlist-digest`; `POST /internal/tasks/pull` |
-| `pull_unconfigured` | 503 | The server has no `TASK_PULL_SECRET`, so the scheduler routes are disabled. | `POST /internal/sync/abandon-carts`; `POST /internal/sync/cart-reminders`; `POST /internal/sync/expire-promotions`; `POST /internal/sync/image-renditions`; `POST /internal/sync/notify-health`; `POST /internal/sync/printify-availability`; `POST /internal/sync/printify-shipping`; `POST /internal/sync/promotion-rewards`; `POST /internal/sync/prune-visits`; `POST /internal/sync/purge-outbox`; `POST /internal/sync/recommendations`; `POST /internal/sync/reconcile-fulfillments`; `POST /internal/sync/reconcile-payments`; `POST /internal/sync/release-held-orders`; `POST /internal/sync/retire-event-products`; `POST /internal/sync/review-aggregates`; `POST /internal/sync/review-requests`; `POST /internal/sync/wishlist-digest`; `POST /internal/tasks/pull` |
+| `bad_task_secret` | 401 | The `X-Task-Secret` header is missing or wrong. | `POST /internal/sync/abandon-carts`; `POST /internal/sync/bulk-payment-reminders`; `POST /internal/sync/cart-reminders`; `POST /internal/sync/expire-promotions`; `POST /internal/sync/image-renditions`; `POST /internal/sync/notify-health`; `POST /internal/sync/printify-availability`; `POST /internal/sync/printify-shipping`; `POST /internal/sync/promotion-rewards`; `POST /internal/sync/prune-visits`; `POST /internal/sync/purge-outbox`; `POST /internal/sync/recommendations`; `POST /internal/sync/reconcile-fulfillments`; `POST /internal/sync/reconcile-payments`; `POST /internal/sync/release-held-orders`; `POST /internal/sync/retire-event-products`; `POST /internal/sync/review-aggregates`; `POST /internal/sync/review-requests`; `POST /internal/sync/wishlist-digest`; `POST /internal/tasks/pull` |
+| `pull_unconfigured` | 503 | The server has no `TASK_PULL_SECRET`, so the scheduler routes are disabled. | `POST /internal/sync/abandon-carts`; `POST /internal/sync/bulk-payment-reminders`; `POST /internal/sync/cart-reminders`; `POST /internal/sync/expire-promotions`; `POST /internal/sync/image-renditions`; `POST /internal/sync/notify-health`; `POST /internal/sync/printify-availability`; `POST /internal/sync/printify-shipping`; `POST /internal/sync/promotion-rewards`; `POST /internal/sync/prune-visits`; `POST /internal/sync/purge-outbox`; `POST /internal/sync/recommendations`; `POST /internal/sync/reconcile-fulfillments`; `POST /internal/sync/reconcile-payments`; `POST /internal/sync/release-held-orders`; `POST /internal/sync/retire-event-products`; `POST /internal/sync/review-aggregates`; `POST /internal/sync/review-requests`; `POST /internal/sync/wishlist-digest`; `POST /internal/tasks/pull` |
 
 ## Changelog
+
+### 2026-11-10 (bulk payment reminders) NON-BREAKING
+
+**Added**
+- `POST /internal/sync/bulk-payment-reminders` (worker `sync.bulk_payment_reminders`, cron `40 17 * * *`): queues the one reminder email for each admin-created order unpaid after `BULK_PAYMENT_REMINDER_DAYS` days. The cron repo needs a matching job: see `docs/cron/jobs.json`.
 
 ### 2026-11-10 (retire event products) NON-BREAKING
 
@@ -1281,6 +1341,7 @@ crons 1:1, same run functions, inline execution.
 | `sync.purge_outbox` daily | `POST /internal/sync/purge-outbox` | `0 4 * * *` |
 | `sync.abandon_carts` daily | `POST /internal/sync/abandon-carts` | `30 4 * * *` |
 | `sync.retire_event_products` daily | `POST /internal/sync/retire-event-products` | `20 5 * * *` |
+| `sync.bulk_payment_reminders` daily | `POST /internal/sync/bulk-payment-reminders` | `40 17 * * *` |
 | `sync.expire_promotions` daily | `POST /internal/sync/expire-promotions` | `45 4 * * *` |
 | `sync.cart_reminders` every 30 min | `POST /internal/sync/cart-reminders` | `10,40 * * * *` |
 | `sync.wishlist_digest` hourly, acts only Saturday 10:00 to 15:59 UTC | `POST /internal/sync/wishlist-digest` (call hourly) | `20 10-15 * * 6` |

@@ -859,6 +859,15 @@ def bulk_retire_after_days() -> int:
     return _env_int("BULK_RETIRE_AFTER_DAYS", 7, 1, 90)
 
 
+def bulk_payment_reminder_days() -> int:
+    """Days an admin-created order may wait for its buyer's payment before the buyer gets the
+    one reminder email (default 3).
+
+    :return: The reminder delay in days.
+    """
+    return _env_int("BULK_PAYMENT_REMINDER_DAYS", 3, 1, 60)
+
+
 def shipping_quote_timeout_seconds() -> Decimal:
     """Timeout in seconds for requesting real-time shipping quotes from provider.
 

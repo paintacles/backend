@@ -445,7 +445,7 @@ Body: `application/json`
 | `reason` | string | Yes | Min length 10; Max length 1000 | What was received and how you know. Kept in the audit log. |
 | `confirmed` | boolean | Yes | - | Explicit second intent; must be true |
 | `method` | string | Yes | `bank_transfer`, `cash` or `other` | How the money arrived. |
-| `reference` | string | Yes | 3 to 120 characters | The transfer or receipt reference. |
+| `reference` | string | Yes | 3 to 120 characters, trimmed | The transfer or receipt reference. One reference pays one order: the same reference (any case) on a second order is refused with `409 offline_reference_reused`. |
 
 **Example**
 
@@ -510,6 +510,7 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 | `order_not_found` | 404 | null | - | No order with this id exists. |
 | `owner_required` | 403 | null | - | Only an owner can record an offline payment. |
 | `offline_payment_not_allowed` | 409 | null | `state` | The order is not an admin-created order waiting for payment, or a payment already exists (recording it twice never makes a second payment). |
+| `offline_reference_reused` | 409 | null | - | The reference already paid another order. |
 | `unconfirmed` | 422 | null | - | `confirmed` was not `true`, or the `reason` is too short. Unsafe actions need an explicit second intent. |
 | `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
 | `rate_limited` | 429 | null | `limit` | Too many requests |
@@ -1683,6 +1684,7 @@ Every route-specific code this domain returns, with the routes that can return i
 | `charge_not_refundable` | 409 | The provider no longer shows the charge as captured for the flagged amount (`meta.provider_status`: `failed`, `voided`, `not_found`, or `succeeded` with a different amount). Nothing was changed; if the money was already returned, close the review as handled externally. | `POST /admin/reviews/{review_id}/refund` |
 | `manual_refund_not_pending` | 409 | The transaction is not a manual refund that is still waiting to be sent (`meta.status`). | `POST /admin/refunds/{transaction_id}/manual-sent` |
 | `offline_payment_not_allowed` | 409 | The order is not an admin-created order waiting for payment, or a payment already exists (`meta.state`). | `POST /admin/orders/{order_id}/offline` |
+| `offline_reference_reused` | 409 | The reference already paid another order. | `POST /admin/orders/{order_id}/offline` |
 | `order_not_payable` | 409 | The order is missing, belongs to someone else, or is not awaiting payment. | `POST /orders/{order_id}/pay` |
 | `over_refund` | 409 | The amount exceeds what remains refundable on the payment. | `POST /admin/refund-requests/{request_id}/approve`; `POST /admin/{payment_id}/refunds`; `POST /{payment_id}/refund-requests` |
 | `payment_in_progress` | 409 | A charge attempt is already in flight for this order (or its outcome is unknown). | `POST /orders/{order_id}/pay` |
@@ -1710,6 +1712,7 @@ Every route-specific code this domain returns, with the routes that can return i
 
 - `POST /admin/orders/{order_id}/offline` and `POST /admin/refunds/{transaction_id}/manual-sent`, both owner only.
 - Payments with `provider` `offline`. Approving a refund on one calls no payment provider: see Behavior Notes.
+- Recording an offline payment emails every active owner (`admin_bulk_order_paid`, with the method, the reference and who recorded it), and a reference that already paid another order is refused with `409 offline_reference_reused`. The reference is trimmed.
 
 ### 2026-10-23 NON-BREAKING
 

@@ -23,6 +23,7 @@ from domains.fulfillment import repository as fulfillment_repo
 from domains.fulfillment.adapters import registry as adapter_registry
 from domains.ops import service as ops_service
 from domains.orders import repository as orders_repo
+from domains.orders import service as orders_service
 from domains.orders.models import (
     CartItem,
     Order,
@@ -213,6 +214,18 @@ async def retire_event_products(db: AsyncSession, now: datetime | None = None) -
                         order.id,
                         cleared=cleared,
                     )
+                    contact = await orders_service.customer_contact(db, order.customer_id)
+                    if contact is not None:
+                        from workers import dispatch
+
+                        # After the deletion, not before: it is a report, never a promise.
+                        await dispatch.enqueue_bulk_design_deleted(
+                            db,
+                            order_id=order.id,
+                            order_number=order.order_number,
+                            to_email=contact[0],
+                            to_name=contact[1],
+                        )
                     stats["retired"] += 1
         except ProviderError as exc:
             # The provider did not answer (or refused): nothing was deleted here for this

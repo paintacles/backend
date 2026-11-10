@@ -86,6 +86,7 @@ only a clock: it knows when each route is due and calls it. All the real work ha
 | `recommendations` | Catalog | at :07 and :37 | Medium | "You may also like" and trending go stale. |
 | `promotion-rewards` | Customer messages | at :03, :18, :33, :48 | Medium | Promotion emails, loyalty coupons and lapsed order holds are delayed. |
 | `cart-reminders` | Customer messages | at :10 and :40 | Low | Customers stop getting the one cart reminder. |
+| `bulk-payment-reminders` | Customer messages | daily 17:40 | Low | Buyers of unpaid admin-created orders get no reminder. |
 | `notify-health` | Customer messages | hourly, at :05 | Medium | Failing email goes unnoticed. |
 | `abandon-carts` | Customer messages | daily 04:30 | Low | Carts are not marked abandoned, and the gift recipient addresses on them are kept. |
 | `review-requests` | Customer messages | daily 09:30 | Low | Review request emails are not sent. |
@@ -232,6 +233,15 @@ them.
   that plus 72 hours, queues the one reminder email (promotional opt-in only, no discount). At most
   100 carts a run; each cart is marked so it never gets a second reminder.
 - **Response:** `{"cart_reminders": n}`.
+
+#### `bulk-payment-reminders`
+- **What it does:** for each admin-created order (bulk or event order) still waiting for payment
+  `BULK_PAYMENT_REMINDER_DAYS` (3) days after it was made, with no payment in progress, queues the
+  one reminder email to its buyer with the same pay link. At most 100 orders a run; each order is
+  marked so it never gets a second reminder, even when its buyer cannot be mailed.
+- **Response:** `{"reminders": n, "skipped": n}`. `skipped` is orders paid or claimed by another run
+  in the meantime, buyers who cannot be mailed, and emails the send gate stopped.
+- **Worrying:** nothing urgent; a missed day is caught on the next run.
 
 #### `abandon-carts`
 - **What it does:** marks carts untouched for `CART_ABANDON_DAYS` (30) as abandoned. The items are

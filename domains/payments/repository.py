@@ -146,6 +146,23 @@ async def open_refund_ids(db: AsyncSession, older_than: datetime, limit: int) ->
     return list(result.scalars())
 
 
+async def offline_reference_used_elsewhere(
+    db: AsyncSession, stored_reference: str, order_id: UUID
+) -> bool:
+    """True when another order was already paid with this offline reference (compared without
+    regard to case, since people retype references)."""
+    found = await db.scalar(
+        select(Payment.id)
+        .where(
+            Payment.provider == "offline",
+            func.lower(Payment.provider_ref) == stored_reference.lower(),
+            Payment.order_id != order_id,
+        )
+        .limit(1)
+    )
+    return found is not None
+
+
 async def payment_id_for_txn(db: AsyncSession, txn_id: UUID) -> UUID | None:
     return await db.scalar(
         select(PaymentTransaction.payment_id).where(PaymentTransaction.id == txn_id)

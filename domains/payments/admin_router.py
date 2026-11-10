@@ -32,6 +32,7 @@ from domains.payments.errors import (
     ChargeNotRefundableError,
     ManualRefundNotPendingError,
     OfflinePaymentNotAllowedError,
+    OfflineReferenceReusedError,
     OrderNotPayableError,
     OverRefundError,
     PaymentNotFoundError,
@@ -286,6 +287,12 @@ async def record_offline_payment(
             "An offline payment can be recorded only on an admin-created order that is waiting "
             "for payment and has no payment in progress.",
             meta={"state": exc.state},
+        ) from exc
+    except OfflineReferenceReusedError as exc:
+        raise AppError(
+            status.HTTP_409_CONFLICT,
+            "offline_reference_reused",
+            "This reference already paid another order. Use the reference of this payment.",
         ) from exc
     return payment_view(payment)
 

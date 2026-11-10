@@ -30,6 +30,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.config import SUPPORTED_CURRENCIES
@@ -52,6 +53,7 @@ from domains.payments.errors import (
     ChargeNotRefundableError,
     ManualRefundNotPendingError,
     OfflinePaymentNotAllowedError,
+    OfflineReferenceReusedError,
     OrderNotPayableError,
     OverRefundError,
     PaymentInProgressError,
@@ -588,6 +590,38 @@ async def _post_confirm(
         (txn.raw or {}).get("intent") or {},
         (txn.raw or {}).get("payment_method") or {},
     )
+    if order.bulk_meta is not None and payment.provider != OFFLINE_PROVIDER:
+        await _notify_bulk_paid(db, order)
+
+
+async def _notify_bulk_paid(
+    db: AsyncSession,
+    order: Order,
+    *,
+    offline: dict | None = None,
+    recorded_by: str = "",
+) -> None:
+    """Tell the owners an admin-created order was paid. Never undoes the payment: a failure to
+    queue the alert is logged, and the order stays paid."""
+    from core.config import admin_base_url
+    from workers import dispatch
+
+    try:
+        async with db.begin_nested():
+            await dispatch.enqueue_admin_bulk_order_paid(
+                db,
+                order_id=order.id,
+                order_number=order.order_number,
+                total_minor=order.total_minor,
+                currency=order.currency,
+                link=f"{admin_base_url()}/orders/{order.id}",
+                offline=offline is not None,
+                method=str((offline or {}).get("method", "")),
+                reference=str((offline or {}).get("reference", "")),
+                recorded_by=recorded_by,
+            )
+    except SQLAlchemyError as exc:
+        log.warning("bulk paid alert not queued order=%s: %s", order.id, type(exc).__name__)
 
 
 async def _save_card_if_requested(
@@ -1238,6 +1272,13 @@ async def record_offline_payment(
     payment = await repository.get_payment_for_order(db, order.id, lock=True)
     if payment is not None and payment.status != PaymentStatus.FAILED:
         raise OfflinePaymentNotAllowedError(order.id, f"payment_{payment.status.value}")
+    reference = reference.strip()
+    # One transfer pays one order: the same reference on a second order is almost always a
+    # slip, and is how one real payment would be counted twice.
+    if await repository.offline_reference_used_elsewhere(
+        db, f"{OFFLINE_REF_PREFIX}{reference}", order.id
+    ):
+        raise OfflineReferenceReusedError(order.id)
     if payment is None:
         payment = Payment(
             order_id=order.id, amount_minor=order.total_minor, currency=order.currency
@@ -1270,6 +1311,7 @@ async def record_offline_payment(
     await repository.save(db, order)
     await orders_service.mark_paid(db, order.id, actor, payment.amount_minor)
     await _post_confirm(db, payment, txn, order, actor)
+    await _notify_bulk_paid(db, order, offline=recorded, recorded_by=admin.name or admin.email)
     await audit.record(
         db,
         admin,

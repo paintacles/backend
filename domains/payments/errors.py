@@ -174,6 +174,14 @@ class OfflinePaymentNotAllowedError(Exception):
         self.state = state
 
 
+class OfflineReferenceReusedError(Exception):
+    """The reference was already used to pay another order: one transfer pays one order."""
+
+    def __init__(self, order_id: UUID) -> None:
+        super().__init__(f"this reference already paid another order: {order_id}")
+        self.order_id = order_id
+
+
 class ManualRefundNotPendingError(Exception):
     """The transaction is not a manual refund still waiting for the owner to send the money."""
 

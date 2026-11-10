@@ -156,6 +156,7 @@ Admin order detail gains `kind` and `bulk`: `created_by`, `cost_unit_usd_minor` 
 - B23: cancellation is recorded as a CANCELLED order event, so the 7 day rule uses the first FULFILLED or CANCELLED event.
 - The retirement sweep also waits for a pending manual refund, a product that another open order or a cart uses, and a product that is no longer a draft.
 - B30 is done (2026-11-10, run by the developer with the shop's own token through the shipping calculator, which creates no order): see Evidence.
+- Round 3 (2026-11-10): the owners are emailed when an admin-created order is paid (`admin_bulk_order_paid`: by card, or recorded offline with the method, the reference and who recorded it, so a second owner can check the first). The buyer gets one reminder after `BULK_PAYMENT_REMINDER_DAYS` (3) days unpaid (`bulk_payment_reminder`, daily sweep `bulk-payment-reminders`, which needs a matching cron job) and one notice after the design is deleted (`bulk_design_deleted`). One offline reference can pay only one order.
 - Still open: task 75 (owner's sandbox run), the Postgres-only race test `tests/test_bulk_orders_concurrency_pg.py` (written, skipped without `PAINT_TEST_DB_URL`), and running the migration against Postgres (checked as offline SQL only).
 
 **Suggested slicing and done**
@@ -323,7 +324,7 @@ What it shows: the discount appears at exactly 20 units, the quote the API gives
 3. Confirm excluding bulk orders from recommendations (task 31).
 4. The tax estimate is `US:6,DEFAULT:6` from US observations only. Other destinations need the first real orders to calibrate it. Task 20 records `tax_charged`.
 5. Does the product discount follow the blueprint, as the owner believes, or the provider? B30 settled the shipping side (the provider, across blueprints, from 20 units, not for mugs). The product side shows only on a real order.
-6. Wording of the retention promise: the sweep deletes within about 7 days, but database backups age out later. The policy text should say custom designs are deleted from our systems after that time and that backups follow their own cycle, unless the owner prefers a different promise.
+6. Closed by the owner: the delay is 7 days (`BULK_RETIRE_AFTER_DAYS`) and the buyer is emailed once the deletion has happened (`bulk_design_deleted`). The first email promises the deletion and the last one reports it. Neither mentions backups.
 
 ## What in the code shaped the plan
 

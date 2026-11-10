@@ -72,7 +72,10 @@ async def _event_order(client, db, admin_headers, *, units: int = 20, pf_id: str
 async def _fulfilled(client, db, admin_headers, **kw):
     headers, created, pid, vid = await _event_order(client, db, admin_headers, **kw)
     r = await client.post(
-        f"{PAY}/orders/{created['id']}/offline", json=OFFLINE, headers=admin_headers
+        f"{PAY}/orders/{created['id']}/offline",
+        # One transfer pays one order, so each order gets its own reference.
+        json={**OFFLINE, "reference": f"TRF-{uuid.uuid4().hex[:10]}"},
+        headers=admin_headers,
     )
     assert r.status_code == 200, r.text[:300]
     oid = uuid.UUID(created["id"])
@@ -119,6 +122,30 @@ async def test_nothing_is_deleted_before_the_delay_and_everything_after(
     assert await db.scalar(
         select(AdminAuditLog.id).where(AdminAuditLog.action == "bulk_product_retired")
     )
+
+
+async def test_the_buyer_is_told_after_the_design_is_deleted_and_only_once(
+    client, db, admin_headers, printify
+):
+    from domains.ops.models import TaskOutbox
+
+    _, created, _, _ = await _fulfilled(client, db, admin_headers)
+    key = f"%order:{created['id']}:bulk-design-deleted"
+    assert (
+        await db.execute(select(TaskOutbox).where(TaskOutbox.dedupe_key.like(key)))
+    ).first() is None
+    await bulk_retention.retire_event_products(db, _after(6))
+    assert (
+        await db.execute(select(TaskOutbox).where(TaskOutbox.dedupe_key.like(key)))
+    ).first() is None
+    await bulk_retention.retire_event_products(db, _after(8))
+    await bulk_retention.retire_event_products(db, _after(9))
+    (mail,) = (
+        await db.execute(select(TaskOutbox).where(TaskOutbox.dedupe_key.like(key)))
+    ).scalars()
+    text = mail.payload["text"]
+    assert "has been deleted" in mail.payload["subject"] and "7 days after" in text
+    assert "printify" not in text.lower() and "print on demand" not in text.lower()
 
 
 async def test_a_second_run_changes_nothing(client, db, admin_headers, printify):

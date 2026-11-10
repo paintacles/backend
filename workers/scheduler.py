@@ -44,6 +44,9 @@ async def main() -> None:
     # cancelled. Daily is enough for a delay counted in days.
     # Serverless mirror: POST /internal/sync/retire-event-products.
     await sync.retire_event_products.schedule_by_cron(source, "20 5 * * *")
+    # Buyers of unpaid admin-created orders get one reminder after BULK_PAYMENT_REMINDER_DAYS.
+    # Daily, in the buyer's daytime. Serverless mirror: POST /internal/sync/bulk-payment-reminders.
+    await sync.bulk_payment_reminders.schedule_by_cron(source, "40 17 * * *")
     # Carts nobody has touched for CART_ABANDON_DAYS are marked abandoned (items kept, gift dropped).
     # Serverless mirror: POST /internal/sync/abandon-carts.
     await sync.abandon_carts.schedule_by_cron(source, "30 4 * * *")

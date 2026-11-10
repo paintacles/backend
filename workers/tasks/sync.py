@@ -587,6 +587,34 @@ retire_event_products = broker.task(task_name="sync.retire_event_products")(
 )
 
 
+async def run_bulk_payment_reminders(db: AsyncSession) -> dict:
+    """Queue the one reminder for each admin-created order its buyer has not paid for
+    `BULK_PAYMENT_REMINDER_DAYS`. Bounded, idempotent, flushes only; the caller owns the commit."""
+    from domains.orders import bulk_reminders
+
+    return await bulk_reminders.run(db, datetime.now(UTC))
+
+
+async def run_bulk_payment_reminders_wrapper() -> dict:
+    async with async_session_factory() as session:
+        try:
+            report = await run_bulk_payment_reminders(session)
+            await session.commit()
+            return report
+        except Exception as exc:
+            await session.rollback()
+            await ops_service.record_failure(
+                session, "sync.bulk_payment_reminders", "sweep", f"{type(exc).__name__}: {exc}", {}
+            )
+            await session.commit()
+            raise
+
+
+bulk_payment_reminders = broker.task(task_name="sync.bulk_payment_reminders")(
+    run_bulk_payment_reminders_wrapper
+)
+
+
 async def run_cart_reminders(db: AsyncSession) -> dict:
     """Queue the one reminder for each cart left alone for `CART_REMINDER_HOURS`. Bounded,
     idempotent, flushes only; the caller owns the commit."""

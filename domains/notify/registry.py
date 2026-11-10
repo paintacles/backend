@@ -52,6 +52,11 @@ TEMPLATE_META: dict[str, TemplateMeta] = {
     "bulk_order_ready": TemplateMeta(
         CUSTOMER, ORDER_MONEY, True, {**_NAME, **_LINK, "retire_days": 7}
     ),
+    # One reminder when the buyer has not paid an admin-created order: the money trail, so
+    # mandatory, and sent to nobody who did not already get the order from us.
+    "bulk_payment_reminder": TemplateMeta(CUSTOMER, ORDER_MONEY, True, {**_NAME, **_LINK}),
+    # Sent once the event product and the design files of the order are gone.
+    "bulk_design_deleted": TemplateMeta(CUSTOMER, ORDER_UPDATES, True, {**_NAME, "retire_days": 7}),
     "order_shipped": TemplateMeta(
         CUSTOMER,
         ORDER_UPDATES,
@@ -149,6 +154,23 @@ TEMPLATE_META: dict[str, TemplateMeta] = {
             "amount": "",
             "original_method": "",
             "original_reference": "",
+            **_LINK,
+        },
+    ),
+    # An admin-created order was paid by the buyer's card, or an owner recorded money received
+    # outside the card processor. The second is also the check on the first owner's word.
+    "admin_bulk_order_paid": TemplateMeta(
+        STAFF,
+        ADMIN,
+        True,
+        {
+            **_NAME,
+            "order_number": "",
+            "total": "",
+            "offline": False,
+            "method": "",
+            "reference": "",
+            "recorded_by": "",
             **_LINK,
         },
     ),

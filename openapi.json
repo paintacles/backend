@@ -15123,6 +15123,58 @@
         }
       }
     },
+    "/internal/sync/bulk-payment-reminders": {
+      "post": {
+        "tags": [
+          "internal"
+        ],
+        "summary": "Pull Bulk Payment Reminders",
+        "description": "Serverless mirror of the daily sweep that reminds buyers of unpaid admin-created orders.",
+        "operationId": "pull_bulk_payment_reminders_internal_sync_bulk_payment_reminders_post",
+        "parameters": [
+          {
+            "name": "X-Task-Secret",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Task-Secret"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Pull Bulk Payment Reminders Internal Sync Bulk Payment Reminders Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/internal/sync/expire-promotions": {
       "post": {
         "tags": [

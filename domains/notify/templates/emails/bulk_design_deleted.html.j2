@@ -1,0 +1,9 @@
+{% extends "layouts/message.html.j2" %}
+{% import "macros/ui.html.j2" as ui with context %}
+{% set eyebrow = "Your order" %}
+{% set heading = "Your custom design has been deleted" %}
+{% block body %}
+{% call ui.paragraph() %}Hi {{ name }},{% endcall %}
+{% call ui.paragraph() %}As we told you when we set up order {{ order_number }}, we have deleted the custom design we made for it, {{ retire_days }} days after the order was delivered or cancelled.{% endcall %}
+{% call ui.paragraph() %}The order itself stays in your account, with its items, quantities and prices.{% endcall %}
+{% endblock %}

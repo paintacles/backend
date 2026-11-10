@@ -1,0 +1,15 @@
+{% extends "layouts/message.html.j2" %}
+{% import "macros/ui.html.j2" as ui with context %}
+{% set eyebrow = "Admin console" %}
+{% set heading = "A bulk order was marked paid offline" if offline else "A bulk order was paid" %}
+{% set action_label = "Open in admin console" %}
+{% set action_url = link | safe_url %}
+{% block body %}
+{% call ui.paragraph() %}Hi {{ name }},{% endcall %}
+{% if offline %}
+{% call ui.paragraph() %}Order <strong>{{ order_number }}</strong> ({{ total }}) was marked as paid outside the card processor by {{ recorded_by }}. If you do not recognise this payment, open the order and check it.{% endcall %}
+{% call ui.meta() %}Paid by {{ method }}, reference {{ reference }}{% endcall %}
+{% else %}
+{% call ui.paragraph() %}The buyer paid order <strong>{{ order_number }}</strong> ({{ total }}) by card. It goes to production once the hold ends.{% endcall %}
+{% endif %}
+{% endblock %}
