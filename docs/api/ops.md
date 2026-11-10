@@ -609,6 +609,63 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 | `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
 | `rate_limited` | 429 | null | `limit` | Too many requests |
 
+### POST /internal/sync/retire-event-products
+
+Deletes the event product of each admin-created order, here and at the print provider, and empties the design file addresses stored for the order's lines, once the order has been fulfilled or cancelled for `BULK_RETIRE_AFTER_DAYS` (7) days. The order itself stays: its item titles, SKUs, quantities and prices are the record of the sale. An order with an open refund request or a refund still in flight, a product another unfinished order or a cart still uses, and a product that is no longer a draft are left for a later run.
+
+**Access:** Scheduler call, authenticated by the `X-Task-Secret` header  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Headers:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `X-Task-Secret` | string | Yes | - | The shared secret `TASK_PULL_SECRET`. Missing or wrong is `401 bad_task_secret`; when the server has none configured the routes answer `503 pull_unconfigured`. |
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "retired": 2,
+  "waiting": 1,
+  "failed": 0
+}
+```
+
+The sweep report (schedule `20 5 * * *`; worker-mode equivalent `sync.retire_event_products`). At most 10 orders are handled a run, oldest first, and running it again changes nothing for an order already retired:
+
+| Field | Type | Notes |
+|---|---|---|
+| `retired` | integer | Orders whose event product and design file addresses were deleted. |
+| `waiting` | integer | Orders held back (open refund, product still in use or no longer a draft); tried again next run. |
+| `failed` | integer | Orders where the print provider did not answer; nothing was deleted for them and the next run tries again. Listed under dead letters as `bulk.retire_product`. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | The `X-Task-Secret` header is missing or wrong |
+| `422` | Request validation failed (`validation_error`) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+| `503` | The server has no `TASK_PULL_SECRET`, so the scheduler routes are disabled |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `bad_task_secret` | 401 | null | - | The `X-Task-Secret` header is missing or wrong. |
+| `pull_unconfigured` | 503 | null | - | The server has no `TASK_PULL_SECRET`, so the scheduler routes are disabled. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
 ### POST /internal/sync/abandon-carts
 
 Marks active carts that nobody has touched for `CART_ABANDON_DAYS` as abandoned. Their items are kept; their gift details are dropped. An idle cart with no items stays active but loses its gift details too.
@@ -1161,10 +1218,15 @@ Every route-specific code this domain returns, with the routes that can return i
 
 | Code | HTTP | When | Routes |
 |---|---|---|---|
-| `bad_task_secret` | 401 | The `X-Task-Secret` header is missing or wrong. | `POST /internal/sync/abandon-carts`; `POST /internal/sync/cart-reminders`; `POST /internal/sync/expire-promotions`; `POST /internal/sync/image-renditions`; `POST /internal/sync/notify-health`; `POST /internal/sync/printify-availability`; `POST /internal/sync/printify-shipping`; `POST /internal/sync/promotion-rewards`; `POST /internal/sync/prune-visits`; `POST /internal/sync/purge-outbox`; `POST /internal/sync/recommendations`; `POST /internal/sync/reconcile-fulfillments`; `POST /internal/sync/reconcile-payments`; `POST /internal/sync/release-held-orders`; `POST /internal/sync/review-aggregates`; `POST /internal/sync/review-requests`; `POST /internal/sync/wishlist-digest`; `POST /internal/tasks/pull` |
-| `pull_unconfigured` | 503 | The server has no `TASK_PULL_SECRET`, so the scheduler routes are disabled. | `POST /internal/sync/abandon-carts`; `POST /internal/sync/cart-reminders`; `POST /internal/sync/expire-promotions`; `POST /internal/sync/image-renditions`; `POST /internal/sync/notify-health`; `POST /internal/sync/printify-availability`; `POST /internal/sync/printify-shipping`; `POST /internal/sync/promotion-rewards`; `POST /internal/sync/prune-visits`; `POST /internal/sync/purge-outbox`; `POST /internal/sync/recommendations`; `POST /internal/sync/reconcile-fulfillments`; `POST /internal/sync/reconcile-payments`; `POST /internal/sync/release-held-orders`; `POST /internal/sync/review-aggregates`; `POST /internal/sync/review-requests`; `POST /internal/sync/wishlist-digest`; `POST /internal/tasks/pull` |
+| `bad_task_secret` | 401 | The `X-Task-Secret` header is missing or wrong. | `POST /internal/sync/abandon-carts`; `POST /internal/sync/cart-reminders`; `POST /internal/sync/expire-promotions`; `POST /internal/sync/image-renditions`; `POST /internal/sync/notify-health`; `POST /internal/sync/printify-availability`; `POST /internal/sync/printify-shipping`; `POST /internal/sync/promotion-rewards`; `POST /internal/sync/prune-visits`; `POST /internal/sync/purge-outbox`; `POST /internal/sync/recommendations`; `POST /internal/sync/reconcile-fulfillments`; `POST /internal/sync/reconcile-payments`; `POST /internal/sync/release-held-orders`; `POST /internal/sync/retire-event-products`; `POST /internal/sync/review-aggregates`; `POST /internal/sync/review-requests`; `POST /internal/sync/wishlist-digest`; `POST /internal/tasks/pull` |
+| `pull_unconfigured` | 503 | The server has no `TASK_PULL_SECRET`, so the scheduler routes are disabled. | `POST /internal/sync/abandon-carts`; `POST /internal/sync/cart-reminders`; `POST /internal/sync/expire-promotions`; `POST /internal/sync/image-renditions`; `POST /internal/sync/notify-health`; `POST /internal/sync/printify-availability`; `POST /internal/sync/printify-shipping`; `POST /internal/sync/promotion-rewards`; `POST /internal/sync/prune-visits`; `POST /internal/sync/purge-outbox`; `POST /internal/sync/recommendations`; `POST /internal/sync/reconcile-fulfillments`; `POST /internal/sync/reconcile-payments`; `POST /internal/sync/release-held-orders`; `POST /internal/sync/retire-event-products`; `POST /internal/sync/review-aggregates`; `POST /internal/sync/review-requests`; `POST /internal/sync/wishlist-digest`; `POST /internal/tasks/pull` |
 
 ## Changelog
+
+### 2026-11-10 (retire event products) NON-BREAKING
+
+**Added**
+- `POST /internal/sync/retire-event-products` (worker `sync.retire_event_products`, cron `20 5 * * *`): deletes the event product and stored design file addresses of admin-created orders `BULK_RETIRE_AFTER_DAYS` days after they are fulfilled or cancelled. The cron repo needs a matching job: see `docs/cron/jobs.json`.
 
 ### 2026-10-23 NON-BREAKING
 
@@ -1218,6 +1280,7 @@ crons 1:1, same run functions, inline execution.
 | `sync.printify_shipping` daily | `POST /internal/sync/printify-shipping` | `0 3 * * *` |
 | `sync.purge_outbox` daily | `POST /internal/sync/purge-outbox` | `0 4 * * *` |
 | `sync.abandon_carts` daily | `POST /internal/sync/abandon-carts` | `30 4 * * *` |
+| `sync.retire_event_products` daily | `POST /internal/sync/retire-event-products` | `20 5 * * *` |
 | `sync.expire_promotions` daily | `POST /internal/sync/expire-promotions` | `45 4 * * *` |
 | `sync.cart_reminders` every 30 min | `POST /internal/sync/cart-reminders` | `10,40 * * * *` |
 | `sync.wishlist_digest` hourly, acts only Saturday 10:00 to 15:59 UTC | `POST /internal/sync/wishlist-digest` (call hourly) | `20 10-15 * * 6` |

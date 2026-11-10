@@ -423,6 +423,195 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 | `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
 | `rate_limited` | 429 | null | `limit` | Too many requests |
 
+### POST /admin/orders/{order_id}/offline
+
+Record money received outside the card processor (a bank transfer, cash) for an admin-created order that is waiting for payment. The order is paid exactly as after a card payment: the production hold starts, the invoice is issued and the buyer is told. The amount is always the order total.
+
+**Access:** Admin Bearer token with the owner role  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Path parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `order_id` | UUID string | Yes | - | The admin-created order. |
+
+Body: `application/json`
+
+| Field | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `reason` | string | Yes | Min length 10; Max length 1000 | What was received and how you know. Kept in the audit log. |
+| `confirmed` | boolean | Yes | - | Explicit second intent; must be true |
+| `method` | string | Yes | `bank_transfer`, `cash` or `other` | How the money arrived. |
+| `reference` | string | Yes | 3 to 120 characters | The transfer or receipt reference. |
+
+**Example**
+
+```json
+{
+  "reason": "Bank transfer arrived in the account",
+  "confirmed": true,
+  "method": "bank_transfer",
+  "reference": "TRF-88231"
+}
+```
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "id": "550e8400-e29b-41d4-a716-446655440000",
+  "status": "confirmed",
+  "amount_minor": 52424,
+  "currency": "USD",
+  "provider": "offline",
+  "provider_ref": "TRF-88231",
+  "failure_code": null,
+  "created_at": "2026-11-10T12:00:00Z",
+  "manual_refunds": []
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | UUID string | Stable identifier of the payment. |
+| `status` | string | `pending`, `requires_action`, `confirmed`, `failed`, `refunded` or `partially_refunded`. |
+| `amount_minor` | integer | Amount in minor currency units (cents). |
+| `currency` | string | ISO 4217 currency code. |
+| `provider` | string | `offline` for a payment an owner recorded, otherwise the gateway name. |
+| `provider_ref` | string \| null | The reference given when the payment was recorded (offline), or the gateway's charge reference. |
+| `failure_code` | string \| null | Short machine code when the payment failed, else null. |
+| `created_at` | ISO 8601 UTC string | UTC timestamp. |
+| `manual_refunds[]` | array of object | Refunds on an offline payment that the owner sends by hand: `id` (the refund transaction), `amount_minor`, `status` (`pending` until confirmed, then `succeeded`) and `created_at`. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin is not an owner (`owner_required`) |
+| `404` | No order with this id exists |
+| `409` | The order is not an admin-created order waiting for payment, or a payment (other than a failed card attempt) already exists |
+| `422` | `confirmed` was not `true`, or a field failed validation |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `order_not_found` | 404 | null | - | No order with this id exists. |
+| `owner_required` | 403 | null | - | Only an owner can record an offline payment. |
+| `offline_payment_not_allowed` | 409 | null | `state` | The order is not an admin-created order waiting for payment, or a payment already exists (recording it twice never makes a second payment). |
+| `unconfirmed` | 422 | null | - | `confirmed` was not `true`, or the `reason` is too short. Unsafe actions need an explicit second intent. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### POST /admin/refunds/{transaction_id}/manual-sent
+
+Confirm that you sent the money for a refund on an offline payment. Only now does the payment read as refunded: the payment status, the order status and the credit note change exactly as they do when a card refund settles.
+
+**Access:** Admin Bearer token with the owner role  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Path parameters:
+
+| Name | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `transaction_id` | UUID string | Yes | - | The refund transaction, from `payments[].manual_refunds[].id` of the admin order detail. |
+
+Body: `application/json`
+
+| Field | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `reason` | string | Yes | Min length 10; Max length 1000 | What you sent and how. Kept in the audit log. |
+| `confirmed` | boolean | Yes | - | Explicit second intent; must be true |
+| `method` | string | Yes | `bank_transfer`, `cash` or `other` | How you returned the money. |
+| `reference` | string | Yes | 3 to 120 characters | The transfer or receipt reference. |
+
+**Example**
+
+```json
+{
+  "reason": "Sent the money back by bank transfer",
+  "confirmed": true,
+  "method": "bank_transfer",
+  "reference": "OUT-5521"
+}
+```
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "id": "550e8400-e29b-41d4-a716-446655440000",
+  "status": "refunded",
+  "amount_minor": 52424,
+  "currency": "USD",
+  "provider": "offline",
+  "provider_ref": "TRF-88231",
+  "failure_code": null,
+  "created_at": "2026-11-10T12:00:00Z",
+  "manual_refunds": [
+    {
+      "id": "550e8400-e29b-41d4-a716-446655440001",
+      "amount_minor": 52424,
+      "status": "succeeded",
+      "created_at": "2026-11-10T13:00:00Z"
+    }
+  ]
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | UUID string | Stable identifier of the payment. |
+| `status` | string | `pending`, `requires_action`, `confirmed`, `failed`, `refunded` or `partially_refunded`. |
+| `amount_minor` | integer | Amount in minor currency units (cents). |
+| `currency` | string | ISO 4217 currency code. |
+| `provider` | string | `offline` for a payment an owner recorded, otherwise the gateway name. |
+| `provider_ref` | string \| null | The reference given when the payment was recorded (offline), or the gateway's charge reference. |
+| `failure_code` | string \| null | Short machine code when the payment failed, else null. |
+| `created_at` | ISO 8601 UTC string | UTC timestamp. |
+| `manual_refunds[]` | array of object | Refunds on an offline payment that the owner sends by hand: `id` (the refund transaction), `amount_minor`, `status` (`pending` until confirmed, then `succeeded`) and `created_at`. |
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin is not an owner (`owner_required`) |
+| `404` | No refund with this id exists |
+| `409` | The transaction is not a manual refund that is still waiting to be sent (it was already confirmed, or it is a card refund) |
+| `422` | `confirmed` was not `true`, or a field failed validation |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `refund_not_found` | 404 | null | - | No refund transaction with this id exists. |
+| `owner_required` | 403 | null | - | Only an owner can confirm a manual refund. |
+| `manual_refund_not_pending` | 409 | null | `status` | The transaction is not a manual refund that is still waiting to be sent. |
+| `unconfirmed` | 422 | null | - | `confirmed` was not `true`, or the `reason` is too short. Unsafe actions need an explicit second intent. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
 ### GET /admin/reviews
 
 Query `status` (default `open`; `refunding`, `refunded`, `closed_external`), `kind` (`mismatch`, `duplicate`), `page`, `page_size`.
@@ -1485,11 +1674,15 @@ Every route-specific code this domain returns, with the routes that can return i
 | Code | HTTP | When | Routes |
 |---|---|---|---|
 | `card_not_found` | 404 | Unknown, deleted, expired or foreign card. | `POST /orders/{order_id}/pay` |
+| `order_not_found` | 404 | No order with this id exists. | `POST /admin/orders/{order_id}/offline` |
+| `refund_not_found` | 404 | No refund transaction with this id exists. | `POST /admin/refunds/{transaction_id}/manual-sent` |
 | `payment_not_found` | 404 | No payment with this id exists, or it belongs to another customer. | `GET /orders/{order_id}`; `GET /{payment_id}/refund-requests`; `GET /{payment_id}/transactions`; `POST /admin/{payment_id}/refunds`; `POST /{payment_id}/authorize`; `POST /{payment_id}/refund-requests` |
 | `refund_request_not_found` | 404 | No refund request with this id exists. | `POST /admin/refund-requests/{request_id}/approve`; `POST /admin/refund-requests/{request_id}/reject`; `POST /{payment_id}/refund-requests/{request_id}/cancel` |
 | `review_not_found` | 404 | No review with this id exists. | `GET /admin/reviews/{review_id}`; `POST /admin/reviews/{review_id}/close-external`; `POST /admin/reviews/{review_id}/refund` |
 | `authorization_type_mismatch` | 409 | The submitted authorization type is not what the provider asked for. | `POST /{payment_id}/authorize` |
 | `charge_not_refundable` | 409 | The provider no longer shows the charge as captured for the flagged amount (`meta.provider_status`: `failed`, `voided`, `not_found`, or `succeeded` with a different amount). Nothing was changed; if the money was already returned, close the review as handled externally. | `POST /admin/reviews/{review_id}/refund` |
+| `manual_refund_not_pending` | 409 | The transaction is not a manual refund that is still waiting to be sent (`meta.status`). | `POST /admin/refunds/{transaction_id}/manual-sent` |
+| `offline_payment_not_allowed` | 409 | The order is not an admin-created order waiting for payment, or a payment already exists (`meta.state`). | `POST /admin/orders/{order_id}/offline` |
 | `order_not_payable` | 409 | The order is missing, belongs to someone else, or is not awaiting payment. | `POST /orders/{order_id}/pay` |
 | `over_refund` | 409 | The amount exceeds what remains refundable on the payment. | `POST /admin/refund-requests/{request_id}/approve`; `POST /admin/{payment_id}/refunds`; `POST /{payment_id}/refund-requests` |
 | `payment_in_progress` | 409 | A charge attempt is already in flight for this order (or its outcome is unknown). | `POST /orders/{order_id}/pay` |
@@ -1503,13 +1696,20 @@ Every route-specific code this domain returns, with the routes that can return i
 | `too_many_attempts` | 409 | The attempt limit: 5 charge attempts per order on pay, 6 PIN/OTP/AVS submissions per attempt on authorize. `meta` is empty and no wait applies, so do not count down. Tell the customer it cannot be completed and let them cancel the order and check out again. | `POST /orders/{order_id}/pay`; `POST /{payment_id}/authorize` |
 | `too_many_refund_requests` | 409 | The payment already has the maximum number of refund requests. | `POST /admin/{payment_id}/refunds`; `POST /{payment_id}/refund-requests` |
 | `authorization_rejected` | 422 | The provider refused the submitted PIN/OTP/AVS. | `POST /{payment_id}/authorize` |
-| `unconfirmed` | 422 | `confirmed` was not `true`, or the `reason` is too short. Unsafe actions need an explicit second intent. | `POST /admin/refund-requests/{request_id}/approve`; `POST /admin/refund-requests/{request_id}/reject`; `POST /admin/reviews/{review_id}/close-external`; `POST /admin/reviews/{review_id}/refund`; `POST /admin/{payment_id}/refunds` |
+| `unconfirmed` | 422 | `confirmed` was not `true`, or the `reason` is too short. Unsafe actions need an explicit second intent. | `POST /admin/orders/{order_id}/offline`; `POST /admin/refund-requests/{request_id}/approve`; `POST /admin/refund-requests/{request_id}/reject`; `POST /admin/refunds/{transaction_id}/manual-sent`; `POST /admin/reviews/{review_id}/close-external`; `POST /admin/reviews/{review_id}/refund`; `POST /admin/{payment_id}/refunds` |
 | `unsupported_currency` | 422 | The currency is not one of the supported display currencies (see `GET /api/v1/meta/currencies`). | `POST /orders/{order_id}/pay` |
-| `validation_error` | 422 | A field failed validation. | `POST /admin/reviews/{review_id}/refund`; `POST /orders/{order_id}/pay` |
+| `validation_error` | 422 | A field failed validation. | `POST /admin/orders/{order_id}/offline`; `POST /admin/refunds/{transaction_id}/manual-sent`; `POST /admin/reviews/{review_id}/refund`; `POST /orders/{order_id}/pay` |
 | `rate_limited` | 429 | Slow down | `POST /orders/{order_id}/pay` |
 | `payment_provider_unavailable` | 503 | The provider did not answer. Nothing was changed; try again shortly. | `POST /admin/refund-requests/{request_id}/approve`; `POST /admin/reviews/{review_id}/refund`; `POST /admin/{payment_id}/refunds`; `POST /orders/{order_id}/pay`; `POST /{payment_id}/authorize` |
 
 ## Changelog
+
+### 2026-11-10 (offline payments and manual refunds) NON-BREAKING
+
+**Added**
+
+- `POST /admin/orders/{order_id}/offline` and `POST /admin/refunds/{transaction_id}/manual-sent`, both owner only.
+- Payments with `provider` `offline`. Approving a refund on one calls no payment provider: see Behavior Notes.
 
 ### 2026-10-23 NON-BREAKING
 
@@ -1604,6 +1804,8 @@ Rules and background that sit behind the routes above. The route sections are th
 Base `/api/v1/payments/admin`. Admin token required (`403 forbidden_role` for customers). Every decision needs `reason` (10 to 1000 chars) AND `confirmed: true`, and writes an order event naming the admin. Decisions are final: a request is decided once.
 
 **Two actions need an owner**, because neither has a customer request or a second person's evidence behind it: `POST /admin/{payment_id}/refunds` (a direct refund) and `POST /admin/reviews/{review_id}/close-external` (attesting a flagged charge was dealt with outside Paintacles). Any other admin gets `403 owner_required`. Approving or rejecting a customer's request and refunding a flagged charge through the provider stay open to every admin. The admin UI should show those two actions to owners only.
+
+**Offline payments and manual refunds.** An owner can record money received outside the card processor for an admin-created order (`POST /admin/orders/{order_id}/offline`). It creates a confirmed payment with `provider` `offline` and no card provider is ever contacted for it, not to charge, not to look it up and not to refund. Approving a refund request (or refunding directly) on such a payment records the decision and emails the staff, but calls no provider: the refund transaction stays `pending` (flagged `manual`, shown under `payments[].manual_refunds` on the admin order detail) and its amount stays reserved against the refund cap. The owner sends the money by hand and confirms it with `POST /admin/refunds/{transaction_id}/manual-sent`; only then does the payment read as `refunded` (or `partially_refunded`), the order become `refunded` and the credit note get issued. The customer's decision email for such a refund says the owner will send the money directly and never mentions a card.
 
 **Free text is untrusted.** `note` (written by a customer), `reason` and `decision_reason` (written by admins), and `requested_by` / `decided_by` are plain text. They are stored and returned as typed, never sanitized or rendered by the API, so the admin UI must escape them when it displays them (render as text, never as HTML).
 

@@ -40,7 +40,11 @@ _END_EVENTS = (OrderEventKind.FULFILLED, OrderEventKind.CANCELLED)
 def settled_at(order: Order) -> datetime | None:
     """When the order reached its end: the first FULFILLED event (as the rewards walk does) or
     its CANCELLED event. None while it is still in progress. `order.events` must be loaded."""
-    times = [e.created_at for e in order.events if e.kind in _END_EVENTS]
+    times = [
+        e.created_at if e.created_at.tzinfo else e.created_at.replace(tzinfo=UTC)
+        for e in order.events
+        if e.kind in _END_EVENTS
+    ]
     return min(times) if times else None
 
 

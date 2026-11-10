@@ -1839,6 +1839,8 @@ Body: `application/json`
 | `shipping_address` | object | The delivery address frozen at checkout; `phone` is included for the order's own customer. |
 | `price_breakdown` | object | How the total was computed, frozen at checkout (`subtotal_minor`, `discount_minor`, `shipping_minor`, `shipping_rule`, `tax_minor`, `tax_rule`, `total_minor`, `currency`, `fx`). |
 | `fulfillment_release_at` | ISO 8601 UTC string \| null | UTC time the production hold ends and the order goes to print; the last moment to cancel for an automatic refund. Null while unpaid. |
+| `kind` | string | `standard`, or `bulk` for an order the shop set up for you with 20 or more units. |
+| `bulk` | object \| null | Only on a `bulk` order that cost less than the same items at regular prices: `regular_subtotal_minor` (the items at regular prices, in the order's currency) and `you_save_minor` (the difference). Null otherwise. Cost, shipping, supplier and everything else about how the price was set are never returned. |
 | `gift` | object | The gift details. Present on every cart and order; `is_gift` is false when it is not a gift. |
 | `gift.is_gift` | boolean | Whether the order is a gift. |
 | `gift.message` | string \| null | The card message, at most 200 characters, cleaned of control characters. May contain line breaks. |
@@ -2024,6 +2026,8 @@ This route returns a page of results. Send `page` (1-indexed) and `page_size` (d
 | `items[].shipping_address` | object | The delivery address frozen at checkout; `phone` is included for the order's own customer. |
 | `items[].price_breakdown` | object | How the total was computed, frozen at checkout (`subtotal_minor`, `discount_minor`, `shipping_minor`, `shipping_rule`, `tax_minor`, `tax_rule`, `total_minor`, `currency`, `fx`). |
 | `items[].fulfillment_release_at` | ISO 8601 UTC string \| null | UTC time the production hold ends and the order goes to print; the last moment to cancel for an automatic refund. Null while unpaid. |
+| `items[].kind` | string | `standard`, or `bulk` for an order the shop set up for you with 20 or more units. |
+| `items[].bulk` | object \| null | Only on a `bulk` order that cost less than the same items at regular prices: `regular_subtotal_minor` (the items at regular prices, in the order's currency) and `you_save_minor` (the difference). Null otherwise. Cost, shipping, supplier and everything else about how the price was set are never returned. |
 | `items[].gift` | object | The gift details. Present on every cart and order; `is_gift` is false when it is not a gift. |
 | `items[].gift.is_gift` | boolean | Whether the order is a gift. |
 | `items[].gift.message` | string \| null | The card message, at most 200 characters, cleaned of control characters. May contain line breaks. |
@@ -2182,6 +2186,8 @@ Path parameters:
 | `shipping_address` | object | The delivery address frozen at checkout; `phone` is included for the order's own customer. |
 | `price_breakdown` | object | How the total was computed, frozen at checkout (`subtotal_minor`, `discount_minor`, `shipping_minor`, `shipping_rule`, `tax_minor`, `tax_rule`, `total_minor`, `currency`, `fx`). |
 | `fulfillment_release_at` | ISO 8601 UTC string \| null | UTC time the production hold ends and the order goes to print; the last moment to cancel for an automatic refund. Null while unpaid. |
+| `kind` | string | `standard`, or `bulk` for an order the shop set up for you with 20 or more units. |
+| `bulk` | object \| null | Only on a `bulk` order that cost less than the same items at regular prices: `regular_subtotal_minor` (the items at regular prices, in the order's currency) and `you_save_minor` (the difference). Null otherwise. Cost, shipping, supplier and everything else about how the price was set are never returned. |
 | `gift` | object | The gift details. Present on every cart and order; `is_gift` is false when it is not a gift. |
 | `gift.is_gift` | boolean | Whether the order is a gift. |
 | `gift.message` | string \| null | The card message, at most 200 characters, cleaned of control characters. May contain line breaks. |
@@ -2338,6 +2344,8 @@ Path parameters:
 | `shipping_address` | object | The delivery address frozen at checkout; `phone` is included for the order's own customer. |
 | `price_breakdown` | object | How the total was computed, frozen at checkout (`subtotal_minor`, `discount_minor`, `shipping_minor`, `shipping_rule`, `tax_minor`, `tax_rule`, `total_minor`, `currency`, `fx`). |
 | `fulfillment_release_at` | ISO 8601 UTC string \| null | UTC time the production hold ends and the order goes to print; the last moment to cancel for an automatic refund. Null while unpaid. |
+| `kind` | string | `standard`, or `bulk` for an order the shop set up for you with 20 or more units. |
+| `bulk` | object \| null | Only on a `bulk` order that cost less than the same items at regular prices: `regular_subtotal_minor` (the items at regular prices, in the order's currency) and `you_save_minor` (the difference). Null otherwise. Cost, shipping, supplier and everything else about how the price was set are never returned. |
 | `gift` | object | The gift details. Present on every cart and order; `is_gift` is false when it is not a gift. |
 | `gift.is_gift` | boolean | Whether the order is a gift. |
 | `gift.message` | string \| null | The card message, at most 200 characters, cleaned of control characters. May contain line breaks. |
@@ -2454,6 +2462,12 @@ Every route-specific code this domain returns, with the routes that can return i
 | `shipping_unavailable` | 503 | Shipping cannot be priced right now (Printify unreachable and no recent rates). No order was created; retry shortly. | `POST /checkout`; `POST /quote` |
 
 ## Changelog
+
+### 2026-11-10 (bulk and event orders) NON-BREAKING
+
+**Added**
+
+- `kind` (`standard` or `bulk`) and `bulk` (`regular_subtotal_minor`, `you_save_minor`) on every order the API returns. Both are always safe to ignore: an order bought from a cart is `standard` with `bulk` null.
 
 ### 2026-10-23 (gift details do not outlive their use) NON-BREAKING
 
@@ -2578,6 +2592,10 @@ Every route-specific code this domain returns, with the routes that can return i
 ## Behavior Notes
 
 Rules and background that sit behind the routes above. The route sections are the contract; these notes explain why it behaves that way.
+
+### Orders the shop sets up for you
+
+The shop can create an order on a buyer's behalf for a gathering (a reunion, a team, an event). It appears in the buyer's own orders like any other, in `pending_payment`, and the buyer pays it at its normal order page (the storefront's `/orders/{order_id}`) while signed in as that customer. From 20 units it has `kind` `bulk`; `bulk.you_save_minor` is the saving against buying the same items one at a time at regular prices, shown only when positive. The products made for such an order are custom to it and are not kept: the product and the stored design files are deleted `BULK_RETIRE_AFTER_DAYS` (7) days after the order is fulfilled or cancelled. The order keeps its item titles, SKUs, quantities and prices, so it reads exactly the same afterwards; an item's `variant_id` may then be null.
 
 ### Introduction
 
