@@ -4,6 +4,7 @@ from datetime import date, timedelta
 
 import pytest
 
+from tests.category_support import make_category
 from tests.rewards_support import customer
 from tests.test_cart_quote_checkout import _product
 
@@ -230,17 +231,43 @@ CUSTOM = {
 
 
 @pytest.mark.asyncio
-async def test_customer_can_ask_for_a_design_that_is_not_in_the_catalog(client, admin_headers):
+async def test_customer_can_ask_for_a_design_that_is_not_in_the_catalog(client, admin_headers, db):
+    mugs = await make_category(db, "Mugs", ["mug"])
     h, _ = await shopper(client)
 
-    r = await client.post(f"{Q}/bulk", json={**CUSTOM, "product_kind": "t-shirts"}, headers=h)
+    r = await client.post(f"{Q}/bulk", json={**CUSTOM, "product_kind": mugs.handle}, headers=h)
 
     assert r.status_code == 201, r.text
     data = r.json()
     assert data["custom_design"] is True
-    assert data["product_kind"] == "t-shirts"
+    assert data["product_kind"] == mugs.handle
     assert data["product"]["id"] is None
+    # The title names the category, never the random part of its handle.
+    assert data["product"]["title"] == "Custom design (Mugs)"
     assert data["status"] == "pending"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["blankets-zzzzzz", "not-a-category"])
+async def test_a_kind_that_names_no_category_is_dropped_not_refused(client, admin_headers, kind):
+    h, _ = await shopper(client)
+
+    r = await client.post(f"{Q}/bulk", json={**CUSTOM, "product_kind": kind}, headers=h)
+
+    assert r.status_code == 201, r.text
+    assert r.json()["product_kind"] is None
+    assert r.json()["product"]["title"] == "Custom design"
+
+
+@pytest.mark.asyncio
+async def test_a_hidden_category_is_not_kept_as_a_kind(client, admin_headers, db):
+    hidden = await make_category(db, "Secret", [], visible=False)
+    h, _ = await shopper(client)
+
+    r = await client.post(f"{Q}/bulk", json={**CUSTOM, "product_kind": hidden.handle}, headers=h)
+
+    assert r.status_code == 201, r.text
+    assert r.json()["product_kind"] is None
 
 
 @pytest.mark.asyncio
@@ -344,11 +371,12 @@ async def test_open_custom_requests_are_capped_and_a_catalog_request_is_not_bloc
 
 
 @pytest.mark.asyncio
-async def test_a_custom_request_is_listed_for_the_customer(client, admin_headers):
+async def test_a_custom_request_is_listed_for_the_customer(client, admin_headers, db):
+    mugs = await make_category(db, "Mugs", ["mug"])
     h, _ = await shopper(client)
-    await client.post(f"{Q}/bulk", json={**CUSTOM, "product_kind": "mugs"}, headers=h)
+    await client.post(f"{Q}/bulk", json={**CUSTOM, "product_kind": mugs.handle}, headers=h)
 
     r = await client.get(f"{Q}/me", headers=h)
 
     (quote,) = r.json()["bulk"]
-    assert quote["custom_design"] is True and quote["product_kind"] == "mugs"
+    assert quote["custom_design"] is True and quote["product_kind"] == mugs.handle

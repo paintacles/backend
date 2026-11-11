@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from domains.admin import audit
 from domains.admin.models import Admin
+from domains.catalog import category_service
 from domains.catalog.models import Product, ProductStatus, Variant
 from domains.customers.models import Customer
 from domains.quotes import repository
@@ -146,14 +147,20 @@ async def create_bulk_quote(
             raise DeliveryDateTooSoonError(str(data.target_delivery_date))
 
     product_id: uuid.UUID | None
+    custom_kind: str | None = None
     if data.custom_design:
         # 3-4. A custom design has no product to look up and no pending request to collide with.
         # The cap keeps one customer from filling the review queue with ideas.
         if await repository.count_pending_custom_bulk(db, customer_id) >= CUSTOM_OPEN_LIMIT:
             raise TooManyCustomRequestsError(CUSTOM_OPEN_LIMIT)
         product_id, item_title, item_slug, base_price = None, CUSTOM_TITLE, CUSTOM_SLUG, 0
+        # The kind is a hint. A handle that names no visible category (stale, or hidden since) is
+        # dropped instead of refused: the customer's idea is still worth reading.
         if data.product_kind:
-            item_title = f"{CUSTOM_TITLE} ({data.product_kind.replace('-', ' ')})"
+            category = await category_service.resolve_filter(db, data.product_kind)
+            if category is not None and category.visible and not category.is_fallback:
+                custom_kind = category.handle
+                item_title = f"{CUSTOM_TITLE} ({category.name})"
     else:
         assert data.product_id is not None  # the request schema guarantees one or the other
         # 3. Guard against duplicate pending bulk request
@@ -191,7 +198,7 @@ async def create_bulk_quote(
         base_price_minor=base_price,
         currency="USD",
         custom_design=data.custom_design,
-        custom_kind=data.product_kind if data.custom_design else None,
+        custom_kind=custom_kind,
         quantity=data.quantity,
         target_delivery_date=data.target_delivery_date,
         destination_country=data.destination_country.upper(),

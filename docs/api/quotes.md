@@ -161,7 +161,7 @@ Body: `application/json`
 |---|---|---|---|---|
 | `product_id` | UUID string \| null | One of `product_id` and `custom_design` | Must exist and belong to an active product | The product to order in bulk. Omit it for a custom design request. |
 | `custom_design` | boolean | One of the two | Default `false`; `true` means a design that is not in the catalog | With `true`, `product_id` must be absent and `breakdown_notes` must be at least 20 characters. |
-| `product_kind` | string \| null | No | Only with `custom_design: true`; 1 to 100 characters, lowercase letters, digits and hyphens | The category handle the customer leans towards (`mugs`, `t-shirts`). Stored as given; it is not checked against the categories. |
+| `product_kind` | string \| null | No | Only with `custom_design: true`; 1 to 100 characters, lowercase letters, digits and hyphens | The category handle the customer leans towards (`mugs-x4k9q2`, from `GET /catalog/categories`). A handle that names no visible category is dropped, not refused: the response then has `product_kind: null`. |
 | `quantity` | integer | Yes | Minimum `20`; Maximum `10000` | Bulk pricing threshold. |
 | `target_delivery_date` | string (YYYY-MM-DD) \| null | No | Must be at least 7 days in future if provided | Customer event or deadline date. |
 | `destination_country` | string | Yes | 2-letter ISO 3166-1 alpha-2 code | Destination country for freight estimates. |
@@ -208,7 +208,7 @@ Example payload:
 |---|---|---|
 | `id` | UUID string | Stable unique identifier for the bulk quote. |
 | `status` | enum string | `pending`, `completed`, or `declined`. |
-| `product` | object | Immutable frozen snapshot of the product. For a custom design, `id` is null, `title` is `Custom design` (with the kind in brackets when one was given) and `base_price_minor` is `0`. |
+| `product` | object | Immutable frozen snapshot of the product. For a custom design, `id` is null, `title` is `Custom design` (with the category's name in brackets when a kind was kept) and `base_price_minor` is `0`. |
 | `quantity` | integer | Total requested volume. |
 | `target_delivery_date` | string (YYYY-MM-DD) \| null | Deadline date if specified. |
 | `destination_country` | string | 2-letter ISO country code. |

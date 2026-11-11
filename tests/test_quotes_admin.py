@@ -4,6 +4,7 @@ import pytest
 from sqlalchemy import select
 
 from domains.admin.models import AdminAuditLog
+from tests.category_support import make_category
 from tests.rewards_support import customer
 from tests.test_cart_quote_checkout import _product
 
@@ -192,8 +193,9 @@ async def test_admin_routes_reject_non_admin(client):
 
 @pytest.mark.asyncio
 async def test_admin_list_says_which_bulk_quotes_are_custom_and_names_the_product(
-    client, admin_headers
+    client, admin_headers, db
 ):
+    mugs = await make_category(db, "Mugs", ["mug"])
     pid, _ = await _product(client, admin_headers)
     h, _ = await shopper(client)
     await client.post(
@@ -210,7 +212,7 @@ async def test_admin_list_says_which_bulk_quotes_are_custom_and_names_the_produc
         f"{Q}/bulk",
         json={
             "custom_design": True,
-            "product_kind": "mugs",
+            "product_kind": mugs.handle,
             "quantity": 25,
             "destination_country": "GB",
             "breakdown_notes": "A mug with the shop's old street map on it.",
@@ -224,5 +226,5 @@ async def test_admin_list_says_which_bulk_quotes_are_custom_and_names_the_produc
     # The builder link needs the product's id, so a catalog request carries it.
     assert by_custom[False]["product_id"] == pid
     assert by_custom[True]["product_id"] is None
-    assert by_custom[True]["product_kind"] == "mugs"
-    assert by_custom[True]["product_title"].startswith("Custom design")
+    assert by_custom[True]["product_kind"] == mugs.handle
+    assert by_custom[True]["product_title"] == "Custom design (Mugs)"
