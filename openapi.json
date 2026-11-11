@@ -20420,6 +20420,14 @@
             "maxItems": 60,
             "title": "Words"
           },
+          "exclude_words": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 60,
+            "title": "Exclude Words"
+          },
           "size_label": {
             "type": "string",
             "maxLength": 32,
@@ -20438,6 +20446,35 @@
           "name"
         ],
         "title": "CategoryCreate"
+      },
+      "CategoryExclusion": {
+        "properties": {
+          "category": {
+            "$ref": "#/components/schemas/CategoryRef"
+          },
+          "words": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Words"
+          },
+          "excluded_by": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Excluded By"
+          }
+        },
+        "type": "object",
+        "required": [
+          "category",
+          "words",
+          "excluded_by"
+        ],
+        "title": "CategoryExclusion",
+        "description": "A category that had a word among the clues but was ruled out by an excluded word."
       },
       "CategoryFacet": {
         "properties": {
@@ -20608,6 +20645,13 @@
             "type": "array",
             "title": "Words"
           },
+          "exclude_words": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Exclude Words"
+          },
           "position": {
             "type": "integer",
             "title": "Position"
@@ -20668,6 +20712,7 @@
           "handle",
           "name",
           "words",
+          "exclude_words",
           "position",
           "visible",
           "is_fallback",
@@ -20722,6 +20767,21 @@
             ],
             "title": "Words"
           },
+          "exclude_words": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 60
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exclude Words"
+          },
           "size_label": {
             "anyOf": [
               {
@@ -20749,7 +20809,7 @@
         },
         "type": "object",
         "title": "CategoryUpdate",
-        "description": "Partial update; only the fields sent change. Changing `words` places the automatically\nmatched products again; a hand-placed product never moves."
+        "description": "Partial update; only the fields sent change. Changing `words` or `exclude_words` places\nthe automatically matched products again; a hand-placed product never moves."
       },
       "ChangePassword": {
         "properties": {
@@ -22344,6 +22404,13 @@
             },
             "type": "array",
             "title": "Matches"
+          },
+          "excluded": {
+            "items": {
+              "$ref": "#/components/schemas/CategoryExclusion"
+            },
+            "type": "array",
+            "title": "Excluded"
           }
         },
         "type": "object",
@@ -22353,7 +22420,7 @@
           "matches"
         ],
         "title": "ExplainResponse",
-        "description": "Where a title (and tags) would land, and why. `matches` lists every category with a\nword among the clues, in order; the first is the one chosen."
+        "description": "Where a title (and tags) would land, and why. `matches` lists every category that would\ntake it (a word among the clues, no excluded word), in order; the first is the one chosen.\n`excluded` lists those a word matched but an excluded word turned away."
       },
       "FacetCount": {
         "properties": {

@@ -1834,7 +1834,7 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 | `admin_required` | 403 | null | - | The filter is only available to admins. |
 | `collection_not_found` | 404 | null | - | `collection` names no collection. |
 | `currency_unavailable` | 422 | null | - | The requested currency has no fresh exchange rate, so prices cannot be shown in it. |
-| `invalid_category_words` | 422 | An entry in `words` is not one word of letters and digits, or there are more than 60. | `PATCH /categories/{category_id}`; `POST /categories` |
+| `invalid_category_words` | 422 | An entry in `words` or `exclude_words` is not one word of letters and digits, there are more than 60, or a word is in both lists. | `PATCH /categories/{category_id}`; `POST /categories` |
 | `invalid_order` | 422 | `category_ids` must list every category except "Others" exactly once; nothing changed. `meta` has `missing`, `unexpected` and `repeated`. | `PUT /categories/order` |
 | `invalid_search_filter` | 422 | null | - | The search filters are not valid: too many tags, options or colours, an `option` that is not `Name:Value`, an unknown colour family, a blank tag, or `min_price` above `max_price`. |
 | `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
@@ -5499,7 +5499,7 @@ Query parameters:
 | `page` | integer | 1-indexed page number. |
 | `page_size` | integer | Items per page. |
 | `pages` | integer | Total number of pages. Use this value, do not compute it. |
-| `items[]` | object | A customer sees the public shape (`available`, `product_count` of live products, no `words`); an admin sees the owner's shape (`words`, `position`, `visible`, `is_fallback`, every product counted). See `GET /categories/handle/{handle}` and `GET /categories/{category_id}` for the fields. |
+| `items[]` | object | A customer sees the public shape (`available`, `product_count` of live products, no `words`); an admin sees the owner's shape (`words`, `exclude_words`, `position`, `visible`, `is_fallback`, every product counted). See `GET /categories/handle/{handle}` and `GET /categories/{category_id}` for the fields. |
 
 
 **Status Codes**
@@ -5804,6 +5804,7 @@ Body: `application/json`
     "handle": "mugs-k3x9q2m7",
     "name": "Mugs",
     "words": ["mug", "tumbler"],
+    "exclude_words": [],
     "position": 3,
     "visible": true,
     "is_fallback": false,
@@ -5944,7 +5945,8 @@ Query parameters:
       },
       "words": ["mug"]
     }
-  ]
+  ],
+  "excluded": []
 }
 ```
 
@@ -5952,9 +5954,13 @@ Query parameters:
 |---|---|---|
 | `category` | object | The category chosen: the first match, or "Others" when nothing matched. `id`, `uid`, `slug`, `handle`, `name`. |
 | `is_fallback` | boolean | True when nothing matched and "Others" was chosen. |
-| `matches` | array of object | Every category with a word among the clues, in the owner's order; the first is the one chosen. |
+| `matches` | array of object | Every category that would take it (a word among the clues and none of its excluded words), in the owner's order; the first is the one chosen. |
 | `matches[].category` | object | The category. |
 | `matches[].words` | array of string | Which of its words matched. |
+| `excluded` | array of object | Categories a word matched but an excluded word turned away, in the owner's order. Empty when no exclusion played a part. |
+| `excluded[].category` | object | The category that was ruled out. |
+| `excluded[].words` | array of string | Which of its words matched. |
+| `excluded[].excluded_by` | array of string | Which of its excluded words were among the clues. |
 
 
 **Status Codes**
@@ -6143,6 +6149,7 @@ Body: `application/json`
 | `name` | string | Yes | Min length 1; Max length 80 | Shown to customers. |
 | `slug` | string \| null | No | Min length 1; Max length 255; Pattern `^[a-z0-9]+(?:-[a-z0-9]+)*$` | Words in the URL. Taken from the name when absent. Not unique: the uid identifies the category. |
 | `words` | array of string | No | Up to 60; Default `[]` | One word per entry, normalized to lowercase letters and digits (`T-Shirt` is stored as `tshirt`). A word also matches its plain plural (`mug` matches `mugs`) but never a longer word (`smug`, `muggler`). |
+| `exclude_words` | array of string | No | Up to 60; Default `[]` | Words that keep a product out of this category even when one of `words` matches: a canvas tote bag has the word `canvas` but is not wall art, so Wall Art excludes `tote`. Same form as `words`, and a plain plural counts as the same word. A product turned away goes to the next category in the order that takes it, or to "Others". The same word cannot be in both lists (`422 invalid_category_words`, `field` `exclude_words`). |
 | `size_label` | string | No | Min length 1; Max length 32; Default `"Size"` | What the shop's size filter is called here. |
 | `visible` | boolean | No | Default `true` | False hides the category page from customers. |
 
@@ -6168,6 +6175,7 @@ Body: `application/json`
   "handle": "mugs-k3x9q2m7",
   "name": "Mugs",
   "words": ["mug", "tumbler"],
+  "exclude_words": [],
   "position": 3,
   "visible": true,
   "is_fallback": false,
@@ -6188,6 +6196,7 @@ Body: `application/json`
 | `handle` | string | `<slug>-<uid>`, the canonical public path segment. |
 | `name` | string | Category name. |
 | `words` | array of string | The words that put a product here (lowercase, one word each). Empty for "Others". |
+| `exclude_words` | array of string | Words that keep a product out even when one of its `words` matches (lowercase, one word each). Empty for "Others". |
 | `position` | integer | Place in the owner's order; where two categories could both claim a product, the lower one wins. "Others" is always last. |
 | `visible` | boolean | False: customers get the "unavailable" card instead of the category page, and it is not offered as a filter. The products in it are not affected. Always false for "Others". |
 | `is_fallback` | boolean | True for the one category named "Others", which holds every product nothing else claims. |
@@ -6238,7 +6247,7 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 
 | Code | HTTP | `field` | `meta` | When |
 |---|---|---|---|---|
-| `invalid_category_words` | 422 | `words` | - | An entry is not one word of letters and digits (empty, several words, too long), or there are more than 60. |
+| `invalid_category_words` | 422 | `words` or `exclude_words` | - | An entry is not one word of letters and digits (empty, several words, too long), there are more than 60, or a word is in both lists (`field` is then `exclude_words`). |
 | `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
 | `rate_limited` | 429 | null | `limit` | Too many requests |
 
@@ -6269,6 +6278,7 @@ Path parameters:
   "handle": "mugs-k3x9q2m7",
   "name": "Mugs",
   "words": ["mug", "tumbler"],
+  "exclude_words": [],
   "position": 3,
   "visible": true,
   "is_fallback": false,
@@ -6289,6 +6299,7 @@ Path parameters:
 | `handle` | string | `<slug>-<uid>`, the canonical public path segment. |
 | `name` | string | Category name. |
 | `words` | array of string | The words that put a product here (lowercase, one word each). Empty for "Others". |
+| `exclude_words` | array of string | Words that keep a product out even when one of its `words` matches (lowercase, one word each). Empty for "Others". |
 | `position` | integer | Place in the owner's order; where two categories could both claim a product, the lower one wins. "Others" is always last. |
 | `visible` | boolean | False: customers get the "unavailable" card instead of the category page, and it is not offered as a filter. The products in it are not affected. Always false for "Others". |
 | `is_fallback` | boolean | True for the one category named "Others", which holds every product nothing else claims. |
@@ -6346,7 +6357,7 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 
 ### PATCH /categories/{category_id}
 
-Rename, re-slug, change the words or size label, or show or hide the category. Only the fields sent change. A new slug never breaks old links (the uid decides). Hiding a category changes nothing about its products or its pictures. Changing `words` matches the automatically placed products again; hand-placed products stay where they are.
+Rename, re-slug, change the words, the excluded words or the size label, or show or hide the category. Only the fields sent change. A new slug never breaks old links (the uid decides). Hiding a category changes nothing about its products or its pictures. Changing `words` or `exclude_words` matches the automatically placed products again; hand-placed products stay where they are.
 
 **Access:** Admin Bearer token (any role)  
 **Rate limit:** `200/minute`
@@ -6366,6 +6377,7 @@ Body: `application/json`. Send at least one field; none may be null.
 | `name` | string | No | Min length 1; Max length 80 | New name. |
 | `slug` | string | No | Min length 1; Max length 255; Pattern `^[a-z0-9]+(?:-[a-z0-9]+)*$` | New words for the URL. |
 | `words` | array of string | No | Up to 60 | The complete new list of words (see `POST /categories`). "Others" must stay empty. |
+| `exclude_words` | array of string | No | Up to 60 | The complete new list of excluded words (see `POST /categories`); `[]` clears it. Checked against `words` as they will be stored, so a word sent in one list cannot be in the other. "Others" must stay empty. |
 | `size_label` | string | No | Min length 1; Max length 32 | New label for the size filter. |
 | `visible` | boolean | No | - | False shows customers the "unavailable" card instead of the page. "Others" cannot be made visible. |
 
@@ -6389,6 +6401,7 @@ Body: `application/json`. Send at least one field; none may be null.
   "handle": "mugs-k3x9q2m7",
   "name": "Mugs",
   "words": ["mug", "tumbler"],
+  "exclude_words": [],
   "position": 3,
   "visible": true,
   "is_fallback": false,
@@ -6409,6 +6422,7 @@ Body: `application/json`. Send at least one field; none may be null.
 | `handle` | string | `<slug>-<uid>`, the canonical public path segment. |
 | `name` | string | Category name. |
 | `words` | array of string | The words that put a product here (lowercase, one word each). Empty for "Others". |
+| `exclude_words` | array of string | Words that keep a product out even when one of its `words` matches (lowercase, one word each). Empty for "Others". |
 | `position` | integer | Place in the owner's order; where two categories could both claim a product, the lower one wins. "Others" is always last. |
 | `visible` | boolean | False: customers get the "unavailable" card instead of the category page, and it is not offered as a filter. The products in it are not affected. Always false for "Others". |
 | `is_fallback` | boolean | True for the one category named "Others", which holds every product nothing else claims. |
@@ -6463,7 +6477,7 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 |---|---|---|---|---|
 | `category_not_found` | 404 | null | - | No category with this id or handle exists. |
 | `category_protected` | 409 | null | - | The change breaks a rule of the fallback category "Others": it cannot be deleted, shown to customers or given words. |
-| `invalid_category_words` | 422 | `words` | - | An entry is not one word of letters and digits (empty, several words, too long), or there are more than 60. |
+| `invalid_category_words` | 422 | `words` or `exclude_words` | - | An entry is not one word of letters and digits (empty, several words, too long), there are more than 60, or a word is in both lists (`field` is then `exclude_words`). |
 | `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
 | `rate_limited` | 429 | null | `limit` | Too many requests |
 
@@ -6562,6 +6576,7 @@ Body: `application/json`
   "handle": "mugs-k3x9q2m7",
   "name": "Mugs",
   "words": ["mug", "tumbler"],
+  "exclude_words": [],
   "position": 3,
   "visible": true,
   "is_fallback": false,
@@ -6582,6 +6597,7 @@ Body: `application/json`
 | `handle` | string | `<slug>-<uid>`, the canonical public path segment. |
 | `name` | string | Category name. |
 | `words` | array of string | The words that put a product here (lowercase, one word each). Empty for "Others". |
+| `exclude_words` | array of string | Words that keep a product out even when one of its `words` matches (lowercase, one word each). Empty for "Others". |
 | `position` | integer | Place in the owner's order; where two categories could both claim a product, the lower one wins. "Others" is always last. |
 | `visible` | boolean | False: customers get the "unavailable" card instead of the category page, and it is not offered as a filter. The products in it are not affected. Always false for "Others". |
 | `is_fallback` | boolean | True for the one category named "Others", which holds every product nothing else claims. |
@@ -7062,6 +7078,16 @@ Every route-specific code this domain returns, with the routes that can return i
 | `storage_unavailable` | 503 | Object storage could not be reached. Nothing was saved; retry shortly. | `POST /media/upload-grant`; `POST /media/upload-grant/{grant_id}/finalize`; `POST /products/{product_id}/artwork` |
 
 ## Changelog
+
+### 2026-11-11 (category excluded words) NON-BREAKING
+
+**Added**
+- `exclude_words` on categories: words that keep a product out of a category even when one of its `words` matches. Accepted by `POST /categories` and `PATCH /categories/{category_id}` (default `[]`), and returned wherever the owner's category shape is. An excluded word always wins; a word cannot be in both lists; "Others" takes none. Changing either list matches the automatically placed products again.
+- `excluded` on `GET /categories/explain`: the categories a word matched but an excluded word turned away.
+
+**Changed**
+- `matches` on `GET /categories/explain` now lists only categories that would take the product.
+- `invalid_category_words` names `exclude_words` as its `field` when that list is the problem.
 
 ### 2026-10-30 (direct image uploads) NON-BREAKING
 

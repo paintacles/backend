@@ -34,6 +34,7 @@ class CategorySource(StrEnum):
 
 class HasWords(Protocol):
     words: list
+    exclude_words: list | None  # None on a category not saved yet: the same as none
     position: int
     is_fallback: bool
 
@@ -107,14 +108,22 @@ def product_clues(product) -> set[str]:
     return metafield_clues(product.metafields)
 
 
+def vetoed_by(clues: Iterable[str], category: HasWords) -> list[str]:
+    """The category's excluded words that appear among the clues. Any one of them keeps the
+    product out of the category, whatever else of its words matched."""
+    return matched_words(clues, category.exclude_words or [])
+
+
 def classify[C: HasWords](clues: set[str], categories: Sequence[C]) -> C | None:
-    """The first category (by position) with a word among the clues; None when nothing
-    matches, which the caller turns into the fallback. The fallback itself has no words."""
+    """The first category (by position) with a word among the clues and none of its excluded
+    words; None when nothing claims it, which the caller turns into the fallback. A product that
+    an exclusion turns away from one category goes on to the next that matches. The fallback
+    itself has no words."""
     if not clues:
         return None
     for category in sorted(categories, key=lambda c: c.position):
         if category.is_fallback:
             continue
-        if matched_words(clues, category.words or []):
+        if matched_words(clues, category.words or []) and not vetoed_by(clues, category):
             return category
     return None
