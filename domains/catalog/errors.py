@@ -244,8 +244,9 @@ class CategoryProtectedError(Exception):
 
 
 class InvalidCategoryWordsError(Exception):
-    def __init__(self, message: str) -> None:
+    def __init__(self, message: str, field: str = "words") -> None:
         super().__init__(message)
+        self.field = field  # words | exclude_words: which list the request got wrong
 
 
 class CategoryInUseError(Exception):

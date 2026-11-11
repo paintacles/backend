@@ -753,6 +753,9 @@ class CategoryCreate(BaseModel):
     slug: str | None = Field(None, min_length=1, max_length=255, pattern=SLUG_PATTERN)
     # The words that put a product here (see category_matching). Normalized on the way in.
     words: list[str] = Field(default_factory=list, max_length=MAX_WORDS_PER_CATEGORY)
+    # Words that keep a product out even when one of `words` matches. Normalized the same way,
+    # and a word cannot be in both lists.
+    exclude_words: list[str] = Field(default_factory=list, max_length=MAX_WORDS_PER_CATEGORY)
     size_label: str = Field("Size", min_length=1, max_length=CATEGORY_SIZE_LABEL_MAX)
     visible: bool = True
 
@@ -760,12 +763,13 @@ class CategoryCreate(BaseModel):
 
 
 class CategoryUpdate(BaseModel):
-    """Partial update; only the fields sent change. Changing `words` places the automatically
-    matched products again; a hand-placed product never moves."""
+    """Partial update; only the fields sent change. Changing `words` or `exclude_words` places
+    the automatically matched products again; a hand-placed product never moves."""
 
     name: str | None = Field(None, min_length=1, max_length=CATEGORY_NAME_MAX)
     slug: str | None = Field(None, min_length=1, max_length=255, pattern=SLUG_PATTERN)
     words: list[str] | None = Field(None, max_length=MAX_WORDS_PER_CATEGORY)
+    exclude_words: list[str] | None = Field(None, max_length=MAX_WORDS_PER_CATEGORY)
     size_label: str | None = Field(None, min_length=1, max_length=CATEGORY_SIZE_LABEL_MAX)
     visible: bool | None = None
 
@@ -774,8 +778,10 @@ class CategoryUpdate(BaseModel):
     @model_validator(mode="after")
     def _meaningful(self) -> CategoryUpdate:
         sent = self.model_fields_set
-        if not sent & {"name", "slug", "words", "size_label", "visible"}:
-            raise ValueError("nothing to update: send name, slug, words, size_label or visible")
+        if not sent & {"name", "slug", "words", "exclude_words", "size_label", "visible"}:
+            raise ValueError(
+                "nothing to update: send name, slug, words, exclude_words, size_label or visible"
+            )
         for key in sent:
             if getattr(self, key) is None:
                 raise ValueError(f"{key} cannot be null")
@@ -795,6 +801,7 @@ class CategoryResponse(BaseModel):
     handle: str  # `<slug>-<uid>`, the canonical public path segment
     name: str
     words: list[str]
+    exclude_words: list[str]  # a product with any of these is never placed here
     position: int
     visible: bool  # false: customers get the "unavailable" card; its products are unaffected
     is_fallback: bool  # "Others": holds what nothing else matches; never shown to customers
@@ -852,13 +859,23 @@ class CategoryMatch(BaseModel):
     words: list[str]
 
 
+class CategoryExclusion(BaseModel):
+    """A category that had a word among the clues but was ruled out by an excluded word."""
+
+    category: CategoryRef
+    words: list[str]  # its words that matched
+    excluded_by: list[str]  # its excluded words that were among the clues
+
+
 class ExplainResponse(BaseModel):
-    """Where a title (and tags) would land, and why. `matches` lists every category with a
-    word among the clues, in order; the first is the one chosen."""
+    """Where a title (and tags) would land, and why. `matches` lists every category that would
+    take it (a word among the clues, no excluded word), in order; the first is the one chosen.
+    `excluded` lists those a word matched but an excluded word turned away."""
 
     category: CategoryRef
     is_fallback: bool
     matches: list[CategoryMatch]
+    excluded: list[CategoryExclusion] = Field(default_factory=list)
 
 
 class CategoryPublishRequest(BaseModel):
