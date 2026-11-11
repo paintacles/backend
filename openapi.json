@@ -19505,9 +19505,35 @@
       "BulkQuoteCreateRequest": {
         "properties": {
           "product_id": {
-            "type": "string",
-            "format": "uuid",
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Product Id"
+          },
+          "custom_design": {
+            "type": "boolean",
+            "title": "Custom Design",
+            "default": false
+          },
+          "product_kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100,
+                "minLength": 1,
+                "pattern": "^[a-z0-9][a-z0-9-]*$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Product Kind"
           },
           "quantity": {
             "type": "integer",
@@ -19543,12 +19569,12 @@
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "product_id",
           "quantity",
           "destination_country",
           "breakdown_notes"
         ],
-        "title": "BulkQuoteCreateRequest"
+        "title": "BulkQuoteCreateRequest",
+        "description": "A bulk request for a catalog product, or for a design that is not in the catalog yet.\n\nExactly one of `product_id` and `custom_design` is given. A custom request describes the idea\nin the notes and may name the kind of product (a category handle) it leans towards."
       },
       "BulkQuoteResponse": {
         "properties": {
@@ -19586,6 +19612,22 @@
           "breakdown_notes": {
             "type": "string",
             "title": "Breakdown Notes"
+          },
+          "custom_design": {
+            "type": "boolean",
+            "title": "Custom Design",
+            "default": false
+          },
+          "product_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Product Kind"
           },
           "decline_reason": {
             "anyOf": [

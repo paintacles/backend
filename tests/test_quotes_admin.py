@@ -188,3 +188,41 @@ async def test_admin_routes_reject_non_admin(client):
     h, _ = await shopper(client)
     r = await client.get(AQ, headers=h)
     assert r.status_code in (401, 403)
+
+
+@pytest.mark.asyncio
+async def test_admin_list_says_which_bulk_quotes_are_custom_and_names_the_product(
+    client, admin_headers
+):
+    pid, _ = await _product(client, admin_headers)
+    h, _ = await shopper(client)
+    await client.post(
+        f"{Q}/bulk",
+        json={
+            "product_id": pid,
+            "quantity": 30,
+            "destination_country": "US",
+            "breakdown_notes": "All in navy.",
+        },
+        headers=h,
+    )
+    await client.post(
+        f"{Q}/bulk",
+        json={
+            "custom_design": True,
+            "product_kind": "mugs",
+            "quantity": 25,
+            "destination_country": "GB",
+            "breakdown_notes": "A mug with the shop's old street map on it.",
+        },
+        headers=h,
+    )
+
+    r = await client.get(f"{AQ}?quote_type=bulk", headers=admin_headers)
+
+    by_custom = {item["details"]["custom_design"]: item["details"] for item in r.json()["items"]}
+    # The builder link needs the product's id, so a catalog request carries it.
+    assert by_custom[False]["product_id"] == pid
+    assert by_custom[True]["product_id"] is None
+    assert by_custom[True]["product_kind"] == "mugs"
+    assert by_custom[True]["product_title"].startswith("Custom design")

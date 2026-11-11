@@ -15,6 +15,9 @@ MESSAGES = {
     "province_required": "A state or province is required for this country",
     "invalid_province": "This state or province is not valid for the selected country",
     "unsupported_currency": "This currency is not supported",
+    "choose_product_or_custom": "Choose a product, or ask for a custom design, but not both",
+    "custom_notes_too_short": "Describe the design you want in at least 20 characters",
+    "kind_needs_custom": "A product kind goes only with a custom design request",
 }
 
 

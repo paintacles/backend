@@ -17,6 +17,7 @@ from domains.quotes.errors import (
     InactiveCatalogItemError,
     ProductNotFoundError,
     QuantityBelowMinimumError,
+    TooManyCustomRequestsError,
     VariantNotFoundError,
 )
 from domains.quotes.schemas import (
@@ -103,6 +104,13 @@ async def create_bulk_quote(
             "You already have a pending bulk quote request for this product.",
             field="product_id",
             meta={"product_id": str(exc.item_id)},
+        ) from exc
+    except TooManyCustomRequestsError as exc:
+        raise AppError(
+            status.HTTP_409_CONFLICT,
+            "custom_request_limit",
+            "You already have several custom design requests waiting. We will answer them before you send another.",
+            meta={"limit": exc.limit},
         ) from exc
     except (ProductNotFoundError, InactiveCatalogItemError) as exc:
         raise AppError(

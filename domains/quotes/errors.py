@@ -34,6 +34,12 @@ class DuplicatePendingQuoteError(Exception):
         self.item_id = item_id
 
 
+class TooManyCustomRequestsError(Exception):
+    def __init__(self, limit: int) -> None:
+        super().__init__(f"the customer already has {limit} custom design requests waiting")
+        self.limit = limit
+
+
 class QuantityBelowMinimumError(Exception):
     def __init__(self, quantity: int, minimum: int = 20) -> None:
         super().__init__(f"quantity {quantity} is below minimum bulk threshold {minimum}")
