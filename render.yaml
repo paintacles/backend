@@ -1,0 +1,81 @@
+# Render Blueprint for the API. Secrets are declared with `sync: false`, so Render asks for their
+# values in the dashboard and they never live in this file. The full variable list is in
+# .env.example. Scheduled work runs in route mode: the cron repo calls /internal/* with
+# X-Task-Secret (docs/cron/README.md), so no worker service is defined here.
+services:
+  - type: web
+    name: paintacles-backend
+    runtime: python
+    plan: starter
+    healthCheckPath: /health
+    buildCommand: pip install uv && uv sync --frozen --no-dev
+    preDeployCommand: uv run --no-sync alembic upgrade head
+    startCommand: uv run --no-sync uvicorn main:app --host 0.0.0.0 --port $PORT
+    autoDeployTrigger: commit
+    # A push is skipped only when every changed file matches one of these. Everything the app
+    # reads at runtime (core, domains, shared, workers, static, alembic, main.py, pyproject.toml,
+    # uv.lock) is deliberately absent. Keep scripts/** only while no build step calls a script.
+    buildFilter:
+      ignoredPaths:
+        - tests/**
+        - docs/**
+        - scripts/**
+        - plans/**
+        - emails/**
+        - .printify_raw/**
+        - .github/**
+        - .agents/**
+        - .claude/**
+        - .gemini/**
+        - .trail/**
+        - .vscode/**
+        - openapi.json
+        - "*.md"
+        - .env.example
+        - opencode.json
+        - pyrightconfig.json
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.14.0
+      - key: ENV
+        value: production
+      - key: DATABASE_URL
+        sync: false
+      - key: SECRET_KEY
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
+      - key: TASK_PULL_SECRET
+        sync: false
+      - key: API_BASE_URL
+        sync: false
+      - key: TRUSTED_PROXY_HEADER
+        sync: false
+      - key: SENTRY_DSN
+        sync: false
+      - key: PRINTIFY_API_TOKEN
+        sync: false
+      - key: PRINTIFY_SHOP_ID
+        sync: false
+      - key: PRINTIFY_WEBHOOK_SECRET
+        sync: false
+      - key: FLUTTERWAVE_ENV
+        value: production
+      - key: FLUTTERWAVE_REDIRECT_URL
+        sync: false
+      - key: FLUTTERWAVE_PRODUCTION_CLIENT_ID
+        sync: false
+      - key: FLUTTERWAVE_PRODUCTION_CLIENT_SECRET
+        sync: false
+      - key: FLUTTERWAVE_PRODUCTION_ENCRYPTION_KEYS
+        sync: false
+      - key: FLUTTERWAVE_PRODUCTION_WEBHOOK_SECRET
+        sync: false
+      - key: BREVO_API_KEY
+        sync: false
+      - key: BREVO_SENDER_EMAIL
+        sync: false
+      - key: BREVO_WEBHOOK_SECRET
+        sync: false
+      - key: COMPANY_POSTAL_ADDRESS
+        sync: false
