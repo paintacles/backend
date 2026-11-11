@@ -165,14 +165,16 @@ async def test_a_second_run_changes_nothing(script, session, db):
     await _live_state(db)
     await script.run(apply=True, say=lambda _line: None)
     ids = {
-        name: (c.id, c.uid, c.position, list(c.words)) for name, c in (await _by_name(db)).items()
+        name: (c.id, c.uid, c.position, list(c.words), list(c.exclude_words))
+        for name, c in (await _by_name(db)).items()
     }
     lines: list[str] = []
     await script.run(apply=True, say=lines.append)
     actions = [ln for ln in lines if ln.startswith("  ")]
     assert actions and all(ln.startswith(("  =", "  - retire")) for ln in actions), actions
     again = {
-        name: (c.id, c.uid, c.position, list(c.words)) for name, c in (await _by_name(db)).items()
+        name: (c.id, c.uid, c.position, list(c.words), list(c.exclude_words))
+        for name, c in (await _by_name(db)).items()
     }
     assert again == ids
 
@@ -203,5 +205,53 @@ def test_every_word_in_the_spec_is_a_usable_word(script):
     for spec in script.SPEC:
         assert category_service.normalize_words(spec.words) == list(spec.words), spec.name
         assert len(spec.words) <= 60
+        excluded = category_service.normalize_words(spec.exclude, "exclude_words")
+        assert excluded == list(spec.exclude), spec.name
+        category_service.check_no_overlap(spec.words, spec.exclude)  # raises on a clash
     slugs = [s.slug for s in script.SPEC]
     assert len(slugs) == len(set(slugs))
+
+
+async def test_the_agreed_exclusions_are_set(script, session, db):
+    await _live_state(db)
+    await script.run(apply=True, say=lambda _line: None)
+    by_name = await _by_name(db)
+    assert by_name["Wall Art"].exclude_words == ["tote", "bag"]
+    assert by_name["Long Sleeves"].exclude_words == ["short", "laptop"]
+    assert by_name["Hats"].exclude_words == ["sleeve"]
+    assert by_name["Mugs"].exclude_words == []  # the rest take none
+
+
+async def test_explain_shows_the_exclusions_at_work(script, session, db):
+    await _live_state(db)
+    await script.run(apply=True, say=lambda _line: None)
+    tote = await category_service.explain(db, "Canvas Tote Bag", ["Canvas"])
+    assert tote["category"].name == "Bags"
+    assert [(e["category"].name, e["excluded_by"]) for e in tote["excluded"]] == [
+        ("Wall Art", ["tote", "bag"])
+    ]
+    cap = await category_service.explain(db, "Cap Sleeve Top", [])
+    assert ("Hats", ["sleeve"]) in [(e["category"].name, e["excluded_by"]) for e in cap["excluded"]]
+
+
+async def test_long_sleeves_take_sleeves_but_not_short_ones_or_laptop_sleeves(script, session, db):
+    await _live_state(db)
+    long_sleeve = await _stock(db, "A", "Unisex Heavy Cotton Long Sleeve Tee")
+    short_sleeve = await _stock(db, "B", "Unisex Short Sleeve Tee")
+    laptop = await _stock(db, "C", "Laptop Sleeve")
+    await script.run(apply=True, say=lambda _line: None)
+    assert await _category_of(db, long_sleeve) == "Long Sleeves"
+    assert await _category_of(db, short_sleeve) == "T-Shirts"
+    assert await _category_of(db, laptop) == "Others"
+
+
+async def test_a_changed_exclusion_is_brought_back_on_the_next_run(script, session, db):
+    await _live_state(db)
+    await script.run(apply=True, say=lambda _line: None)
+    wall = (await _by_name(db))["Wall Art"]
+    wall.exclude_words = []
+    await db.flush()
+    lines: list[str] = []
+    await script.run(apply=True, say=lines.append)
+    assert "  ~ update   Wall Art  (exclude_words)" in lines
+    assert wall.exclude_words == ["tote", "bag"]
