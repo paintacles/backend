@@ -380,6 +380,11 @@ class Category(IdMixin, TimestampMixin, Base):
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     # Normalized lowercase words (one per entry), chosen by the owner.
     words: Mapped[list] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
+    # Words that keep a product OUT even when one of `words` matches: a canvas tote bag has the
+    # word "canvas" but is not wall art. Same form as `words`; an excluded word always wins.
+    exclude_words: Mapped[list] = mapped_column(
+        JSONB, nullable=False, default=list, server_default="[]"
+    )
     position: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     visible: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default=text("true")

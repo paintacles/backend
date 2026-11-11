@@ -14,8 +14,11 @@ from domains.catalog.category_matching import (
 from domains.catalog.models import Category
 
 
-def _cat(name, words, position, *, fallback=False):
-    return Category(name=name, words=words, position=position, is_fallback=fallback)
+def _cat(name, words, position, *, fallback=False, exclude=None):
+    # exclude=None leaves the column unset, as on a category that is not saved yet.
+    return Category(
+        name=name, words=words, exclude_words=exclude, position=position, is_fallback=fallback
+    )
 
 
 # --- words ----------------------------------------------------------------------------------
@@ -128,6 +131,42 @@ def test_nothing_matching_gives_none_and_the_fallback_is_never_chosen_here():
     # Even a stray word on the fallback is ignored: it holds the rest, it does not claim.
     sneaky = _cat("Others", ["notebook"], 1_000_000, fallback=True)
     assert classify(tokenize("Spiral Notebook"), [mugs, sneaky]) is None
+
+
+def test_an_excluded_word_keeps_a_product_out_even_when_a_word_matches():
+    wall = _cat("Wall Art", ["canvas", "poster"], 0, exclude=["tote", "bag"])
+    bags = _cat("Bags", ["tote", "bag"], 1)
+    assert classify(tokenize("Canvas Tote Bag"), [wall, bags]) is bags
+    assert classify(tokenize("Canvas Poster"), [wall, bags]) is wall
+
+
+def test_an_excluded_word_can_come_from_a_tag_and_wins_over_every_matching_word():
+    wall = _cat("Wall Art", ["canvas", "poster"], 0, exclude=["tote"])
+    clues = metafield_clues(
+        {"provider": {"blueprint_title": "Canvas Poster"}, "owner_tags": ["Tote"]}
+    )
+    assert classify(clues, [wall]) is None
+
+
+def test_excluded_words_match_whole_words_and_plain_plurals_like_the_others():
+    wall = _cat("Wall Art", ["canvas"], 0, exclude=["bag"])
+    assert classify(tokenize("Canvas Bags"), [wall]) is None  # plural of an excluded word
+    assert classify(tokenize("Canvas Baggage"), [wall]) is wall  # a different word
+    assert classify(tokenize("Canvas Print"), [wall]) is wall
+
+
+def test_a_product_turned_away_goes_to_the_next_match_or_nowhere():
+    wall = _cat("Wall Art", ["canvas"], 0, exclude=["tote"])
+    decor = _cat("Home Decor", ["decor"], 1)
+    clues = tokenize("Canvas Tote Decor")
+    assert classify(clues, [wall, decor]) is decor
+    assert classify(tokenize("Canvas Tote"), [wall, decor]) is None
+
+
+def test_an_exclusion_on_one_category_does_not_touch_the_others():
+    wall = _cat("Wall Art", ["canvas"], 0, exclude=["tote"])
+    bags = _cat("Bags", ["canvas"], 1)
+    assert classify(tokenize("Canvas Tote"), [wall, bags]) is bags
 
 
 # The titles the old pattern table was tested with, so the owner's first categories (seeded

@@ -25,6 +25,7 @@ from domains.catalog.category_matching import (
     normalize_word,
     product_clues,
     tokenize,
+    vetoed_by,
     word_matches,
 )
 from domains.catalog.errors import (
@@ -135,20 +136,36 @@ async def place_by_owner(db: AsyncSession, product: Product, category_id: UUID |
 # --- words ----------------------------------------------------------------------------------
 
 
-def normalize_words(raw: Iterable[object]) -> list[str]:
-    """The words as stored: normalized, one per entry, no repeats, in the order given."""
+def normalize_words(raw: Iterable[object], field: str = "words") -> list[str]:
+    """The words as stored: normalized, one per entry, no repeats, in the order given. `field`
+    (words or exclude_words) is only what a refusal names."""
     seen: dict[str, None] = {}
     for item in raw:
         word = normalize_word(item)
         if word is None:
             shown = str(item)[:40]
             raise InvalidCategoryWordsError(
-                f"{shown!r} is not a usable word: send one word of letters and digits per entry"
+                f"{shown!r} is not a usable word: send one word of letters and digits per entry",
+                field,
             )
         seen.setdefault(word)
     if len(seen) > MAX_WORDS_PER_CATEGORY:
-        raise InvalidCategoryWordsError(f"at most {MAX_WORDS_PER_CATEGORY} words per category")
+        raise InvalidCategoryWordsError(
+            f"at most {MAX_WORDS_PER_CATEGORY} words per category", field
+        )
     return list(seen)
+
+
+def check_no_overlap(words: Sequence[str], exclude_words: Sequence[str]) -> None:
+    """A word cannot also be excluded: the exclusion would always win, so the word could never
+    match. A plain plural counts as the same word, as it does when matching."""
+    for blocked in exclude_words:
+        if any(word_matches(word, blocked) for word in words):
+            raise InvalidCategoryWordsError(
+                f"{blocked!r} is both a word and an excluded word of this category: "
+                "an excluded word always wins, so remove it from one of the two lists",
+                "exclude_words",
+            )
 
 
 def slug_from(name: str) -> str:
@@ -215,13 +232,22 @@ async def explain(db: AsyncSession, title: str | None, tags: list[str]) -> dict:
     clues = tokenize(title)
     for tag in tags:
         clues |= tokenize(tag)
-    matches = [
-        {"category": c, "words": found}
-        for c in sorted(categories, key=lambda c: c.position)
-        if not c.is_fallback and (found := matched_words(clues, c.words or []))
-    ]
+    matches: list[dict] = []
+    excluded: list[dict] = []
+    for c in sorted(categories, key=lambda c: c.position):
+        if c.is_fallback or not (found := matched_words(clues, c.words or [])):
+            continue
+        if blocked := vetoed_by(clues, c):
+            excluded.append({"category": c, "words": found, "excluded_by": blocked})
+        else:
+            matches.append({"category": c, "words": found})
     chosen = matches[0]["category"] if matches else fallback
-    return {"category": chosen, "is_fallback": not matches, "matches": matches}
+    return {
+        "category": chosen,
+        "is_fallback": not matches,
+        "matches": matches,
+        "excluded": excluded,
+    }
 
 
 # --- pictures ---------------------------------------------------------------------------------
@@ -450,11 +476,15 @@ async def resolve_filter(db: AsyncSession, ref: str) -> Category | None:
 
 
 async def create_category(db: AsyncSession, data: CategoryCreate) -> Category:
+    words = normalize_words(data.words)
+    exclude_words = normalize_words(data.exclude_words, "exclude_words")
+    check_no_overlap(words, exclude_words)
     category = Category(
         slug=data.slug or slug_from(data.name),
         uid=await repository.free_uid(db, Category),
         name=data.name,
-        words=normalize_words(data.words),
+        words=words,
+        exclude_words=exclude_words,
         position=await repo.next_position(db),
         visible=data.visible,
         size_label=data.size_label,
@@ -473,6 +503,8 @@ async def update_category(db: AsyncSession, category_id: UUID, data: CategoryUpd
     if category.is_fallback:
         if "words" in sent and data.words:
             raise CategoryProtectedError("the fallback category claims no words: it holds the rest")
+        if "exclude_words" in sent and data.exclude_words:
+            raise CategoryProtectedError("the fallback category claims no words: it holds the rest")
         if "visible" in sent and data.visible:
             raise CategoryProtectedError("the fallback category is never shown to customers")
     if "name" in sent:
@@ -483,13 +515,20 @@ async def update_category(db: AsyncSession, category_id: UUID, data: CategoryUpd
         category.size_label = data.size_label
     if "visible" in sent:
         category.visible = data.visible
-    words_changed = False
+    words = list(category.words or [])
+    exclude_words = list(category.exclude_words or [])
     if "words" in sent:
         words = normalize_words(data.words)
-        words_changed = words != list(category.words or [])
-        category.words = words
+    if "exclude_words" in sent:
+        exclude_words = normalize_words(data.exclude_words, "exclude_words")
+    check_no_overlap(words, exclude_words)
+    matching_changed = words != list(category.words or []) or exclude_words != list(
+        category.exclude_words or []
+    )
+    category.words = words
+    category.exclude_words = exclude_words
     await repository.save(db, category)
-    if words_changed:
+    if matching_changed:
         await reclassify_auto_products(db)
     await _stamp(db, [category], status=None)
     return category

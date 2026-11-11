@@ -1505,7 +1505,7 @@ def _category_rule(exc: Exception) -> AppError:
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             "invalid_category_words",
             str(exc),
-            field="words",
+            field=exc.field,
         )
     if isinstance(exc, CategoryOrderMismatchError):
         return AppError(
