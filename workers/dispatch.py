@@ -102,6 +102,142 @@ async def enqueue_order_confirmation(
     )
 
 
+async def enqueue_bulk_order_ready(
+    db: AsyncSession,
+    *,
+    order_id: object,
+    order_number: str,
+    total_minor: int,
+    currency: str,
+    to_email: str,
+    to_name: str,
+    link: str,
+) -> None:
+    """An admin-created order is waiting for its buyer to pay. Written with the order, so a
+    rolled-back creation sends nothing, and keyed on the order so a replayed create sends
+    nothing twice. The retention delay is stated because the buyer's designs are deleted."""
+    from core.config import bulk_retire_after_days
+
+    await _send(
+        db,
+        f"order:{order_id}:bulk-ready",
+        "bulk_order_ready",
+        to_email,
+        to_name,
+        {
+            "order_number": order_number,
+            "name": to_name,
+            "total": format_money(total_minor, currency),
+            "link": link,
+            "retire_days": bulk_retire_after_days(),
+        },
+    )
+
+
+async def enqueue_bulk_payment_reminder(
+    db: AsyncSession,
+    *,
+    order_id: object,
+    order_number: str,
+    total_minor: int,
+    currency: str,
+    to_email: str,
+    to_name: str,
+    link: str,
+) -> bool:
+    """The one reminder for an admin-created order its buyer has not paid. Keyed on the order,
+    so a sweep that runs twice sends it once."""
+    return await _send(
+        db,
+        f"order:{order_id}:bulk-payment-reminder",
+        "bulk_payment_reminder",
+        to_email,
+        to_name,
+        {
+            "order_number": order_number,
+            "name": to_name,
+            "total": format_money(total_minor, currency),
+            "link": link,
+        },
+    )
+
+
+async def enqueue_bulk_design_deleted(
+    db: AsyncSession, *, order_id: object, order_number: str, to_email: str, to_name: str
+) -> bool:
+    """Tell the buyer their custom design was deleted, as the first email promised. Keyed on
+    the order, so a retried sweep sends it once."""
+    from core.config import bulk_retire_after_days
+
+    return await _send(
+        db,
+        f"order:{order_id}:bulk-design-deleted",
+        "bulk_design_deleted",
+        to_email,
+        to_name,
+        {
+            "order_number": order_number,
+            "name": to_name,
+            "retire_days": bulk_retire_after_days(),
+        },
+    )
+
+
+async def enqueue_admin_bulk_order_paid(
+    db: AsyncSession,
+    *,
+    order_id: object,
+    order_number: str,
+    total_minor: int,
+    currency: str,
+    link: str,
+    offline: bool = False,
+    method: str = "",
+    reference: str = "",
+    recorded_by: str = "",
+) -> int:
+    """Tell the owners an admin-created order was paid: by the buyer's card, or recorded by an
+    owner as money received outside the card processor (then it also tells the other owners
+    what was recorded and by whom). Returns how many were queued."""
+    return await enqueue_staff_alert(
+        db,
+        kind="bulk_order_paid",
+        dedupe=f"order:{order_id}:bulk-paid",
+        order_number=order_number,
+        total=format_money(total_minor, currency),
+        offline=offline,
+        method=method.replace("_", " "),
+        reference=reference,
+        recorded_by=recorded_by,
+        link=link,
+    )
+
+
+async def enqueue_admin_manual_refund_due(
+    db: AsyncSession,
+    *,
+    transaction_id: object,
+    order_number: str,
+    amount_minor: int,
+    currency: str,
+    original_method: str,
+    original_reference: str,
+    link: str,
+) -> int:
+    """Tell the owners that a refund on an offline payment is waiting for them to send. Goes to
+    the same people as the other staff alerts. Returns how many were queued."""
+    return await enqueue_staff_alert(
+        db,
+        kind="manual_refund_due",
+        dedupe=f"refund:{transaction_id}:manual-due",
+        order_number=order_number,
+        amount=format_money(amount_minor, currency),
+        original_method=original_method,
+        original_reference=original_reference,
+        link=link,
+    )
+
+
 async def enqueue_order_shipped(
     db: AsyncSession,
     *,

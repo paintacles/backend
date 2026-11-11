@@ -299,11 +299,21 @@ class OrderEventResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class BulkSavings(BaseModel):
+    """What the customer saves on an admin-created bulk order: the items at regular prices
+    against what they were charged. Never the provider's discount, cost or floor."""
+
+    regular_subtotal_minor: int
+    you_save_minor: int
+
+
 class OrderResponse(BaseModel):
     id: UUID
     order_number: str
     customer_id: UUID
     status: str
+    kind: str = "standard"
+    bulk: BulkSavings | None = None
     total_minor: int
     currency: str
     provider: str | None = None
@@ -375,8 +385,19 @@ def customer_view(order: object, fulfillment: FulfillmentSummary | None = None) 
     snapshot = getattr(order, "shipping_address", None) or {}
     if snapshot.get("phone_enc"):
         address["phone"] = decrypt_field(snapshot["phone_enc"], "order.shipping_phone")
+    regular = getattr(order, "bulk_regular_subtotal_minor", None)
+    subtotal = full.price_breakdown.get("subtotal_minor")
+    bulk = (
+        BulkSavings(regular_subtotal_minor=regular, you_save_minor=regular - subtotal)
+        if full.kind == "bulk"
+        and isinstance(regular, int)
+        and isinstance(subtotal, int)
+        and regular > subtotal
+        else None
+    )
     return full.model_copy(
         update={
+            "bulk": bulk,
             "events": shown,
             "provider": None,
             "price_breakdown": breakdown,

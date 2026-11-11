@@ -1,0 +1,11 @@
+{% extends "layouts/message.html.j2" %}
+{% import "macros/ui.html.j2" as ui with context %}
+{% set eyebrow = "Admin console" %}
+{% set heading = "A refund is waiting to be sent" %}
+{% set action_label = "Open in admin console" %}
+{% set action_url = link | safe_url %}
+{% block body %}
+{% call ui.paragraph() %}Hi {{ name }},{% endcall %}
+{% call ui.paragraph() %}A refund of <strong>{{ amount }}</strong> was approved for order <strong>{{ order_number }}</strong>. The order was paid outside the card processor, so nothing was sent automatically. Please send the money yourself, then confirm it in the admin console.{% endcall %}
+{% call ui.meta() %}Originally paid by {{ original_method }}, reference {{ original_reference }}{% endcall %}
+{% endblock %}

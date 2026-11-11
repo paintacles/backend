@@ -4,5 +4,5 @@
 {% set heading = "Refund of " ~ amount ~ " approved" %}
 {% block body %}
 {% call ui.meta() %}Order {{ order_number }} &middot; Requested {{ requested_on }}{% endcall %}
-{% call ui.paragraph() %}We approved your refund request and sent it to your card issuer. Card refunds can take 3 to 15 days to appear, depending on your bank. We will email a credit note when it completes.{% endcall %}
+{% call ui.paragraph() %}{% if manual %}We approved your refund request. You paid us directly rather than by card, so we will send the refund to you ourselves and let you know when it is on its way. We will email a credit note when it completes.{% else %}We approved your refund request and sent it to your card issuer. Card refunds can take 3 to 15 days to appear, depending on your bank. We will email a credit note when it completes.{% endif %}{% endcall %}
 {% endblock %}

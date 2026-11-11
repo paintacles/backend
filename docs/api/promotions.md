@@ -59,7 +59,7 @@ Body: `application/json`
 | `per_customer_cap` | integer | No | Min 1.0; Max 1000.0; Default `1` | Most uses per customer. Defaults to 1. |
 | `qualification` | object \| null | No | - | Admin only. Who qualifies (required for qualified and loyalty; optional for an egg, where none means "anyone who enters the code"; not allowed for public and personal). |
 | `qualification.match` | enum string | No | One of: `all`, `any`; Default `"all"` | `all` (every rule must hold) or `any` (one is enough). |
-| `qualification.rules` | array of object | Yes | Min 1 items; Max 5 items | 1 to 5 rules from a closed list: `orders_count`, `orders_in_window`, `lifetime_spend`, `birthday_month`, `purchased_product`, `purchased_collection`. Customers never see these. |
+| `qualification.rules` | array of object | Yes | Min 1 items; Max 5 items | 1 to 5 rules from a closed list: `orders_count`, `orders_in_window`, `lifetime_spend`, `bulk_orders_count`, `birthday_month`, `purchased_product`, `purchased_collection`. Customers never see these. |
 | `max_discoveries` | integer \| null | No | Min 1.0; Max 1000.0 | Eggs only: how many customers may discover it (1 to 1000). |
 | `send_email` | boolean | No | Default `false` | The tick on the create form: email the customers it applies to when the promotion is activated, and remind those who have not used it halfway through and 48 hours before the end (public and qualified only). Unticked, nobody is mailed. |
 
@@ -450,7 +450,7 @@ Body: `application/json`
 | `per_customer_cap` | integer \| null | No | Min 1.0; Max 1000.0 | Editable while active. |
 | `qualification` | object \| null | No | - | Draft only. The audience itself cannot change: make a new promotion instead. |
 | `qualification.match` | enum string | No | One of: `all`, `any`; Default `"all"` | `all` (every rule must hold) or `any` (one is enough). |
-| `qualification.rules` | array of object | Yes | Min 1 items; Max 5 items | 1 to 5 rules from a closed list: `orders_count`, `orders_in_window`, `lifetime_spend`, `birthday_month`, `purchased_product`, `purchased_collection`. Customers never see these. |
+| `qualification.rules` | array of object | Yes | Min 1 items; Max 5 items | 1 to 5 rules from a closed list: `orders_count`, `orders_in_window`, `lifetime_spend`, `bulk_orders_count`, `birthday_month`, `purchased_product`, `purchased_collection`. Customers never see these. |
 | `max_discoveries` | integer \| null | No | Min 1.0; Max 1000.0 | Draft only. |
 | `send_email` | boolean \| null | No | - | Draft only. |
 
@@ -1321,6 +1321,12 @@ Every route-specific code this domain returns, with the routes that can return i
 
 ## Changelog
 
+### 2026-11-10 (bulk orders count) NON-BREAKING
+
+**Added**
+
+- Qualification rule `bulk_orders_count` (`min` 1 to 100), valid for `loyalty` promotions. Admin-created bulk orders no longer count toward `orders_count`, `orders_in_window` or `lifetime_spend`.
+
 ### 2026-10-20 NON-BREAKING
 
 **Changed**
@@ -1414,9 +1420,12 @@ an error or any response. The only customer-facing words are the promotion's own
 | `orders_count` | `min` (1 to 1000) | at least `min` settled orders (a milestone) |
 | `orders_in_window` | `min` (2 to 100), `days` (1 to 365) | at least `min` settled orders delivered in the last `days` days (frequency) |
 | `lifetime_spend` | `min_usd_minor` (100 and up) | settled orders add up to at least this, in USD |
+| `bulk_orders_count` | `min` (1 to 100) | at least `min` settled admin-created bulk orders (an organizer who comes back) |
 | `birthday_month` | none | it is the customer's birthday month (customers.md) |
 | `purchased_product` | `product_id` | a settled order contains that product |
 | `purchased_collection` | `collection_id` | a settled order contains a product the collection shows |
+
+Admin-created **bulk orders** (20 or more units, set up by the shop for a buyer) do not count toward `orders_count`, `orders_in_window` or `lifetime_spend`: one 100 unit order would otherwise read as a single order and its whole value. They are counted only by `bulk_orders_count`. What the reward for them is stays a promotion setting.
 
 A **settled** order is one that was delivered at least `REWARD_SETTLE_DAYS` ago (default 30, 0 to 365)
 and has never had a refund of any amount. A reward is issued after an order settles, never on payment,
@@ -1427,7 +1436,7 @@ down), so the currency a customer pays in does not change what they qualify for.
 Rules by audience:
 
 - `loyalty`: a qualification is required and may only use `orders_count`, `orders_in_window`,
-  `lifetime_spend` and `birthday_month`. Rewards are for loyal customers; a single purchase is not
+  `lifetime_spend`, `bulk_orders_count` and `birthday_month`. Rewards are for loyal customers; a single purchase is not
   loyalty (use an egg). Win-back is not automated: an admin issues it after review (a `personal`
   coupon).
 - `qualified`: a qualification is required.

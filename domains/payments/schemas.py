@@ -6,11 +6,12 @@ reference or a redirect URL.
 """
 
 from datetime import datetime
-from typing import Self
+from typing import Annotated, Literal, Self
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
+from domains.admin.schemas import ReasonedRequest
 from domains.payments.providers import Authorization, CardDetails
 
 
@@ -140,3 +141,22 @@ class TransactionResponse(BaseModel):
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class OfflinePaymentRequest(ReasonedRequest):
+    """An owner recording money received outside the card processor. The amount is the order
+    total and is never an input."""
+
+    method: Literal["bank_transfer", "cash", "other"]
+    reference: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=3, max_length=120)
+    ]
+
+
+class ManualRefundSentRequest(ReasonedRequest):
+    """An owner confirming they sent the money for a refund on an offline payment."""
+
+    method: Literal["bank_transfer", "cash", "other"]
+    reference: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=3, max_length=120)
+    ]

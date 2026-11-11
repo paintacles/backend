@@ -148,7 +148,7 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 
 ### POST /quotes/bulk
 
-Submits an assisted-sales request for a bulk volume order ($\ge 20$ units) of a product.
+Submits an assisted-sales request for a bulk volume order ($\ge 20$ units) of a product, or for a design that is not in the catalog yet (a custom design request).
 
 **Access:** Customer Bearer token  
 **Rate limit:** `10/hour`
@@ -159,11 +159,13 @@ Body: `application/json`
 
 | Field | Type | Required | Constraints | Notes |
 |---|---|---|---|---|
-| `product_id` | UUID string | Yes | Must exist and belong to an active product | The product to order in bulk. |
+| `product_id` | UUID string \| null | One of `product_id` and `custom_design` | Must exist and belong to an active product | The product to order in bulk. Omit it for a custom design request. |
+| `custom_design` | boolean | One of the two | Default `false`; `true` means a design that is not in the catalog | With `true`, `product_id` must be absent and `breakdown_notes` must be at least 20 characters. |
+| `product_kind` | string \| null | No | Only with `custom_design: true`; 1 to 100 characters, lowercase letters, digits and hyphens | The category handle the customer leans towards (`mugs-x4k9q2`, from `GET /catalog/categories`). A handle that names no visible category is dropped, not refused: the response then has `product_kind: null`. |
 | `quantity` | integer | Yes | Minimum `20`; Maximum `10000` | Bulk pricing threshold. |
 | `target_delivery_date` | string (YYYY-MM-DD) \| null | No | Must be at least 7 days in future if provided | Customer event or deadline date. |
 | `destination_country` | string | Yes | 2-letter ISO 3166-1 alpha-2 code | Destination country for freight estimates. |
-| `breakdown_notes` | string | Yes | Min 5; Max 1000 characters; whitespace stripped | Size breakdown, color preferences, and notes. |
+| `breakdown_notes` | string | Yes | Min 5 (min 20 for a custom design); Max 1000 characters; whitespace stripped | Size breakdown, color preferences, and notes. For a custom design, the description of the idea. |
 
 Example payload:
 ```json
@@ -206,15 +208,19 @@ Example payload:
 |---|---|---|
 | `id` | UUID string | Stable unique identifier for the bulk quote. |
 | `status` | enum string | `pending`, `completed`, or `declined`. |
-| `product` | object | Immutable frozen snapshot of the product. |
+| `product` | object | Immutable frozen snapshot of the product. For a custom design, `id` is null, `title` is `Custom design` (with the category's name in brackets when a kind was kept) and `base_price_minor` is `0`. |
 | `quantity` | integer | Total requested volume. |
 | `target_delivery_date` | string (YYYY-MM-DD) \| null | Deadline date if specified. |
 | `destination_country` | string | 2-letter ISO country code. |
 | `breakdown_notes` | string | Size breakdown and event notes. |
+| `custom_design` | boolean | `true` for a design that is not in the catalog. |
+| `product_kind` | string \| null | The kind the customer named for a custom design; otherwise null. |
 | `decline_reason` | string \| null | Present only if declined. |
 | `customer_message` | string \| null | Explanation if declined. |
 | `created_at` | ISO 8601 UTC string | Submission timestamp. |
 | `updated_at` | ISO 8601 UTC string | Update timestamp. |
+
+A customer may have at most 3 custom design requests waiting at once. Custom requests have no product, so the one-pending-per-product rule does not apply to them.
 
 **Status Codes**
 
@@ -223,8 +229,8 @@ Example payload:
 | `201` | Created |
 | `401` | Missing, expired or invalid token |
 | `404` | Product does not exist or is archived (`product_not_found`) |
-| `409` | Customer already has an open pending bulk quote for this product (`duplicate_pending_request`) |
-| `422` | Quantity < 20 (`quantity_below_minimum`), delivery date < 7 days (`delivery_date_too_soon`), or schema violation (`validation_error`) |
+| `409` | Customer already has an open pending bulk quote for this product (`duplicate_pending_request`), or 3 custom design requests waiting (`custom_request_limit`) |
+| `422` | Quantity < 20 (`quantity_below_minimum`), delivery date < 7 days (`delivery_date_too_soon`), or schema violation (`validation_error`; for the product-or-custom rules `meta.errors[].type` is `choose_product_or_custom`, `custom_notes_too_short` or `kind_needs_custom`) |
 | `429` | Rate limit exceeded (`rate_limited`) |
 
 **Error Codes**
@@ -235,6 +241,7 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 |---|---|---|---|---|
 | `product_not_found` | 404 | `product_id` | - | Product does not exist or is archived. |
 | `duplicate_pending_request` | 409 | `product_id` | - | An open pending bulk quote already exists for this product. |
+| `custom_request_limit` | 409 | null | `limit` | The customer already has 3 custom design requests waiting. |
 | `quantity_below_minimum` | 422 | `quantity` | - | Requested quantity is below the minimum threshold of 20 units. |
 | `delivery_date_too_soon` | 422 | `target_delivery_date` | - | Requested delivery date is less than 7 days from today. |
 | `validation_error` | 422 | First failing field | `errors` | Field failed type or constraint validation. |
@@ -375,6 +382,8 @@ Query parameters:
   "pages": 1
 }
 ```
+
+For a `bulk` item, `details` holds `product_id` (null for a custom design, and after the product is deleted), `product_title`, `product_slug`, `custom_design`, `product_kind`, `base_price_minor`, `currency`, `quantity`, `target_delivery_date`, `destination_country` and `breakdown_notes`. A custom design has no product: the console builds it first, then creates the order for the buyer with `POST /admin/orders/bulk`.
 
 **Status Codes**
 
@@ -585,6 +594,8 @@ Path parameters:
   "target_delivery_date": "2026-11-20",
   "destination_country": "US",
   "breakdown_notes": "10 Small, 20 Medium, 20 Large in Heather Grey. Needed for company winter offsite.",
+  "custom_design": false,
+  "product_kind": null,
   "decline_reason": null,
   "customer_message": null,
   "created_at": "2026-10-26T00:15:00Z",

@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from domains.admin import audit
 from domains.admin.models import Admin
+from domains.catalog import category_service
 from domains.catalog.models import Product, ProductStatus, Variant
 from domains.customers.models import Customer
 from domains.quotes import repository
@@ -26,6 +27,7 @@ from domains.quotes.errors import (
     ProductNotFoundError,
     QuantityBelowMinimumError,
     QuoteNotFoundError,
+    TooManyCustomRequestsError,
     VariantNotFoundError,
 )
 from domains.quotes.models import (
@@ -45,6 +47,11 @@ from domains.quotes.schemas import (
     QuoteAdminUpdateRequest,
 )
 from workers import dispatch
+
+# A customer may have this many custom design requests waiting at once.
+CUSTOM_OPEN_LIMIT = 3
+CUSTOM_TITLE = "Custom design"
+CUSTOM_SLUG = "custom-design"
 
 
 async def create_personalisation_quote(
@@ -139,23 +146,43 @@ async def create_bulk_quote(
         if data.target_delivery_date < min_date:
             raise DeliveryDateTooSoonError(str(data.target_delivery_date))
 
-    # 3. Guard against duplicate pending bulk request
-    if await repository.has_pending_bulk(db, customer_id, data.product_id):
-        raise DuplicatePendingQuoteError(data.product_id)
+    product_id: uuid.UUID | None
+    custom_kind: str | None = None
+    if data.custom_design:
+        # 3-4. A custom design has no product to look up and no pending request to collide with.
+        # The cap keeps one customer from filling the review queue with ideas.
+        if await repository.count_pending_custom_bulk(db, customer_id) >= CUSTOM_OPEN_LIMIT:
+            raise TooManyCustomRequestsError(CUSTOM_OPEN_LIMIT)
+        product_id, item_title, item_slug, base_price = None, CUSTOM_TITLE, CUSTOM_SLUG, 0
+        # The kind is a hint. A handle that names no visible category (stale, or hidden since) is
+        # dropped instead of refused: the customer's idea is still worth reading.
+        if data.product_kind:
+            category = await category_service.resolve_filter(db, data.product_kind)
+            if category is not None and category.visible and not category.is_fallback:
+                custom_kind = category.handle
+                item_title = f"{CUSTOM_TITLE} ({category.name})"
+    else:
+        assert data.product_id is not None  # the request schema guarantees one or the other
+        # 3. Guard against duplicate pending bulk request
+        if await repository.has_pending_bulk(db, customer_id, data.product_id):
+            raise DuplicatePendingQuoteError(data.product_id)
 
-    # 4. Query product and determine base price
-    stmt = select(Product).where(Product.id == data.product_id)
-    product = (await db.execute(stmt)).scalar_one_or_none()
-    if product is None:
-        raise ProductNotFoundError(data.product_id)
+        # 4. Query product and determine base price
+        stmt = select(Product).where(Product.id == data.product_id)
+        product = (await db.execute(stmt)).scalar_one_or_none()
+        if product is None:
+            raise ProductNotFoundError(data.product_id)
 
-    if product.status != ProductStatus.ACTIVE:
-        raise InactiveCatalogItemError(data.product_id, f"product status is {product.status.value}")
+        if product.status != ProductStatus.ACTIVE:
+            raise InactiveCatalogItemError(
+                data.product_id, f"product status is {product.status.value}"
+            )
 
-    # Determine base price minor from lowest active variant
-    variant_prices_stmt = select(Variant.price_minor).where(Variant.product_id == product.id)
-    prices = (await db.execute(variant_prices_stmt)).scalars().all()
-    base_price = min(prices) if prices else 0
+        # Determine base price minor from lowest active variant
+        variant_prices_stmt = select(Variant.price_minor).where(Variant.product_id == product.id)
+        prices = (await db.execute(variant_prices_stmt)).scalars().all()
+        product_id, item_title, item_slug = product.id, product.title, product.slug
+        base_price = min(prices) if prices else 0
 
     # 5. Read customer details
     customer = await db.get(Customer, customer_id)
@@ -165,11 +192,13 @@ async def create_bulk_quote(
     # 6. Construct quote with frozen snapshot
     quote = BulkQuote(
         customer_id=customer_id,
-        product_id=product.id,
-        product_title=product.title,
-        product_slug=product.slug,
+        product_id=product_id,
+        product_title=item_title,
+        product_slug=item_slug,
         base_price_minor=base_price,
         currency="USD",
+        custom_design=data.custom_design,
+        custom_kind=custom_kind,
         quantity=data.quantity,
         target_delivery_date=data.target_delivery_date,
         destination_country=data.destination_country.upper(),
@@ -179,7 +208,9 @@ async def create_bulk_quote(
     try:
         quote = await repository.create_bulk(db, quote)
     except IntegrityError as exc:
-        raise DuplicatePendingQuoteError(data.product_id) from exc
+        if product_id is None:
+            raise
+        raise DuplicatePendingQuoteError(product_id) from exc
 
     # 7. Atomic outbox notifications
     customer_name = (
@@ -196,7 +227,7 @@ async def create_bulk_quote(
         db,
         quote_id=quote.id,
         quote_type="bulk order",
-        item_title=product.title,
+        item_title=item_title,
         details=quote_details,
         to_email=customer.email,
         to_name=customer.first_name or "",
@@ -207,7 +238,7 @@ async def create_bulk_quote(
         db,
         quote_id=quote.id,
         quote_type="bulk order",
-        item_title=product.title,
+        item_title=item_title,
         customer_name=customer_name,
         customer_email=customer.email,
         details=quote_details,
@@ -397,6 +428,8 @@ def _to_bulk_response(quote: BulkQuote) -> BulkQuoteResponse:
         target_delivery_date=quote.target_delivery_date,
         destination_country=quote.destination_country,
         breakdown_notes=quote.breakdown_notes,
+        custom_design=quote.custom_design,
+        product_kind=quote.custom_kind,
         decline_reason=quote.decline_reason,
         customer_message=quote.customer_message,
         created_at=quote.created_at,

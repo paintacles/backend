@@ -1,4 +1,4 @@
 {% set subject = "Your refund for order " ~ order_number ~ " was approved" %}
 {% set preheader = "Refund of " ~ amount ~ " approved." %}
 {{ amount }}: refund approved. Order {{ order_number }}, requested {{ requested_on }}.
-Card refunds can take 3 to 15 days to appear. We will email a credit note when it completes.
+{% if manual %}You paid us directly rather than by card, so we will send the refund to you ourselves and let you know when it is on its way. We will email a credit note when it completes.{% else %}Card refunds can take 3 to 15 days to appear. We will email a credit note when it completes.{% endif %}

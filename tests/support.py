@@ -43,13 +43,22 @@ async def register(client, prefix: str = "u") -> dict:
     return {"Authorization": f"Bearer {r.json()['token']}"}
 
 
-async def map_variant(client, admin: dict, variant_id: str, provider: str = "test") -> None:
-    """Give a variant a provider mapping, the precondition for publishing it."""
-    r = await client.put(
-        "/api/v1/fulfillment/variant-map",
-        json={"variant_id": variant_id, "provider": provider, "provider_variant_id": "pv-1"},
-        headers=admin,
-    )
+async def map_variant(
+    client,
+    admin: dict,
+    variant_id: str,
+    provider: str = "test",
+    provider_refs: dict | None = None,
+    print_files: dict | None = None,
+) -> None:
+    """Give a variant a provider mapping, the precondition for publishing it. `provider_refs`
+    carries the provider's own ids (Printify: `print_provider_id`) and `print_files` the design."""
+    body: dict = {"variant_id": variant_id, "provider": provider, "provider_variant_id": "pv-1"}
+    if provider_refs is not None:
+        body["provider_refs"] = provider_refs
+    if print_files is not None:
+        body["print_files"] = print_files
+    r = await client.put("/api/v1/fulfillment/variant-map", json=body, headers=admin)
     assert r.status_code == 200, r.text[:200]
 
 

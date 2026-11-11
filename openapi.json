@@ -5648,6 +5648,118 @@
         }
       }
     },
+    "/api/v1/admin/orders/bulk/quote": {
+      "post": {
+        "tags": [
+          "admin-console"
+        ],
+        "summary": "Quote Bulk Order",
+        "description": "Price an order for a buyer and show the floor (the least the items may total), writing\nnothing. Lines without a price are priced at their regular price so the headroom is visible.",
+        "operationId": "quote_bulk_order_api_v1_admin_orders_bulk_quote_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkOrderQuoteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkOrderQuoteResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/admin/orders/bulk": {
+      "post": {
+        "tags": [
+          "admin-console"
+        ],
+        "summary": "Create Bulk Order",
+        "description": "Create an order for a buyer, who pays it from their own account. Idempotent by key: a\nreplay returns the same order. The response carries the buyer's pay link.",
+        "operationId": "create_bulk_order_api_v1_admin_orders_bulk_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkCreateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkCreated"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/admin/orders": {
       "get": {
         "tags": [
@@ -5676,6 +5788,22 @@
                 }
               ],
               "title": "Status Filter"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Kind"
             }
           },
           {
@@ -12378,6 +12506,124 @@
         }
       }
     },
+    "/api/v1/payments/admin/orders/{order_id}/offline": {
+      "post": {
+        "tags": [
+          "payments-admin"
+        ],
+        "summary": "Record Offline Payment",
+        "description": "Record money received outside the card processor for an admin-created order. Owner only.\nThe amount is the order total. The order is paid exactly as after a card payment.",
+        "operationId": "record_offline_payment_api_v1_payments_admin_orders__order_id__offline_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "order_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Order Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OfflinePaymentRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminPayment"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/payments/admin/refunds/{transaction_id}/manual-sent": {
+      "post": {
+        "tags": [
+          "payments-admin"
+        ],
+        "summary": "Confirm Manual Refund",
+        "description": "Confirm that the owner sent the money for a refund on an offline payment. Owner only.\nOnly now does the payment read as refunded.",
+        "operationId": "confirm_manual_refund_api_v1_payments_admin_refunds__transaction_id__manual_sent_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "transaction_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Transaction Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ManualRefundSentRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminPayment"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/payments/admin/reviews": {
       "get": {
         "tags": [
@@ -14825,6 +15071,110 @@
         }
       }
     },
+    "/internal/sync/retire-event-products": {
+      "post": {
+        "tags": [
+          "internal"
+        ],
+        "summary": "Pull Retire Event Products",
+        "description": "Serverless mirror of the daily sweep that deletes event products and their design file\naddresses a set number of days after their order is fulfilled or cancelled.",
+        "operationId": "pull_retire_event_products_internal_sync_retire_event_products_post",
+        "parameters": [
+          {
+            "name": "X-Task-Secret",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Task-Secret"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Pull Retire Event Products Internal Sync Retire Event Products Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/sync/bulk-payment-reminders": {
+      "post": {
+        "tags": [
+          "internal"
+        ],
+        "summary": "Pull Bulk Payment Reminders",
+        "description": "Serverless mirror of the daily sweep that reminds buyers of unpaid admin-created orders.",
+        "operationId": "pull_bulk_payment_reminders_internal_sync_bulk_payment_reminders_post",
+        "parameters": [
+          {
+            "name": "X-Task-Secret",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Task-Secret"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Pull Bulk Payment Reminders Internal Sync Bulk Payment Reminders Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/internal/sync/expire-promotions": {
       "post": {
         "tags": [
@@ -15613,6 +15963,173 @@
         ],
         "title": "AdminAuthResponse"
       },
+      "AdminBulkInfo": {
+        "properties": {
+          "created_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By"
+          },
+          "cost_unit_usd_minor": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "Cost Unit Usd Minor",
+            "default": {}
+          },
+          "regular_unit_usd_minor": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Regular Unit Usd Minor",
+            "default": {}
+          },
+          "set_unit_usd_minor": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Set Unit Usd Minor",
+            "default": {}
+          },
+          "floor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BulkFloor"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tax_estimate_percent": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tax Estimate Percent"
+          },
+          "print_provider_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Print Provider Id"
+          },
+          "expect_shipping_discount": {
+            "type": "boolean",
+            "title": "Expect Shipping Discount",
+            "default": false
+          },
+          "threshold": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Threshold"
+          },
+          "shipping_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Shipping Source"
+          },
+          "pay_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pay Url"
+          },
+          "retire_on": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retire On"
+          },
+          "retired_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retired At"
+          },
+          "observed": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observed"
+          },
+          "offline_payment": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Offline Payment"
+          }
+        },
+        "type": "object",
+        "title": "AdminBulkInfo",
+        "description": "What the owner needs to judge an admin-created order: what it cost, the floor it was\npriced against, what the provider turned out to charge, and when its event product goes.\nAdmin only; nothing here reaches a customer."
+      },
       "AdminCustomerAddress": {
         "properties": {
           "id": {
@@ -15941,6 +16458,37 @@
         ],
         "title": "AdminLogin"
       },
+      "AdminManualRefund": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "amount_minor": {
+            "type": "integer",
+            "title": "Amount Minor"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "amount_minor",
+          "status",
+          "created_at"
+        ],
+        "title": "AdminManualRefund",
+        "description": "A refund on an offline payment: the owner sends the money by hand. `id` is the refund\ntransaction the owner confirms once it is sent."
+      },
       "AdminOrderDetail": {
         "properties": {
           "id": {
@@ -15996,6 +16544,21 @@
           },
           "gift": {
             "$ref": "#/components/schemas/OrderGift"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind",
+            "default": "standard"
+          },
+          "bulk": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AdminBulkInfo"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "awaiting_owner": {
             "type": "boolean",
@@ -16196,6 +16759,11 @@
             "type": "string",
             "title": "Status"
           },
+          "kind": {
+            "type": "string",
+            "title": "Kind",
+            "default": "standard"
+          },
           "currency": {
             "type": "string",
             "title": "Currency"
@@ -16310,6 +16878,14 @@
             "type": "string",
             "format": "date-time",
             "title": "Created At"
+          },
+          "manual_refunds": {
+            "items": {
+              "$ref": "#/components/schemas/AdminManualRefund"
+            },
+            "type": "array",
+            "title": "Manual Refunds",
+            "default": []
           }
         },
         "type": "object",
@@ -18429,6 +19005,184 @@
         "title": "BulkChannelUpdateRequest",
         "description": "Request to update a channel's publishing flag across multiple products."
       },
+      "BulkCreateRequest": {
+        "properties": {
+          "customer_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Customer Id"
+          },
+          "lines": {
+            "items": {
+              "$ref": "#/components/schemas/BulkLineIn"
+            },
+            "type": "array",
+            "maxItems": 50,
+            "minItems": 1,
+            "title": "Lines"
+          },
+          "address_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Address Id"
+          },
+          "shipping_address": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AddressCreate"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "currency": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 3,
+                "minLength": 3,
+                "pattern": "^[A-Za-z]{3}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Currency"
+          },
+          "notify_buyer": {
+            "type": "boolean",
+            "title": "Notify Buyer",
+            "default": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "customer_id",
+          "lines"
+        ],
+        "title": "BulkCreateRequest"
+      },
+      "BulkCreated": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "order_number": {
+            "type": "string",
+            "title": "Order Number"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "customer_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Customer Id"
+          },
+          "currency": {
+            "type": "string",
+            "title": "Currency"
+          },
+          "total_minor": {
+            "type": "integer",
+            "title": "Total Minor"
+          },
+          "pay_url": {
+            "type": "string",
+            "title": "Pay Url"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "order_number",
+          "status",
+          "kind",
+          "customer_id",
+          "currency",
+          "total_minor",
+          "pay_url"
+        ],
+        "title": "BulkCreated"
+      },
+      "BulkExpectation": {
+        "properties": {
+          "shipping_discount_expected": {
+            "type": "boolean",
+            "title": "Shipping Discount Expected"
+          },
+          "product_discount": {
+            "type": "string",
+            "const": "unknown",
+            "title": "Product Discount",
+            "default": "unknown"
+          }
+        },
+        "type": "object",
+        "required": [
+          "shipping_discount_expected"
+        ],
+        "title": "BulkExpectation"
+      },
+      "BulkFloor": {
+        "properties": {
+          "cost_usd_minor": {
+            "type": "integer",
+            "title": "Cost Usd Minor"
+          },
+          "provider_shipping_usd_minor": {
+            "type": "integer",
+            "title": "Provider Shipping Usd Minor"
+          },
+          "tax_allowance_usd_minor": {
+            "type": "integer",
+            "title": "Tax Allowance Usd Minor"
+          },
+          "total_usd_minor": {
+            "type": "integer",
+            "title": "Total Usd Minor"
+          },
+          "shipping_charged_usd_minor": {
+            "type": "integer",
+            "title": "Shipping Charged Usd Minor"
+          },
+          "min_items_usd_minor": {
+            "type": "integer",
+            "title": "Min Items Usd Minor"
+          },
+          "headroom_usd_minor": {
+            "type": "integer",
+            "title": "Headroom Usd Minor"
+          }
+        },
+        "type": "object",
+        "required": [
+          "cost_usd_minor",
+          "provider_shipping_usd_minor",
+          "tax_allowance_usd_minor",
+          "total_usd_minor",
+          "shipping_charged_usd_minor",
+          "min_items_usd_minor",
+          "headroom_usd_minor"
+        ],
+        "title": "BulkFloor"
+      },
       "BulkLine": {
         "properties": {
           "product_id": {
@@ -18457,6 +19211,248 @@
           "result"
         ],
         "title": "BulkLine"
+      },
+      "BulkLineIn": {
+        "properties": {
+          "variant_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Variant Id"
+          },
+          "quantity": {
+            "type": "integer",
+            "maximum": 10000.0,
+            "minimum": 1.0,
+            "title": "Quantity"
+          },
+          "unit_price_usd_minor": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 100000000.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit Price Usd Minor"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "variant_id",
+          "quantity"
+        ],
+        "title": "BulkLineIn"
+      },
+      "BulkOrderQuoteLine": {
+        "properties": {
+          "variant_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Variant Id"
+          },
+          "sku": {
+            "type": "string",
+            "title": "Sku"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "quantity": {
+            "type": "integer",
+            "title": "Quantity"
+          },
+          "cost_unit_usd_minor": {
+            "type": "integer",
+            "title": "Cost Unit Usd Minor"
+          },
+          "regular_unit_usd_minor": {
+            "type": "integer",
+            "title": "Regular Unit Usd Minor"
+          },
+          "set_unit_usd_minor": {
+            "type": "integer",
+            "title": "Set Unit Usd Minor"
+          },
+          "unit_minor": {
+            "type": "integer",
+            "title": "Unit Minor"
+          },
+          "line_total_minor": {
+            "type": "integer",
+            "title": "Line Total Minor"
+          }
+        },
+        "type": "object",
+        "required": [
+          "variant_id",
+          "sku",
+          "title",
+          "quantity",
+          "cost_unit_usd_minor",
+          "regular_unit_usd_minor",
+          "set_unit_usd_minor",
+          "unit_minor",
+          "line_total_minor"
+        ],
+        "title": "BulkOrderQuoteLine"
+      },
+      "BulkOrderQuoteRequest": {
+        "properties": {
+          "customer_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Customer Id"
+          },
+          "lines": {
+            "items": {
+              "$ref": "#/components/schemas/BulkLineIn"
+            },
+            "type": "array",
+            "maxItems": 50,
+            "minItems": 1,
+            "title": "Lines"
+          },
+          "address_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Address Id"
+          },
+          "shipping_address": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AddressCreate"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "currency": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 3,
+                "minLength": 3,
+                "pattern": "^[A-Za-z]{3}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Currency"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "customer_id",
+          "lines"
+        ],
+        "title": "BulkOrderQuoteRequest"
+      },
+      "BulkOrderQuoteResponse": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "currency": {
+            "type": "string",
+            "title": "Currency"
+          },
+          "lines": {
+            "items": {
+              "$ref": "#/components/schemas/BulkOrderQuoteLine"
+            },
+            "type": "array",
+            "title": "Lines"
+          },
+          "subtotal_minor": {
+            "type": "integer",
+            "title": "Subtotal Minor"
+          },
+          "shipping_minor": {
+            "type": "integer",
+            "title": "Shipping Minor"
+          },
+          "tax_minor": {
+            "type": "integer",
+            "title": "Tax Minor"
+          },
+          "total_minor": {
+            "type": "integer",
+            "title": "Total Minor"
+          },
+          "regular_subtotal_minor": {
+            "type": "integer",
+            "title": "Regular Subtotal Minor"
+          },
+          "you_save_minor": {
+            "type": "integer",
+            "title": "You Save Minor"
+          },
+          "floor": {
+            "$ref": "#/components/schemas/BulkFloor"
+          },
+          "shipping_source": {
+            "type": "string",
+            "title": "Shipping Source"
+          },
+          "expectation": {
+            "$ref": "#/components/schemas/BulkExpectation"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "currency",
+          "lines",
+          "subtotal_minor",
+          "shipping_minor",
+          "tax_minor",
+          "total_minor",
+          "regular_subtotal_minor",
+          "you_save_minor",
+          "floor",
+          "shipping_source",
+          "expectation"
+        ],
+        "title": "BulkOrderQuoteResponse"
+      },
+      "BulkOrdersCount": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "bulk_orders_count",
+            "title": "Type"
+          },
+          "min": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Min"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "type",
+          "min"
+        ],
+        "title": "BulkOrdersCount",
+        "description": "At least `min` settled admin-created bulk orders: the organizer who comes back."
       },
       "BulkPublishReport": {
         "properties": {
@@ -18509,9 +19505,35 @@
       "BulkQuoteCreateRequest": {
         "properties": {
           "product_id": {
-            "type": "string",
-            "format": "uuid",
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Product Id"
+          },
+          "custom_design": {
+            "type": "boolean",
+            "title": "Custom Design",
+            "default": false
+          },
+          "product_kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100,
+                "minLength": 1,
+                "pattern": "^[a-z0-9][a-z0-9-]*$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Product Kind"
           },
           "quantity": {
             "type": "integer",
@@ -18547,12 +19569,12 @@
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "product_id",
           "quantity",
           "destination_country",
           "breakdown_notes"
         ],
-        "title": "BulkQuoteCreateRequest"
+        "title": "BulkQuoteCreateRequest",
+        "description": "A bulk request for a catalog product, or for a design that is not in the catalog yet.\n\nExactly one of `product_id` and `custom_design` is given. A custom request describes the idea\nin the notes and may name the kind of product (a category handle) it leans towards."
       },
       "BulkQuoteResponse": {
         "properties": {
@@ -18590,6 +19612,22 @@
           "breakdown_notes": {
             "type": "string",
             "title": "Breakdown Notes"
+          },
+          "custom_design": {
+            "type": "boolean",
+            "title": "Custom Design",
+            "default": false
+          },
+          "product_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Product Kind"
           },
           "decline_reason": {
             "anyOf": [
@@ -18660,6 +19698,25 @@
           "items"
         ],
         "title": "BulkResult"
+      },
+      "BulkSavings": {
+        "properties": {
+          "regular_subtotal_minor": {
+            "type": "integer",
+            "title": "Regular Subtotal Minor"
+          },
+          "you_save_minor": {
+            "type": "integer",
+            "title": "You Save Minor"
+          }
+        },
+        "type": "object",
+        "required": [
+          "regular_subtotal_minor",
+          "you_save_minor"
+        ],
+        "title": "BulkSavings",
+        "description": "What the customer saves on an admin-created bulk order: the items at regular prices\nagainst what they were charged. Never the provider's discount, cost or floor."
       },
       "CancelAfterRouteRequest": {
         "properties": {
@@ -22674,6 +23731,45 @@
         ],
         "title": "LoginRequest"
       },
+      "ManualRefundSentRequest": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 10,
+            "title": "Reason"
+          },
+          "confirmed": {
+            "type": "boolean",
+            "title": "Confirmed",
+            "description": "Explicit second intent; must be true"
+          },
+          "method": {
+            "type": "string",
+            "enum": [
+              "bank_transfer",
+              "cash",
+              "other"
+            ],
+            "title": "Method"
+          },
+          "reference": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 3,
+            "title": "Reference"
+          }
+        },
+        "type": "object",
+        "required": [
+          "reason",
+          "confirmed",
+          "method",
+          "reference"
+        ],
+        "title": "ManualRefundSentRequest",
+        "description": "An owner confirming they sent the money for a refund on an offline payment."
+      },
       "MarkWarningsRead": {
         "properties": {
           "ids": {
@@ -22993,6 +24089,45 @@
         ],
         "title": "MyReview"
       },
+      "OfflinePaymentRequest": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 10,
+            "title": "Reason"
+          },
+          "confirmed": {
+            "type": "boolean",
+            "title": "Confirmed",
+            "description": "Explicit second intent; must be true"
+          },
+          "method": {
+            "type": "string",
+            "enum": [
+              "bank_transfer",
+              "cash",
+              "other"
+            ],
+            "title": "Method"
+          },
+          "reference": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 3,
+            "title": "Reference"
+          }
+        },
+        "type": "object",
+        "required": [
+          "reason",
+          "confirmed",
+          "method",
+          "reference"
+        ],
+        "title": "OfflinePaymentRequest",
+        "description": "An owner recording money received outside the card processor. The amount is the order\ntotal and is never an input."
+      },
       "OnboardingRequest": {
         "properties": {
           "address": {
@@ -23194,6 +24329,21 @@
           "status": {
             "type": "string",
             "title": "Status"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind",
+            "default": "standard"
+          },
+          "bulk": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BulkSavings"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "total_minor": {
             "type": "integer",
@@ -27005,6 +28155,9 @@
                   "$ref": "#/components/schemas/LifetimeSpend"
                 },
                 {
+                  "$ref": "#/components/schemas/BulkOrdersCount"
+                },
+                {
                   "$ref": "#/components/schemas/BirthdayMonth"
                 },
                 {
@@ -27018,6 +28171,7 @@
                 "propertyName": "type",
                 "mapping": {
                   "birthday_month": "#/components/schemas/BirthdayMonth",
+                  "bulk_orders_count": "#/components/schemas/BulkOrdersCount",
                   "lifetime_spend": "#/components/schemas/LifetimeSpend",
                   "orders_count": "#/components/schemas/OrdersCount",
                   "orders_in_window": "#/components/schemas/OrdersInWindow",

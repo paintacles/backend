@@ -229,3 +229,26 @@ async def get_frozen_print_file(db: AsyncSession, order_item_id: UUID) -> OrderP
         select(OrderPrintFile).where(OrderPrintFile.order_item_id == order_item_id)
     )
     return result.scalar_one_or_none()
+
+
+async def clear_print_file_urls(db: AsyncSession, order_id: UUID) -> int:
+    """Empty the design file addresses frozen onto an order's lines. The one exception to a
+    snapshot never changing: when an event product is retired its design must not be kept. The
+    provider variant id and refs stay (they hold no design). Returns how many lines held
+    addresses."""
+    from domains.orders.models import OrderItem
+
+    rows = (
+        await db.execute(
+            select(OrderPrintFile)
+            .join(OrderItem, OrderItem.id == OrderPrintFile.order_item_id)
+            .where(OrderItem.order_id == order_id)
+        )
+    ).scalars()
+    cleared = 0
+    for row in rows:
+        if row.urls:
+            row.urls = []
+            cleared += 1
+    await db.flush()
+    return cleared

@@ -69,7 +69,9 @@ class PricedLine(BaseModel):
     """One cart line resolved against the catalog snapshot (server truth)."""
 
     sku: str
-    quantity: int = Field(..., ge=1, le=99)
+    # Carts keep their own 99 cap (CartItemAdd, CartLine, CartItemSet); an admin-created bulk
+    # order may hold far more units on one line.
+    quantity: int = Field(..., ge=1, le=10000)
     unit_minor: int = Field(..., ge=0)
 
 
@@ -103,12 +105,14 @@ def price(
     discount_minor: int = 0,
     discount_reason: str | None = None,
     shipping_rule: str = "provider quote",
+    allow_free_shipping: bool = True,
 ) -> PriceBreakdown:
     """Lines and shipping arrive in USD; with `fx` every amount is converted by the single
     conversion function (unit prices first, so a line total is quantity times the displayed
     unit, then shipping), tax is computed on the converted taxable amount, and the total is
     the sum of the converted parts. The free-shipping threshold is compared in USD so
-    rounding in another currency can never flip eligibility."""
+    rounding in another currency can never flip eligibility. `allow_free_shipping` is false for
+    bulk orders: the store pays the provider's shipping on them, so they never ship free."""
     if discount_minor < 0 or shipping_usd_minor < 0:
         raise ValueError("discount_minor and shipping_usd_minor must be >= 0")
     ordered = sorted(lines, key=lambda line: line.sku)
@@ -127,7 +131,7 @@ def price(
     usd_discount = discount if fx is None else 0
 
     threshold = free_shipping_at_usd_minor()
-    if threshold and usd_subtotal - usd_discount >= threshold:
+    if allow_free_shipping and threshold and usd_subtotal - usd_discount >= threshold:
         shipping, rule = 0, f"free at >= {threshold} USD minor units"
     else:
         shipping, rule = convert_usd_minor(shipping_usd_minor, fx), shipping_rule

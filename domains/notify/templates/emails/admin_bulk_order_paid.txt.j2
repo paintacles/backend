@@ -1,0 +1,10 @@
+{% set subject = "Order " ~ order_number ~ (" was marked paid offline" if offline else " was paid") %}
+{% set preheader = total ~ (" recorded offline" if offline else " paid by card") %}
+Hi {{ name }},
+
+{% if offline %}Order {{ order_number }} ({{ total }}) was marked as paid outside the card processor by {{ recorded_by }}: {{ method }}, reference {{ reference }}. If you do not recognise this payment, open the order and check it.{% else %}The buyer paid order {{ order_number }} ({{ total }}) by card. It goes to production once the hold ends.{% endif %}
+{% if link|safe_url %}
+
+Open the order in the admin console:
+{{ link|safe_url }}
+{% endif %}

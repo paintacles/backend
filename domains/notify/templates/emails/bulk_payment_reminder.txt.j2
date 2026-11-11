@@ -1,0 +1,12 @@
+{% set subject = "Order " ~ order_number ~ " is still waiting for your payment" %}
+{% set preheader = "The total is " ~ total ~ ". Sign in to review and pay." %}
+Hi {{ name }}, order {{ order_number }} is still waiting for your payment. The total is {{ total }}.
+
+We start making it once your payment is confirmed.
+{% if link|safe_url %}
+
+Review and pay:
+{{ link|safe_url }}
+{% endif %}
+
+If you have already paid us directly, you can ignore this message while we match your payment.

@@ -25,6 +25,7 @@ from core.crypto import decrypt_field
 from core.logging import get_logger
 from domains.fulfillment import repository
 from domains.fulfillment.adapters import registry
+from domains.fulfillment.adapters.printify import PRINTIFY_STANDARD_SHIPPING
 from domains.fulfillment.errors import (
     CancelNotAllowedError,
     FulfillmentNotFoundError,
@@ -234,7 +235,11 @@ async def route(
                 ),
                 lines=lines,
             ),
-            **({"shipping_method": 1} if adapter.name == "printify" else {}),
+            **(
+                {"shipping_method": PRINTIFY_STANDARD_SHIPPING}
+                if adapter.name == "printify"
+                else {}
+            ),
         )
     except ProviderLineUnmapped as exc:
         # Raised before any request was sent: the order stays paid and unrouted, and the
@@ -250,7 +255,7 @@ async def route(
         carrier=created.carrier,
         raw={
             "create": _redact_recipient(created.raw),
-            "shipping_method": 1 if order.provider == "printify" else None,
+            "shipping_method": PRINTIFY_STANDARD_SHIPPING if order.provider == "printify" else None,
             "files_source": files_source,
         },
     )
@@ -285,7 +290,9 @@ async def _reconcile_shipping(
     """Keep what we quoted next to what the provider charged, and say so when we under-quoted."""
     quote = (order.price_breakdown or {}).get("shipping_quote") or {}
     quoted = quote.get("provider_usd_minor")
-    charged = (provider_raw or {}).get("total_shipping")
+    raw = provider_raw or {}
+    charged = raw.get("total_shipping")
+    total_price, total_tax = raw.get("total_price"), raw.get("total_tax")
     fulfillment.raw = {
         **(fulfillment.raw or {}),
         "shipping": {
@@ -293,8 +300,13 @@ async def _reconcile_shipping(
             "provider_charged_usd_minor": charged,
             "source": quote.get("source"),
         },
+        # What the provider charged in all, kept for every order so the tax estimate and the
+        # bulk discounts can be checked against reality.
+        "cost": {"total_price": total_price, "total_tax": total_tax, "total_shipping": charged},
     }
     await repository.save(db, fulfillment)
+    if order.bulk_meta is not None:
+        await _record_observed_charges(db, order, quoted, charged, total_price, total_tax)
     if isinstance(quoted, int) and isinstance(charged, int) and charged > quoted:
         await ops_service.record_failure(
             db,
@@ -303,6 +315,53 @@ async def _reconcile_shipping(
             f"provider charged {charged} for shipping but {quoted} was quoted",
             {"order_id": str(order.id), "quoted": quoted, "charged": charged},
         )
+
+
+def _int_or_none(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+async def _record_observed_charges(
+    db: AsyncSession,
+    order: Order,
+    quoted: object,
+    charged: object,
+    total_price: object,
+    total_tax: object,
+) -> None:
+    """On an admin-created order, write down what the provider really charged next to what the
+    floor assumed, so the owner can see whether the bulk discounts reached an order made through
+    the API and correct the tax estimate. A figure the provider did not return is left null,
+    never guessed. The field names are the provider's documented ones, to be confirmed on the
+    first real order."""
+    quoted_i, charged_i = _int_or_none(quoted), _int_or_none(charged)
+    price_i, tax_i = _int_or_none(total_price), _int_or_none(total_tax)
+    catalog = sum((item.cost_minor or 0) * item.quantity for item in order.items)
+    known_cost = all(item.cost_minor is not None for item in order.items)
+    product_charged = (
+        price_i - charged_i - tax_i
+        if price_i is not None and charged_i is not None and tax_i is not None
+        else None
+    )
+    order.bulk_meta = {
+        **(order.bulk_meta or {}),
+        "observed": {
+            "shipping_quoted": quoted_i,
+            "shipping_charged": charged_i,
+            # The quote already carries the bulk shipping discount, so a charge at or under it
+            # means the discount applied to the real order too.
+            "shipping_discount_applied": (
+                charged_i <= quoted_i if quoted_i is not None and charged_i is not None else None
+            ),
+            "product_cost_catalog": catalog if known_cost else None,
+            "product_cost_charged": product_charged,
+            "product_discount_applied": (
+                product_charged < catalog if product_charged is not None and known_cost else None
+            ),
+            "tax_charged": tax_i,
+        },
+    }
+    await db.flush()
 
 
 # -- the automatic release ------------------------------------------------------------------

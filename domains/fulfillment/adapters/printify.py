@@ -27,6 +27,7 @@ from shared.providers import (
     FulfillmentLine,
     ProviderError,
     ProviderLineUnmapped,
+    ProviderNotFound,
     ProviderOrder,
     ProviderWebhookEvent,
     Recipient,
@@ -75,6 +76,10 @@ WEBHOOK_TOPICS = {
     "product:publish:succeeded",
     "product:publish:failed",
 }
+
+# Printify's shipping_method for Standard. Every order we send uses it: bulk shipping discounts
+# apply only to Standard, and the buyer's shipping is quoted for it.
+PRINTIFY_STANDARD_SHIPPING = 1
 
 
 class PrintifyAdapter:
@@ -311,7 +316,9 @@ class PrintifyAdapter:
             raw=data,
         )
 
-    async def create_order(self, payload: CreateOrder, shipping_method: int = 1) -> ProviderOrder:
+    async def create_order(
+        self, payload: CreateOrder, shipping_method: int = PRINTIFY_STANDARD_SHIPPING
+    ) -> ProviderOrder:
         if shipping_method not in (1, 2, 3, 4):
             raise ValueError(f"unknown Printify shipping_method: {shipping_method}")
         address_to = self.build_address(payload.recipient)
@@ -350,6 +357,21 @@ class PrintifyAdapter:
         )
         data = response.json()
         return self._to_order(data if isinstance(data, dict) else {})
+
+    async def delete_product(self, *, product_id: str) -> None:
+        """Delete a product from the shop, design and all. Used when an event product is
+        retired, so a customer's custom design does not outlive its order at the provider.
+
+        A product that is already gone counts as deleted, so a retry after a partial failure
+        finishes the job. A 429, a 5xx or a network failure raises a ProviderError (the caller
+        leaves the product and tries again later); a refusal for credentials raises
+        ProviderAuthError. The product's contents are never logged."""
+        try:
+            await call(self._client, "DELETE", f"/shops/{self._shop_id}/products/{product_id}.json")
+        except ProviderNotFound:
+            return
+        except httpx2.HTTPError as exc:
+            raise ProviderError(f"printify product delete: {type(exc).__name__}") from exc
 
     # --- Catalog reads (used by catalog sync; no local state touched) ---
 

@@ -44,6 +44,17 @@ bounds the saved-rates fallback; `SHIPPING_QUOTE_TIMEOUT_SECONDS` (3) and
 The app calls `api.printify.com` at quote and checkout time. Run the crons in ops.md, and in
 serverless mode hit `/internal/tasks/pull` at least every minute.
 
+**Bulk orders.** An admin can create an order for a buyer (`POST /admin/orders/bulk`). `BULK_MIN_UNITS`
+(20, 2 to 1000) is where an order becomes `bulk`; `BULK_MAX_UNITS` (1000, 20 to 10000, never below the
+minimum) is the most units in one order. `BULK_COST_TAX_PERCENT` (`US:6,DEFAULT:6`, each 0 to 30, `DEFAULT`
+required, a bad value fails at boot) estimates the tax the print provider charges on an order's cost
+and is part of the price floor: correct it from `bulk.observed.tax_charged` on real orders.
+`BULK_BLOCKED_PRINT_PROVIDER_IDS` (`99`, Printify Choice) lists print providers a bulk order refuses.
+`BULK_RETIRE_AFTER_DAYS` (7, 1 to 90) is how long after an order is fulfilled or cancelled its event
+product and stored design file addresses are deleted by the daily `retire-event-products` sweep (see
+ops.md). `BULK_PAYMENT_REMINDER_DAYS` (3, 1 to 60) is how long an admin-created order may stay unpaid before its buyer gets one reminder email (the daily `bulk-payment-reminders` sweep). Shipping on a bulk order must come from a live provider quote, so the app calls `api.printify.com`
+when an admin quotes or creates one, and the print provider must be reachable for the sweep to finish.
+
 **Promotions.** `PROMOTION_MAX_DAYS` (89; 1 to 89) is the longest any promotion may run: every promotion
 needs an end date inside it. `CART_ABANDON_DAYS` (30) is how long a cart can sit untouched before the
 daily sweep marks it abandoned. `REWARD_SETTLE_DAYS` (30; 0 to 365) is how long after delivery an order

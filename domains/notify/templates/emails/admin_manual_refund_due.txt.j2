@@ -1,0 +1,12 @@
+{% set subject = "Send a " ~ amount ~ " refund for order " ~ order_number %}
+{% set preheader = "An offline payment is being refunded. Send it by hand and confirm it." %}
+Hi {{ name }},
+
+A refund of {{ amount }} was approved for order {{ order_number }}. The order was paid outside the card processor, so nothing was sent automatically. Please send the money yourself, then confirm it in the admin console.
+
+Originally paid by {{ original_method }}, reference {{ original_reference }}.
+{% if link|safe_url %}
+
+Open the order in the admin console:
+{{ link|safe_url }}
+{% endif %}

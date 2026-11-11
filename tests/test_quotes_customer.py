@@ -4,6 +4,7 @@ from datetime import date, timedelta
 
 import pytest
 
+from tests.category_support import make_category
 from tests.rewards_support import customer
 from tests.test_cart_quote_checkout import _product
 
@@ -219,3 +220,163 @@ async def test_customer_can_view_own_quotes(client, admin_headers):
     assert len(data["bulk"]) == 1
     assert data["personalisation"][0]["category"] == "specific_color"
     assert data["bulk"][0]["quantity"] == 25
+
+
+CUSTOM = {
+    "custom_design": True,
+    "quantity": 40,
+    "destination_country": "US",
+    "breakdown_notes": "A reunion tee with our family crest and the year 2027.",
+}
+
+
+@pytest.mark.asyncio
+async def test_customer_can_ask_for_a_design_that_is_not_in_the_catalog(client, admin_headers, db):
+    mugs = await make_category(db, "Mugs", ["mug"])
+    h, _ = await shopper(client)
+
+    r = await client.post(f"{Q}/bulk", json={**CUSTOM, "product_kind": mugs.handle}, headers=h)
+
+    assert r.status_code == 201, r.text
+    data = r.json()
+    assert data["custom_design"] is True
+    assert data["product_kind"] == mugs.handle
+    assert data["product"]["id"] is None
+    # The title names the category, never the random part of its handle.
+    assert data["product"]["title"] == "Custom design (Mugs)"
+    assert data["status"] == "pending"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["blankets-zzzzzz", "not-a-category"])
+async def test_a_kind_that_names_no_category_is_dropped_not_refused(client, admin_headers, kind):
+    h, _ = await shopper(client)
+
+    r = await client.post(f"{Q}/bulk", json={**CUSTOM, "product_kind": kind}, headers=h)
+
+    assert r.status_code == 201, r.text
+    assert r.json()["product_kind"] is None
+    assert r.json()["product"]["title"] == "Custom design"
+
+
+@pytest.mark.asyncio
+async def test_a_hidden_category_is_not_kept_as_a_kind(client, admin_headers, db):
+    hidden = await make_category(db, "Secret", [], visible=False)
+    h, _ = await shopper(client)
+
+    r = await client.post(f"{Q}/bulk", json={**CUSTOM, "product_kind": hidden.handle}, headers=h)
+
+    assert r.status_code == 201, r.text
+    assert r.json()["product_kind"] is None
+
+
+@pytest.mark.asyncio
+async def test_a_custom_request_needs_no_kind(client, admin_headers):
+    h, _ = await shopper(client)
+
+    r = await client.post(f"{Q}/bulk", json=CUSTOM, headers=h)
+
+    assert r.status_code == 201, r.text
+    assert r.json()["product_kind"] is None
+
+
+@pytest.mark.asyncio
+async def test_a_request_is_a_product_or_a_custom_design_never_both_or_neither(
+    client, admin_headers
+):
+    pid, _ = await _product(client, admin_headers)
+    h, _ = await shopper(client)
+
+    both = await client.post(f"{Q}/bulk", json={**CUSTOM, "product_id": pid}, headers=h)
+    neither = await client.post(
+        f"{Q}/bulk",
+        json={"quantity": 40, "destination_country": "US", "breakdown_notes": "10 Small, 30 Large"},
+        headers=h,
+    )
+
+    for r in (both, neither):
+        assert r.status_code == 422, r.text
+        assert "choose_product_or_custom" in r.text
+
+
+@pytest.mark.asyncio
+async def test_a_custom_request_must_describe_the_design(client, admin_headers):
+    h, _ = await shopper(client)
+
+    r = await client.post(
+        f"{Q}/bulk", json={**CUSTOM, "breakdown_notes": "Something nice"}, headers=h
+    )
+
+    assert r.status_code == 422
+    assert "custom_notes_too_short" in r.text
+
+
+@pytest.mark.asyncio
+async def test_a_product_kind_goes_only_with_a_custom_request(client, admin_headers):
+    pid, _ = await _product(client, admin_headers)
+    h, _ = await shopper(client)
+
+    r = await client.post(
+        f"{Q}/bulk",
+        json={
+            "product_id": pid,
+            "product_kind": "mugs",
+            "quantity": 30,
+            "destination_country": "US",
+            "breakdown_notes": "All in navy.",
+        },
+        headers=h,
+    )
+
+    assert r.status_code == 422
+    assert "kind_needs_custom" in r.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["Mugs", "mugs and more", "../etc", "", "x" * 101])
+async def test_a_product_kind_must_look_like_a_category_handle(client, admin_headers, kind):
+    h, _ = await shopper(client)
+
+    r = await client.post(f"{Q}/bulk", json={**CUSTOM, "product_kind": kind}, headers=h)
+
+    assert r.status_code == 422, r.text
+
+
+@pytest.mark.asyncio
+async def test_open_custom_requests_are_capped_and_a_catalog_request_is_not_blocked(
+    client, admin_headers
+):
+    pid, _ = await _product(client, admin_headers)
+    h, _ = await shopper(client)
+
+    for _n in range(3):
+        assert (await client.post(f"{Q}/bulk", json=CUSTOM, headers=h)).status_code == 201
+
+    fourth = await client.post(f"{Q}/bulk", json=CUSTOM, headers=h)
+    assert fourth.status_code == 409
+    assert fourth.json()["error"]["code"] == "custom_request_limit"
+    assert fourth.json()["error"]["meta"] == {"limit": 3}
+
+    catalog = await client.post(
+        f"{Q}/bulk",
+        json={
+            "product_id": pid,
+            "quantity": 30,
+            "destination_country": "US",
+            "breakdown_notes": "All in navy.",
+        },
+        headers=h,
+    )
+    assert catalog.status_code == 201, catalog.text
+
+
+@pytest.mark.asyncio
+async def test_a_custom_request_is_listed_for_the_customer(client, admin_headers, db):
+    mugs = await make_category(db, "Mugs", ["mug"])
+    h, _ = await shopper(client)
+    await client.post(f"{Q}/bulk", json={**CUSTOM, "product_kind": mugs.handle}, headers=h)
+
+    r = await client.get(f"{Q}/me", headers=h)
+
+    (quote,) = r.json()["bulk"]
+    assert quote["custom_design"] is True and quote["product_kind"] == mugs.handle

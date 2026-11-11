@@ -79,12 +79,14 @@ only a clock: it knows when each route is due and calls it. All the real work ha
 | `release-held-orders` | Orders and fulfilment | every 15 min | **Critical** (backstop) | A lost release task leaves a paid order unprinted. |
 | `reconcile-payments` | Payments | every 10 min | **Critical** (backstop) | A lost payment webhook leaves a paid order looking unpaid. |
 | `reconcile-fulfillments` | Orders and fulfilment | hourly, at :00 | High (backstop) | Order status stops advancing when a supplier webhook is lost. |
+| `retire-event-products` | Orders and fulfilment | daily 05:20 | Medium | Event products and their design file addresses are kept past the days customers were told, so the "we do not keep your designs" promise stops being true. |
 | `printify-availability` | Orders and fulfilment | every 15 min | High | Products that can no longer be bought stay on the storefront highlights. |
 | `printify-shipping` | Orders and fulfilment | daily 03:00 | Medium | Shipping rate fallback goes stale (only matters when live quotes fail). |
 | `image-renditions` | Catalog | every 10 min (backstop) | Medium | New product images stay unresized. |
 | `recommendations` | Catalog | at :07 and :37 | Medium | "You may also like" and trending go stale. |
 | `promotion-rewards` | Customer messages | at :03, :18, :33, :48 | Medium | Promotion emails, loyalty coupons and lapsed order holds are delayed. |
 | `cart-reminders` | Customer messages | at :10 and :40 | Low | Customers stop getting the one cart reminder. |
+| `bulk-payment-reminders` | Customer messages | daily 17:40 | Low | Buyers of unpaid admin-created orders get no reminder. |
 | `notify-health` | Customer messages | hourly, at :05 | Medium | Failing email goes unnoticed. |
 | `abandon-carts` | Customer messages | daily 04:30 | Low | Carts are not marked abandoned, and the gift recipient addresses on them are kept. |
 | `review-requests` | Customer messages | daily 09:30 | Low | Review request emails are not sent. |
@@ -163,6 +165,22 @@ For every job: the request is `POST /internal/sync/<id>` unless stated, with `X-
   missed and this repaired it.
 - **Worrying:** `failed` above 0 repeatedly.
 
+#### `retire-event-products`: delete custom designs after the event
+- **What it does:** for each admin-created order (bulk or event order) that was fulfilled or
+  cancelled at least `BULK_RETIRE_AFTER_DAYS` (7) days ago, deletes its event product here and at the
+  print supplier, and empties the design file addresses stored for the order's lines. The order
+  itself stays: its item titles, quantities and prices are the record of the sale.
+- **Safe to repeat:** an order is done once it has a `retired_at`. A supplier that does not answer
+  leaves the product in place and the next run finishes it; a product the supplier no longer has
+  counts as done. At most 10 orders a run, oldest first, one failing order never stops the rest.
+- **What it leaves alone:** an order with an open refund request or a refund still in flight, a
+  product another unfinished order or a cart still uses, and a product that is no longer a draft.
+- **Response:** `{"retired": n, "waiting": n, "failed": n}`. `waiting` is orders held back for the
+  reasons above and tried again on the next run.
+- **Worrying:** `failed` above 0 on several days running (the supplier is refusing or unreachable),
+  or `waiting` that never clears. Failures are listed in the admin console's failed jobs under
+  `bulk.retire_product`.
+
 #### `printify-availability`: stock and availability check
 - **What it does:** re-reads stock for the products checked longest ago, writes stock levels, and
   takes products that can no longer be bought off the storefront highlights.
@@ -215,6 +233,15 @@ them.
   that plus 72 hours, queues the one reminder email (promotional opt-in only, no discount). At most
   100 carts a run; each cart is marked so it never gets a second reminder.
 - **Response:** `{"cart_reminders": n}`.
+
+#### `bulk-payment-reminders`
+- **What it does:** for each admin-created order (bulk or event order) still waiting for payment
+  `BULK_PAYMENT_REMINDER_DAYS` (3) days after it was made, with no payment in progress, queues the
+  one reminder email to its buyer with the same pay link. At most 100 orders a run; each order is
+  marked so it never gets a second reminder, even when its buyer cannot be mailed.
+- **Response:** `{"reminders": n, "skipped": n}`. `skipped` is orders paid or claimed by another run
+  in the meantime, buyers who cannot be mailed, and emails the send gate stopped.
+- **Worrying:** nothing urgent; a missed day is caught on the next run.
 
 #### `abandon-carts`
 - **What it does:** marks carts untouched for `CART_ABANDON_DAYS` (30) as abandoned. The items are

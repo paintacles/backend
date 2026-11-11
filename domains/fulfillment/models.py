@@ -93,7 +93,9 @@ class OrderPrintFile(IdMixin, TimestampMixin, Base):
     The provider variant id and mapped print-file URLs are copied from the variant
     mapping when the order is created. The mapping is editable at any time; an
     order already sold must not print differently because an admin edited it later.
-    One row per order item, written once, never updated.
+    One row per order item, written once, never updated. The one exception is retirement of an
+    event product (orders.bulk_retention): its `urls`, which are the customer's design, are
+    emptied so the design is not kept.
     """
 
     __tablename__ = "order_print_files"

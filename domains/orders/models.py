@@ -55,6 +55,9 @@ class OrderEventKind(str, enum.Enum):
     ADJUSTMENT = "adjustment"
 
 
+ORDER_KIND_STANDARD = "standard"
+ORDER_KIND_BULK = "bulk"
+
 GIFT_MESSAGE_MAX = 200  # the length of the card the gift message is typed onto
 
 
@@ -148,6 +151,7 @@ class Order(GiftMixin, IdMixin, TimestampMixin, Base):
     __tablename__ = "orders"
     __table_args__ = (
         UniqueConstraint("customer_id", "idempotency_key", name="uq_order_idempotency"),
+        CheckConstraint("kind IN ('standard','bulk')", name="kind_valid"),
     )
 
     order_number: Mapped[str] = mapped_column(String(32), unique=True, nullable=False, index=True)
@@ -173,6 +177,19 @@ class Order(GiftMixin, IdMixin, TimestampMixin, Base):
     fulfillment_release_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True, index=True
     )
+
+    # 'bulk' is 20 or more units in one admin-created order (BULK_MIN_UNITS). A string with a
+    # check constraint, not an enum: adding a kind then needs no Postgres enum migration.
+    kind: Mapped[str] = mapped_column(
+        String(16), nullable=False, default=ORDER_KIND_STANDARD, server_default=ORDER_KIND_STANDARD
+    )
+    # Admin-only pricing record of an order the owner built in the console (cost, floor, print
+    # provider, observed charges). Non-null means the order was admin-created, whatever its
+    # kind. Never part of a customer schema.
+    bulk_meta: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    # What the lines would cost at regular catalog prices, in the order currency: the customer
+    # is shown the difference as their saving.
+    bulk_regular_subtotal_minor: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     items: Mapped[list[OrderItem]] = relationship(
         back_populates="order", cascade="all, delete-orphan", order_by="OrderItem.created_at"

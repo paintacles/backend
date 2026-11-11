@@ -5,16 +5,21 @@ Money rules (principles 4, 9, 24):
 - Every charge attempt is written as an `initiated` ledger row and COMMITTED
   before the provider is called, so a crash or timeout leaves a reconcilable
   record. The reference is "{payment.id}-{attempt}" and is the idempotency anchor.
-- `mark_paid` is reachable only from `_confirm`, which runs only after an
-  authoritative provider read (`fetch_charge`) agrees on status, amount,
-  currency and reference. The webhook, the 3DS return and the reconcile sweep
-  all funnel into `apply_charge_event`, under one row lock, so they cannot
-  diverge or double-confirm.
+- `mark_paid` is reachable from exactly two places. `_confirm` runs only after an
+  authoritative provider read (`fetch_charge`) agrees on status, amount, currency and
+  reference. The webhook, the 3DS return and the reconcile sweep all funnel into
+  `apply_charge_event`, under one row lock, so they cannot diverge or double-confirm.
+  `record_offline_payment` is the deliberate second path: an owner attests that money
+  arrived outside the card processor (a bank transfer, cash). It needs a reason and explicit
+  confirmation, writes a CONFIRMED payment with provider `offline`, and leaves an audit row.
 - Refunds are asynchronous: they reserve their amount (cap counts initiated,
   pending and succeeded), and the payment/order/credit note only change when
   the provider reports success.
 - A provider failure with an unknown outcome never marks a payment failed; it
   surfaces as 503 and the sweep resolves it by reference lookup.
+- A refund on an offline payment calls no provider: approving it leaves the refund
+  transaction `pending` with `raw.manual`, and tells the owner to send the money. Only
+  `confirm_manual_refund` settles it.
 - One deliberate exception to "only an admin approves a refund": cancelling a paid order
   before it goes to print refunds it in full automatically (auto_refund_for_cancellation).
   The customer's cancel is the intent; it runs on the same durable-intent path as an admin
@@ -25,10 +30,14 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.config import SUPPORTED_CURRENCIES
 from core.logging import get_logger
+from domains.admin import audit
+from domains.admin.errors import UnconfirmedError
+from domains.admin.models import Admin
 from domains.billing import service as billing_service
 from domains.billing.errors import InvoiceMismatchError
 from domains.customers import repository as customers_repo
@@ -42,6 +51,9 @@ from domains.payments.errors import (
     AuthorizationRejectedError,
     ChargeCheckUnavailableError,
     ChargeNotRefundableError,
+    ManualRefundNotPendingError,
+    OfflinePaymentNotAllowedError,
+    OfflineReferenceReusedError,
     OrderNotPayableError,
     OverRefundError,
     PaymentInProgressError,
@@ -53,6 +65,7 @@ from domains.payments.errors import (
     PaymentUnderReviewError,
     RefundNotAllowedError,
     RefundNotConfirmedError,
+    RefundNotFoundError,
     RefundRequestNotFoundError,
     RefundRequestNotOpenError,
     ReviewRefundUnsupportedError,
@@ -60,6 +73,7 @@ from domains.payments.errors import (
     TooManyRefundRequestsError,
 )
 from domains.payments.models import (
+    OFFLINE_REF_PREFIX,
     Payment,
     PaymentReview,
     PaymentReviewKind,
@@ -111,6 +125,10 @@ _PAID_STATES = (
     PaymentStatus.REFUNDED,
 )
 _SETTLED = ("succeeded", "failed", "mismatch", "duplicate")
+
+# Money received outside the card processor, recorded by an owner. A payment with this provider
+# never reaches the card provider: not to charge, not to look up, not to refund.
+OFFLINE_PROVIDER = "offline"
 
 
 # -- plumbing -----------------------------------------------------------------------
@@ -572,6 +590,38 @@ async def _post_confirm(
         (txn.raw or {}).get("intent") or {},
         (txn.raw or {}).get("payment_method") or {},
     )
+    if order.bulk_meta is not None and payment.provider != OFFLINE_PROVIDER:
+        await _notify_bulk_paid(db, order)
+
+
+async def _notify_bulk_paid(
+    db: AsyncSession,
+    order: Order,
+    *,
+    offline: dict | None = None,
+    recorded_by: str = "",
+) -> None:
+    """Tell the owners an admin-created order was paid. Never undoes the payment: a failure to
+    queue the alert is logged, and the order stays paid."""
+    from core.config import admin_base_url
+    from workers import dispatch
+
+    try:
+        async with db.begin_nested():
+            await dispatch.enqueue_admin_bulk_order_paid(
+                db,
+                order_id=order.id,
+                order_number=order.order_number,
+                total_minor=order.total_minor,
+                currency=order.currency,
+                link=f"{admin_base_url()}/orders/{order.id}",
+                offline=offline is not None,
+                method=str((offline or {}).get("method", "")),
+                reference=str((offline or {}).get("reference", "")),
+                recorded_by=recorded_by,
+            )
+    except SQLAlchemyError as exc:
+        log.warning("bulk paid alert not queued order=%s: %s", order.id, type(exc).__name__)
 
 
 async def _save_card_if_requested(
@@ -841,7 +891,11 @@ async def _open_request_locked(
 
 
 async def _notify_refund_decision(
-    db: AsyncSession, payment: Payment, request: RefundRequest, approved: bool
+    db: AsyncSession,
+    payment: Payment,
+    request: RefundRequest,
+    approved: bool,
+    manual: bool = False,
 ) -> None:
     """Queue the customer email in the decision's own transaction (outbox: both runner modes)."""
     order = (await db.execute(select(Order).where(Order.id == payment.order_id))).scalar_one()
@@ -860,7 +914,33 @@ async def _notify_refund_decision(
             "order_number": order.order_number,
             "amount": format_money(request.amount_minor, payment.currency),
             "requested_on": request.created_at.strftime("%Y-%m-%d"),
+            # An offline payment is refunded by hand, not back to a card.
+            "manual": manual,
         },
+    )
+
+
+async def _notify_manual_refund_due(
+    db: AsyncSession, payment: Payment, txn: PaymentTransaction, order: Order
+) -> None:
+    """Tell the owners a refund on an offline payment is waiting for them to send."""
+    from core.config import admin_base_url
+    from workers import dispatch
+
+    original = next(
+        (t for t in payment.transactions if t.kind == "charge" and t.status == "succeeded"), None
+    )
+    recorded = (original.raw or {}).get("offline") if original else None
+    recorded = recorded or {}
+    await dispatch.enqueue_admin_manual_refund_due(
+        db,
+        transaction_id=txn.id,
+        order_number=order.order_number,
+        amount_minor=txn.amount_minor,
+        currency=payment.currency,
+        original_method=str(recorded.get("method", "offline")).replace("_", " "),
+        original_reference=str(recorded.get("reference", "")),
+        link=f"{admin_base_url()}/orders/{order.id}",
     )
 
 
@@ -976,7 +1056,20 @@ async def _execute_approved(
             "decision_reason": reason,
         },
     )
-    await _notify_refund_decision(db, payment, request, approved=True)
+    manual = payment.provider == OFFLINE_PROVIDER
+    await _notify_refund_decision(db, payment, request, approved=True, manual=manual)
+    if manual:
+        # The card provider has no record of this money: asking it to return it would fail. The
+        # transaction stays `pending` (so its amount stays reserved against the cap) until the
+        # owner sends the money and confirms it. Status values are reused, not added:
+        # RefundRequestStatus is a Postgres enum.
+        txn.status = "pending"
+        _with_raw(txn, manual=True)
+        await repository.save(db, txn)
+        order = (await db.execute(select(Order).where(Order.id == payment.order_id))).scalar_one()
+        await _notify_manual_refund_due(db, payment, txn, order)
+        await db.commit()
+        return request, payment
     await db.commit()  # the approval and the durable refund intent, before the provider call
     refreshed = await _send_refund(db, payment.id, txn.id, actor)
     return request, refreshed
@@ -1148,6 +1241,134 @@ async def _settle_refund(
             {"payment_id": str(payment.id)},
         )
     return payment
+
+
+# -- offline payments ----------------------------------------------------------------------
+
+
+async def record_offline_payment(
+    db: AsyncSession,
+    admin: Admin,
+    order_id: UUID,
+    method: str,
+    reference: str,
+    reason: str,
+    confirmed: bool,
+) -> Payment:
+    """An owner records money received outside the card processor for an admin-created order.
+
+    The amount is the order total, never an input. The order row is locked first, so two
+    simultaneous recordings (or a recording racing the buyer's card payment) serialize: the
+    loser sees an order that is no longer waiting for payment. An order that has a card
+    attempt in flight, or any payment that is not a failed one, is refused: replaying a
+    recording never makes a second payment."""
+    if confirmed is not True:
+        raise UnconfirmedError()
+    order = await _lock_order(db, order_id)
+    if order is None:
+        raise OrderNotPayableError(order_id, "missing")
+    if order.status != OrderStatus.PENDING_PAYMENT or order.bulk_meta is None:
+        raise OfflinePaymentNotAllowedError(order.id, order.status.value)
+    payment = await repository.get_payment_for_order(db, order.id, lock=True)
+    if payment is not None and payment.status != PaymentStatus.FAILED:
+        raise OfflinePaymentNotAllowedError(order.id, f"payment_{payment.status.value}")
+    reference = reference.strip()
+    # One transfer pays one order: the same reference on a second order is almost always a
+    # slip, and is how one real payment would be counted twice.
+    if await repository.offline_reference_used_elsewhere(
+        db, f"{OFFLINE_REF_PREFIX}{reference}", order.id
+    ):
+        raise OfflineReferenceReusedError(order.id)
+    if payment is None:
+        payment = Payment(
+            order_id=order.id, amount_minor=order.total_minor, currency=order.currency
+        )
+    payment.amount_minor = order.total_minor
+    payment.currency = order.currency
+    payment.provider = OFFLINE_PROVIDER
+    payment.status = PaymentStatus.CONFIRMED
+    payment.provider_ref = f"{OFFLINE_REF_PREFIX}{reference}"
+    payment.failure_code = None
+    payment.next_action = None
+    await repository.save(db, payment)
+    actor = f"admin:{admin.id}"
+    recorded = {"method": method, "reference": reference, "recorded_by": actor}
+    txn = PaymentTransaction(
+        payment_id=payment.id,
+        kind="charge",
+        amount_minor=payment.amount_minor,
+        status="succeeded",
+        reference=f"offline-{payment.id}",
+        provider_ref=f"{OFFLINE_REF_PREFIX}{reference}",
+        fee_minor=0,
+        raw={"offline": recorded},
+    )
+    db.add(txn)
+    await db.flush()
+    await db.refresh(payment, attribute_names=["transactions"])
+    # Assigned as a new dict so the JSONB change is tracked.
+    order.bulk_meta = {**(order.bulk_meta or {}), "offline_payment": recorded}
+    await repository.save(db, order)
+    await orders_service.mark_paid(db, order.id, actor, payment.amount_minor)
+    await _post_confirm(db, payment, txn, order, actor)
+    await _notify_bulk_paid(db, order, offline=recorded, recorded_by=admin.name or admin.email)
+    await audit.record(
+        db,
+        admin,
+        "order_paid_offline",
+        "order",
+        order.id,
+        method=method,
+        reference=reference,
+        amount_minor=payment.amount_minor,
+        reason=reason,
+    )
+    return payment
+
+
+async def confirm_manual_refund(
+    db: AsyncSession,
+    admin: Admin,
+    transaction_id: UUID,
+    method: str,
+    reference: str,
+    reason: str,
+    confirmed: bool,
+) -> Payment:
+    """The owner has sent the money for a refund on an offline payment. Only now does the
+    payment read as refunded: the same settlement a card refund gets (payment status, order
+    status, credit note), after the owner's word instead of the provider's."""
+    if confirmed is not True:
+        raise UnconfirmedError()
+    payment_id = await repository.payment_id_for_txn(db, transaction_id)
+    payment = await _lock_payment(db, payment_id) if payment_id else None
+    if payment is None:
+        raise RefundNotFoundError(transaction_id)
+    txn = _txn_by_id(payment, transaction_id)
+    if (
+        txn.kind != "refund"
+        or txn.status != "pending"
+        or not (txn.raw or {}).get("manual")
+        or payment.provider != OFFLINE_PROVIDER
+    ):
+        raise ManualRefundNotPendingError(transaction_id, txn.status)
+    actor = f"admin:{admin.id}"
+    txn.provider_ref = f"{OFFLINE_REF_PREFIX}{reference}"
+    _with_raw(txn, sent={"method": method, "reference": reference, "recorded_by": actor})
+    await repository.save(db, txn)
+    settled = await _settle_refund(db, payment, txn, actor)
+    await audit.record(
+        db,
+        admin,
+        "refund_sent_offline",
+        "payment_transaction",
+        txn.id,
+        method=method,
+        reference=reference,
+        amount_minor=txn.amount_minor,
+        reason=reason,
+    )
+    return settled
 
 
 AUTO_REFUND_ACTOR = "system:hold-cancel"

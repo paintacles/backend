@@ -21,6 +21,7 @@ from domains.catalog.recommendation_models import (
 )
 from domains.catalog.repository import _DETAIL
 from domains.orders.models import (
+    ORDER_KIND_BULK,
     Cart,
     CartItem,
     Order,
@@ -107,6 +108,9 @@ async def settled_events(
             OrderEvent.kind == OrderEventKind.PAID,
             OrderEvent.created_at <= before,
             Order.status.in_(COUNTED),
+            # A one-off event purchase (an organizer's 100 shirts) says nothing about what
+            # shoppers buy together, and its product is deleted after the event.
+            Order.kind != ORDER_KIND_BULK,
         )
         .order_by(OrderEvent.created_at, OrderEvent.id)
         .limit(limit)

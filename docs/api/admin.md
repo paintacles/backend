@@ -42,6 +42,7 @@ Query parameters:
 | Name | Type | Required | Constraints | Notes |
 |---|---|---|---|---|
 | `status_filter` | string \| null | No | - | Only orders in this status: `pending_payment`, `paid`, `routed`, `fulfilled`, `cancelled` or `refunded`. Anything else is `422 invalid_status`. |
+| `kind` | string \| null | No | - | Only orders of this kind: `standard` or `bulk`. Anything else is `422 invalid_kind`. |
 | `email` | string \| null | No | - | Customer email prefix. |
 | `number` | string \| null | No | - | Order number prefix. |
 | `since` | ISO 8601 UTC string \| null | No | - | Only orders created at or after this time (ISO 8601). |
@@ -64,6 +65,7 @@ This route returns a page of results. Send `page` (1-indexed) and `page_size` (d
       "id": "550e8400-e29b-41d4-a716-446655440000",
       "order_number": "PT-1001",
       "status": "paid",
+      "kind": "standard",
       "currency": "USD",
       "total_minor": 3000,
       "customer_id": "550e8400-e29b-41d4-a716-446655440000",
@@ -87,6 +89,7 @@ This route returns a page of results. Send `page` (1-indexed) and `page_size` (d
 | `items[].id` | UUID string | Stable identifier. |
 | `items[].order_number` | string | Human-readable order number shown to the customer. |
 | `items[].status` | string | `pending_payment`, `paid`, `routed`, `fulfilled`, `cancelled` or `refunded`. |
+| `items[].kind` | string | `standard`, or `bulk` for an admin-created order of 20 or more units. |
 | `items[].currency` | string | ISO 4217 currency code. |
 | `items[].total_minor` | integer | Amount in minor currency units (cents). |
 | `items[].customer_id` | UUID string | Identifier of the customer. |
@@ -107,7 +110,7 @@ This route returns a page of results. Send `page` (1-indexed) and `page_size` (d
 | `200` | Success |
 | `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
 | `403` | Token is not an admin token, or the admin lacks the role or network access |
-| `422` | The `status_filter` value is not one of the order statuses |
+| `422` | The `status_filter` value is not one of the order statuses, or `kind` is not `standard` or `bulk` |
 | `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
 | `500` | Unexpected server error; the body may not use the error envelope |
 
@@ -117,6 +120,7 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 
 | Code | HTTP | `field` | `meta` | When |
 |---|---|---|---|---|
+| `invalid_kind` | 422 | `kind` | - | The `kind` value is not `standard` or `bulk`. |
 | `invalid_status` | 422 | `status_filter` | - | The `status_filter` value is not one of the order statuses. |
 | `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
 | `rate_limited` | 429 | null | `limit` | Too many requests |
@@ -225,7 +229,8 @@ Path parameters:
       "provider": "flutterwave",
       "provider_ref": "chg_Ab12Cd34",
       "failure_code": null,
-      "created_at": "2026-10-20T12:00:00Z"
+      "created_at": "2026-10-20T12:00:00Z",
+      "manual_refunds": []
     }
   ],
   "refund_requests": [
@@ -270,6 +275,8 @@ Path parameters:
 | `gift.message` | string \| null | The card message (max 200 characters, cleaned of control characters, may contain line breaks). |
 | `gift.recipient_name` | string \| null | Who the gift is for. |
 | `gift.recipient_email` | string \| null | Masked, always. Staff never see the whole address. |
+| `kind` | string | `standard`, or `bulk` for an admin-created order of 20 or more units. |
+| `bulk` | object \| null | Present for any admin-created order (bulk or standard), null otherwise. See below. |
 | `awaiting_owner` | boolean | True for a paid gift order past its refund hold that has not been sent to print yet: the owner's cue to type the message into Printify and send it. |
 | `price_breakdown` | object | How the total was computed, frozen at checkout: `lines`, `subtotal_minor`, `discount_minor`, `discount_reason`, `shipping_minor`, `shipping_rule`, `tax_minor`, `tax_rule`, `total_minor`, `currency`, `fx` (rate used, null for USD), `promotion`, `discount_limited`. |
 | `items` | array of object | The order lines with the provider cost. |
@@ -294,6 +301,7 @@ Path parameters:
 | `payments[].provider_ref` | string \| null | The gateway's reference; null before a charge exists. |
 | `payments[].failure_code` | string \| null | Short machine code when the payment failed, else null. |
 | `payments[].created_at` | ISO 8601 UTC string | UTC timestamp. |
+| `payments[].manual_refunds[]` | array of object | Refunds on an offline payment, which the owner sends by hand: `id` (the refund transaction, the id for `POST /payments/admin/refunds/{transaction_id}/manual-sent`), `amount_minor`, `status` (`pending` until the owner confirms, then `succeeded`) and `created_at`. Empty for card payments. |
 | `refund_requests` | array of object | Refund requests on the order's payments. |
 | `refund_requests[].id` | UUID string | Stable identifier. |
 | `refund_requests[].payment_id` | UUID string | Identifier of the payment. |
@@ -312,6 +320,26 @@ Path parameters:
 | `shipment.tracking_url` | string \| null | Null until shipped. |
 | `invoice_number` | string \| null | Invoice number once one exists, else null. |
 | `created_at` | ISO 8601 UTC string | UTC timestamp. |
+
+`bulk` (admin-created orders only; nothing in it ever reaches a customer):
+
+| Field | Type | Notes |
+|---|---|---|
+| `bulk.created_by` | string \| null | The admin who created it (`admin:<id>`). |
+| `bulk.cost_unit_usd_minor` | object | Catalog cost per unit, keyed by SKU, in USD minor units. |
+| `bulk.regular_unit_usd_minor` | object | Regular catalog price per unit, keyed by SKU. |
+| `bulk.set_unit_usd_minor` | object | The price the admin set per unit, keyed by SKU. |
+| `bulk.floor` | object \| null | The floor the order was priced against, as in `POST /orders/bulk/quote`. |
+| `bulk.tax_estimate_percent` | string \| null | The estimated tax percentage on cost that the floor used. |
+| `bulk.print_provider_id` | string \| null | The print provider that makes it. |
+| `bulk.expect_shipping_discount` | boolean | Whether a shipping discount was expected. |
+| `bulk.threshold` | integer \| null | The bulk threshold (units) when it was created. |
+| `bulk.shipping_source` | string \| null | `live`, `recent` or `saved_rates`. |
+| `bulk.pay_url` | string \| null | The buyer's pay link, only while the order is `pending_payment`. |
+| `bulk.retire_on` | ISO 8601 UTC string \| null | When the event product and the stored design file addresses will be deleted: `BULK_RETIRE_AFTER_DAYS` days after the order is fulfilled or cancelled. Null until then, and after retirement. |
+| `bulk.retired_at` | ISO 8601 UTC string \| null | When they were deleted. |
+| `bulk.observed` | object \| null | Once the order is sent to print, what the provider actually charged: `shipping_quoted`, `shipping_charged`, `shipping_discount_applied`, `product_cost_catalog`, `product_cost_charged`, `product_discount_applied` and `tax_charged`. A figure the provider did not return is null. Use `tax_charged` to correct `BULK_COST_TAX_PERCENT`. |
+| `bulk.offline_payment` | object \| null | Once an owner records an offline payment: `method`, `reference`, `recorded_by`. |
 
 **Status Codes**
 
@@ -407,6 +435,234 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 | `illegal_transition` | 409 | null | - | The current status does not allow this change (for example publishing an archived product, or fulfilling an order that is not routed). |
 | `order_in_production` | 409 | null | - | The order has already gone to print and can no longer be cancelled here; use the fulfillment cancel (`POST /api/v1/fulfillment/orders/{order_id}/cancel`). |
 | `unconfirmed` | 422 | null | - | `confirmed` was not `true`, or the `reason` is too short. Unsafe actions need an explicit second intent. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### POST /orders/bulk/quote
+
+Price an order for a buyer and show the floor, writing nothing. Lines without a price are priced at their regular price, so the headroom can be read before choosing prices.
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Body: `application/json`
+
+| Field | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `customer_id` | UUID string | Yes | - | The buyer. They must already have an account (find them with `GET /customers`). A missing or deleted customer is `404 customer_not_found`. |
+| `lines` | array of object | Yes | 1 to 50 items; each variant at most once | What to sell. |
+| `lines[].variant_id` | UUID string | Yes | - | A variant of an event product. The product may be a draft: the builder judges it without the storefront's "must be live" rule. An archived product is refused. |
+| `lines[].quantity` | integer | Yes | 1 to 10000 | Units of this variant. |
+| `lines[].unit_price_usd_minor` | integer \| null | No | 1 to 100000000 | What one unit sells for, in USD minor units. Omit it on a quote and the line is priced at its regular price. |
+| `address_id` | UUID string \| null | One of the two | - | One of the buyer's saved addresses. Send exactly one of `address_id` or `shipping_address`. |
+| `shipping_address` | object \| null | One of the two | The `AddressCreate` shape of `POST /customers/me/addresses` | A one-off address. It is not saved to the buyer's account. |
+| `currency` | string \| null | No | 3 letters | The buyer's currency. Defaults to their preferred currency. Prices are always entered in USD; the stored exchange rate converts them. |
+
+**Example**
+
+```json
+{
+  "customer_id": "550e8400-e29b-41d4-a716-446655440000",
+  "lines": [
+    { "variant_id": "550e8400-e29b-41d4-a716-446655440001", "quantity": 20, "unit_price_usd_minor": 2500 }
+  ],
+  "address_id": "550e8400-e29b-41d4-a716-446655440002",
+  "currency": "USD"
+}
+```
+
+**Response**
+
+`200` `application/json`
+
+```json
+{
+  "kind": "bulk",
+  "currency": "USD",
+  "lines": [
+    {
+      "variant_id": "550e8400-e29b-41d4-a716-446655440001",
+      "sku": "EVT-REUNION-M",
+      "title": "Reunion Tee, M",
+      "quantity": 20,
+      "cost_unit_usd_minor": 1913,
+      "regular_unit_usd_minor": 2999,
+      "set_unit_usd_minor": 2500,
+      "unit_minor": 2500,
+      "line_total_minor": 50000
+    }
+  ],
+  "subtotal_minor": 50000,
+  "shipping_minor": 2424,
+  "tax_minor": 0,
+  "total_minor": 52424,
+  "regular_subtotal_minor": 59980,
+  "you_save_minor": 9980,
+  "floor": {
+    "cost_usd_minor": 38260,
+    "provider_shipping_usd_minor": 2020,
+    "tax_allowance_usd_minor": 2296,
+    "total_usd_minor": 42576,
+    "shipping_charged_usd_minor": 2424,
+    "min_items_usd_minor": 40152,
+    "headroom_usd_minor": 9848
+  },
+  "shipping_source": "live",
+  "expectation": { "shipping_discount_expected": true, "product_discount": "unknown" }
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `kind` | string | `bulk` from `BULK_MIN_UNITS` (20) units in the order, else `standard`. |
+| `currency` | string | The currency of the amounts below. |
+| `lines[]` | array of object | One per requested line: `variant_id`, `sku`, `title`, `quantity`; `cost_unit_usd_minor` (what the provider charges us for one unit), `regular_unit_usd_minor` (the variant's catalog price), `set_unit_usd_minor` (the price used for this line); `unit_minor` and `line_total_minor` in the buyer's currency. |
+| `subtotal_minor` | integer | The items, in the buyer's currency. |
+| `shipping_minor` | integer | What the buyer pays for shipping: the provider's price for exactly this order plus the shipping markup. Free shipping never applies to these orders. |
+| `tax_minor` | integer | The buyer's tax, computed as at checkout. |
+| `total_minor` | integer | What the buyer would pay. |
+| `regular_subtotal_minor` | integer | The same items at regular prices, in the buyer's currency. |
+| `you_save_minor` | integer | `regular_subtotal_minor` minus `subtotal_minor`, never below 0. This is what the buyer is shown as their saving. |
+| `floor` | object | The least the items may total, in USD minor units (see below). |
+| `shipping_source` | string | `live` (the provider answered for this order), `recent` (the same question was answered live moments ago) or `saved_rates` (the provider could not be asked and its published rates were used, which carry no bulk discount). Creating a bulk order from `saved_rates` is refused; retry the quote. |
+| `expectation` | object | `shipping_discount_expected` (true only for a bulk order to the US, Canada or Germany) and `product_discount` (always `"unknown"`: it is only visible on a real order). Admin information, never shown to the buyer. |
+
+`floor` fields, all USD minor units: `cost_usd_minor` (the lines at catalog cost), `provider_shipping_usd_minor` (the provider's shipping for this exact order, already discounted from 20 units when the quote is live), `tax_allowance_usd_minor` (an estimate of the tax the provider charges on the cost, `BULK_COST_TAX_PERCENT`, rounded up), `total_usd_minor` (the three added), `shipping_charged_usd_minor` (what the buyer pays for shipping), `min_items_usd_minor` (the least the items may total: `total` minus the shipping charged, and always more than the cost) and `headroom_usd_minor` (how far above the floor the current prices are; negative means below it).
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `200` | Success |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `404` | The customer, a variant or the saved address does not exist |
+| `409` | A line cannot be sold right now (retired, out of stock, not priced, or its currency has no fresh rate) |
+| `422` | The request is invalid, or the order breaks a bulk rule (see Error Codes) |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+| `503` | Shipping could not be priced right now; retry |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes.
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `customer_not_found` | 404 | null | - | The customer does not exist or was deleted. |
+| `variant_not_found` | 404 | null | `variant_id` is not in the body | A variant does not exist. |
+| `address_not_found` | 404 | null | - | The saved address is not one of the buyer's. |
+| `variant_unavailable` | 409 | null | `variant_id`, `reason` | The variant cannot be sold (`retired`, `out_of_stock`, `not_priced`, `not_listed` or `currency_unavailable`). |
+| `cost_unknown` | 422 | null | `variant_id` | A line has no known cost, so no floor can be computed. |
+| `product_archived` | 422 | null | `variant_id` | The product is archived. |
+| `mixed_print_providers` | 422 | null | - | A bulk order must come from one print provider. |
+| `print_provider_unknown` | 422 | null | - | A line's variant map does not say which print provider makes it. |
+| `print_provider_blocked` | 422 | null | `print_provider_id` | The print provider is not allowed for bulk orders (`BULK_BLOCKED_PRINT_PROVIDER_IDS`, by default Printify Choice, id `99`). |
+| `bulk_requires_printify` | 422 | null | - | A bulk order needs the Printify provider. |
+| `bulk_quantity` | 422 | null | `min`, `max` | A bulk order holds `BULK_MIN_UNITS` to `BULK_MAX_UNITS` units. |
+| `unsupported_currency` | 422 | `currency` | - | The currency is not supported. |
+| `destination_not_served` | 422 | null | - | The items cannot be shipped to that country. |
+| `shipping_unavailable` | 503 | null | - | Shipping could not be priced. |
+| `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation (including both or neither of `address_id` and `shipping_address`, and a variant listed twice) |
+| `rate_limited` | 429 | null | `limit` | Too many requests |
+
+### POST /orders/bulk
+
+Create an order for a buyer, who then pays it from their own account (the pay link is in the response). The same builder makes single and bulk orders; from `BULK_MIN_UNITS` units the order is `bulk` and the bulk rules apply.
+
+**Access:** Admin Bearer token (any role)  
+**Rate limit:** `200/minute`
+
+**Request**
+
+Header: `Idempotency-Key` (required). The same key returns the same order and writes nothing more.
+
+Body: `application/json`
+
+| Field | Type | Required | Constraints | Notes |
+|---|---|---|---|---|
+| `customer_id` | UUID string | Yes | - | The buyer. They must already have an account (find them with `GET /customers`). A missing or deleted customer is `404 customer_not_found`. |
+| `lines` | array of object | Yes | 1 to 50 items; each variant at most once | What to sell. |
+| `lines[].variant_id` | UUID string | Yes | - | A variant of an event product. The product may be a draft: the builder judges it without the storefront's "must be live" rule. An archived product is refused. |
+| `lines[].quantity` | integer | Yes | 1 to 10000 | Units of this variant. |
+| `lines[].unit_price_usd_minor` | integer \| null | Yes | 1 to 100000000 | What one unit sells for, in USD minor units. Required here. The items must total at least the floor of the quote (`floor.min_items_usd_minor`), or the order is refused with `price_below_floor`. |
+| `address_id` | UUID string \| null | One of the two | - | One of the buyer's saved addresses. Send exactly one of `address_id` or `shipping_address`. |
+| `shipping_address` | object \| null | One of the two | The `AddressCreate` shape of `POST /customers/me/addresses` | A one-off address. It is not saved to the buyer's account. |
+| `currency` | string \| null | No | 3 letters | The buyer's currency. Defaults to their preferred currency. Prices are always entered in USD; the stored exchange rate converts them. |
+| `notify_buyer` | boolean | No | Default `true` | Send the buyer the "your order is ready for payment" email. Turn it off when you will send the link yourself or record an offline payment at once. |
+
+The price, shipping, tax and floor are computed by the server. No request field can move them.
+
+**Example**
+
+```json
+{
+  "customer_id": "550e8400-e29b-41d4-a716-446655440000",
+  "lines": [
+    { "variant_id": "550e8400-e29b-41d4-a716-446655440001", "quantity": 20, "unit_price_usd_minor": 2500 }
+  ],
+  "address_id": "550e8400-e29b-41d4-a716-446655440002",
+  "notify_buyer": true
+}
+```
+
+**Response**
+
+`201` `application/json`
+
+```json
+{
+  "id": "550e8400-e29b-41d4-a716-446655440000",
+  "order_number": "P-3F9A12BC",
+  "status": "pending_payment",
+  "kind": "bulk",
+  "customer_id": "550e8400-e29b-41d4-a716-446655440000",
+  "currency": "USD",
+  "total_minor": 52424,
+  "pay_url": "https://shop.example.com/orders/550e8400-e29b-41d4-a716-446655440000"
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | UUID string | The order. |
+| `order_number` | string | Human-readable order number. |
+| `status` | string | Always `pending_payment` for a new order. |
+| `kind` | string | `bulk` or `standard`. |
+| `customer_id` | UUID string | The buyer. |
+| `currency` | string | The order's currency. |
+| `total_minor` | integer | What the buyer pays. |
+| `pay_url` | string | The buyer's own order page, where they pay. Send it to them if you like. Only the buyer, signed in, can open it. |
+
+This is deliberately not the order detail: that read discloses the recipient's phone and is logged, which creating an order must not do. Open `GET /orders/{order_id}` afterwards if you need more.
+
+**Status Codes**
+
+| Code | When |
+|---|---|
+| `201` | Created (a replayed `Idempotency-Key` returns the same order, also `201`) |
+| `400` | The `Idempotency-Key` header is missing |
+| `401` | Missing, expired or invalid token (see Domain-Wide Codes) |
+| `403` | Token is not an admin token, or the admin lacks the role or network access |
+| `404` | The customer, a variant or the saved address does not exist |
+| `409` | A line cannot be sold right now |
+| `422` | The request is invalid, the prices are below the floor, or the order breaks a bulk rule |
+| `429` | Rate limit exceeded; honour `Retry-After` (`rate_limited`) |
+| `500` | Unexpected server error; the body may not use the error envelope |
+| `503` | Shipping could not be priced right now; retry |
+
+**Error Codes**
+
+Errors use the standard envelope documented under Domain-Wide Codes. Every code of `POST /orders/bulk/quote` can also be returned here, and:
+
+| Code | HTTP | `field` | `meta` | When |
+|---|---|---|---|---|
+| `idempotency_key_required` | 400 | null | - | The `Idempotency-Key` header is missing. |
+| `price_below_floor` | 422 | null | `floor_minor` (the least the items may total), `items_minor` (what they total) | The items total less than the floor: cost, shipping and tax would not be covered. Raise the prices. Nothing was written. |
+| `shipping_quote_not_live` | 422 | null | `source` | A bulk order's shipping came from saved rates, which carry no bulk discount and would overcharge the buyer. Try again in a moment. |
+| `customer_not_found` | 404 | null | - | The customer does not exist or was deleted. |
 | `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
 | `rate_limited` | 429 | null | `limit` | Too many requests |
 
@@ -1263,7 +1519,7 @@ Errors use the standard envelope documented under Domain-Wide Codes.
 | Code | HTTP | `field` | `meta` | When |
 |---|---|---|---|---|
 | `order_not_found` | 404 | null | - | No order with this id exists, or it belongs to another customer. |
-| `override_not_allowed` | 409 | null | - | A total can only be overridden before the customer is charged; the order is already past that point. |
+| `override_not_allowed` | 409 | null | - | A total can only be overridden before the customer is charged, and never on an admin-created order (cancel it and create a new one so its price floor holds). |
 | `unconfirmed` | 422 | null | - | `confirmed` was not `true`, or the `reason` is too short. Unsafe actions need an explicit second intent. |
 | `validation_error` | 422 | First failing field | `errors` (list of `{field, type, message}`) | A field failed type or constraint validation |
 | `rate_limited` | 429 | null | `limit` | Too many requests |
@@ -2515,7 +2771,9 @@ Every route-specific code this domain returns, with the routes that can return i
 
 | Code | HTTP | When | Routes |
 |---|---|---|---|
-| `customer_not_found` | 404 | No customer with this id exists. | `GET /customers/{customer_id}`; `POST /customers/{customer_id}/sign-out` |
+| `address_not_found` | 404 | The saved address is not one of the buyer's. | `POST /orders/bulk`; `POST /orders/bulk/quote` |
+| `customer_not_found` | 404 | No customer with this id exists. | `GET /customers/{customer_id}`; `POST /customers/{customer_id}/sign-out`; `POST /orders/bulk`; `POST /orders/bulk/quote` |
+| `variant_not_found` | 404 | A variant does not exist. | `POST /orders/bulk`; `POST /orders/bulk/quote` |
 | `fulfillment_not_found` | 404 | The order has no fulfillment yet (it has not been routed to the provider). | `POST /orders/{order_id}/cancel-after-route`; `POST /orders/{order_id}/force-fulfilled` |
 | `order_not_found` | 404 | No order with this id exists, or it belongs to another customer. | `GET /orders/{order_id}`; `POST /orders/{order_id}/override-total` |
 | `printify_product_not_found` | 404 | Printify has no product with this id in the connected shop. | `POST /sync/printify/import` |
@@ -2525,20 +2783,42 @@ Every route-specific code this domain returns, with the routes that can return i
 | `cancel_not_allowed` | 409 | The fulfillment can no longer be cancelled (it is already shipped, delivered or cancelled). | `POST /orders/{order_id}/cancel-after-route` |
 | `illegal_transition` | 409 | The current status does not allow this change (for example publishing an archived product, or fulfilling an order that is not routed). | `POST /orders/{order_id}/cancel`; `POST /orders/{order_id}/force-fulfilled` |
 | `order_in_production` | 409 | The order has already gone to print and can no longer be cancelled here; use the fulfillment cancel (`POST /api/v1/fulfillment/orders/{order_id}/cancel`). | `POST /orders/{order_id}/cancel` |
-| `override_not_allowed` | 409 | A total can only be overridden before the customer is charged; the order is already past that point. | `POST /orders/{order_id}/override-total` |
+| `variant_unavailable` | 409 | The variant cannot be sold (`retired`, `out_of_stock`, `not_priced`, `not_listed` or `currency_unavailable`). | `POST /orders/bulk`; `POST /orders/bulk/quote` |
+| `override_not_allowed` | 409 | A total can only be overridden before the customer is charged, and never on an admin-created order (its prices are checked against a floor; cancel it and create a new one). | `POST /orders/{order_id}/override-total` |
 | `provider_cancel_failed` | 409 | The provider refused or could not cancel the order. Nothing was changed locally. | `POST /orders/{order_id}/cancel-after-route` |
 | `rate_change_too_large` | 409 | The new rate moves the currency by more than the allowed percentage; resend with `allow_large_change: true` to confirm it is intended. | `PUT /currency-rates/{currency}` |
 | `replay_unavailable` | 409 | The dead letter cannot be replayed (it is not a failed email, or it was already handled). | `POST /ops/dead-letters/{dead_letter_id}/replay` |
 | `sync_conflict` | 409 | The provider data collides with existing catalog data (for example a new variant's SKU is already taken). | `POST /sync/printify/import`; `POST /sync/printify/products/{product_id}/refresh` |
+| `bulk_quantity` | 422 | A bulk order holds `BULK_MIN_UNITS` to `BULK_MAX_UNITS` units (`meta.min`, `meta.max`). | `POST /orders/bulk`; `POST /orders/bulk/quote` |
+| `bulk_requires_printify` | 422 | A bulk order needs the Printify provider. | `POST /orders/bulk`; `POST /orders/bulk/quote` |
+| `cost_unknown` | 422 | A line has no known cost, so no floor can be computed. | `POST /orders/bulk`; `POST /orders/bulk/quote` |
+| `destination_not_served` | 422 | The items cannot be shipped to that country. | `POST /orders/bulk`; `POST /orders/bulk/quote` |
 | `invalid_days` | 422 | days must be 1 to 365. | `GET /dashboard` |
+| `invalid_kind` | 422 | The `kind` value is not `standard` or `bulk`. | `GET /orders` |
+| `mixed_print_providers` | 422 | A bulk order must come from one print provider. | `POST /orders/bulk`; `POST /orders/bulk/quote` |
+| `price_below_floor` | 422 | The items total less than the floor (`meta.floor_minor`, `meta.items_minor`). | `POST /orders/bulk` |
+| `print_provider_blocked` | 422 | The print provider is not allowed for bulk orders (`meta.print_provider_id`). | `POST /orders/bulk`; `POST /orders/bulk/quote` |
+| `print_provider_unknown` | 422 | A line's variant map does not say which print provider makes it. | `POST /orders/bulk`; `POST /orders/bulk/quote` |
+| `product_archived` | 422 | The product is archived. | `POST /orders/bulk`; `POST /orders/bulk/quote` |
+| `shipping_quote_not_live` | 422 | A bulk order's shipping came from saved rates (`meta.source`); try again. | `POST /orders/bulk` |
+| `unsupported_currency` | 422 | The currency is not one of the supported display currencies (see `GET /api/v1/meta/currencies`). | `POST /orders/bulk`; `POST /orders/bulk/quote`; `PUT /currency-rates/{currency}` |
 | `invalid_status` | 422 | The `status_filter` value is not one of the order statuses. | `GET /orders` |
 | `provider_payload_invalid` | 422 | A provider payload that must not be written (no price, no SKU, duplicate SKUs). | `POST /sync/printify/import`; `POST /sync/printify/products/{product_id}/refresh` |
 | `sync_not_linked` | 422 | The product is not linked to a Printify product, so there is nothing to refresh. | `POST /sync/printify/products/{product_id}/availability`; `POST /sync/printify/products/{product_id}/refresh` |
 | `unconfirmed` | 422 | `confirmed` was not `true`, or the `reason` is too short. Unsafe actions need an explicit second intent. | `POST /customers/{customer_id}/confirm-email`; `POST /customers/{customer_id}/sign-out`; `POST /customers/{customer_id}/unlock`; `POST /notify/suppressions/{suppression_id}/lift`; `POST /ops/dead-letters/{dead_letter_id}/dismiss`; `POST /ops/dead-letters/{dead_letter_id}/replay`; `POST /orders/{order_id}/cancel`; `POST /orders/{order_id}/cancel-after-route`; `POST /orders/{order_id}/force-fulfilled`; `POST /orders/{order_id}/override-total`; `POST /sync/printify/import`; `POST /sync/printify/products/{product_id}/refresh`; `PUT /currency-rates/{currency}` |
-| `unsupported_currency` | 422 | The currency is not one of the supported display currencies (see `GET /api/v1/meta/currencies`). | `PUT /currency-rates/{currency}` |
+| `idempotency_key_required` | 400 | The `Idempotency-Key` header is missing. | `POST /orders/bulk` |
+| `shipping_unavailable` | 503 | Shipping could not be priced right now. | `POST /orders/bulk`; `POST /orders/bulk/quote` |
 | `provider_unconfigured` | 503 | The provider's secret or credentials are not configured on the server (fail closed), so the event is refused. The provider will retry. | `POST /sync/printify/import`; `POST /sync/printify/products/{product_id}/availability`; `POST /sync/printify/products/{product_id}/refresh` |
 
 ## Changelog
+
+### 2026-11-10 (admin-created bulk and event orders) NON-BREAKING
+
+**Added**
+
+- `POST /orders/bulk/quote` and `POST /orders/bulk`: build an order for a buyer, with a price floor, and get the buyer's pay link.
+- Orders: `kind` on the list and the detail (`GET /orders` also takes a `kind` filter, `422 invalid_kind`), `bulk` on the detail, and `payments[].manual_refunds[]`.
+- `override_not_allowed` now also covers admin-created orders.
 
 ### 2026-10-30 (Printify discover skips existing by default) NON-BREAKING
 

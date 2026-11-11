@@ -60,6 +60,19 @@ async def has_pending_bulk(db: AsyncSession, customer_id: UUID, product_id: UUID
     return (count or 0) > 0
 
 
+async def count_pending_custom_bulk(db: AsyncSession, customer_id: UUID) -> int:
+    stmt = (
+        select(func.count())
+        .select_from(BulkQuote)
+        .where(
+            BulkQuote.customer_id == customer_id,
+            BulkQuote.custom_design.is_(True),
+            BulkQuote.status == QuoteStatus.PENDING,
+        )
+    )
+    return (await db.scalar(stmt)) or 0
+
+
 async def get_personalisation_by_id(
     db: AsyncSession, quote_id: UUID, lock: bool = False
 ) -> PersonalisationQuote | None:
@@ -136,8 +149,11 @@ def _b_to_item(bq: BulkQuote, cust: Customer) -> AdminQuoteListItem:
         customer_email=cust.email,
         customer_name=_customer_display_name(cust.first_name, cust.last_name, cust.email),
         details={
+            "product_id": str(bq.product_id) if bq.product_id else None,
             "product_title": bq.product_title,
             "product_slug": bq.product_slug,
+            "custom_design": bq.custom_design,
+            "product_kind": bq.custom_kind,
             "base_price_minor": bq.base_price_minor,
             "currency": bq.currency,
             "quantity": bq.quantity,

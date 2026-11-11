@@ -69,3 +69,84 @@ class UnsupportedCurrencyError(Exception):
     def __init__(self, currency: str) -> None:
         super().__init__(f"unsupported currency: {currency}")
         self.currency = currency
+
+
+# --- Admin-created bulk orders ------------------------------------------------------------
+
+
+class PriceBelowFloorError(Exception):
+    """The items total less than the order may: shipping, tax and cost would not be covered."""
+
+    def __init__(self, floor_minor: int, items_minor: int) -> None:
+        super().__init__(f"items total {items_minor} is below the floor {floor_minor}")
+        self.floor_minor = floor_minor
+        self.items_minor = items_minor
+
+
+class CostUnknownError(Exception):
+    """A line has no catalog cost, so no floor can be computed: fail closed."""
+
+    def __init__(self, variant_id: UUID) -> None:
+        super().__init__(f"variant has no known cost: {variant_id}")
+        self.variant_id = variant_id
+
+
+class MixedPrintProvidersError(Exception):
+    """A bulk order must come from one print provider so the shipping discount can apply."""
+
+    def __init__(self) -> None:
+        super().__init__("a bulk order must use one print provider")
+
+
+class PrintProviderUnknownError(Exception):
+    """A line's variant map does not say which print provider makes it."""
+
+    def __init__(self) -> None:
+        super().__init__("a line has no print provider on its variant map")
+
+
+class PrintProviderBlockedError(Exception):
+    def __init__(self, print_provider_id: str) -> None:
+        super().__init__(f"print provider {print_provider_id} cannot be used for bulk orders")
+        self.print_provider_id = print_provider_id
+
+
+class BulkRequiresPrintifyError(Exception):
+    def __init__(self, provider: str) -> None:
+        super().__init__(f"bulk orders need the printify provider, not {provider}")
+        self.provider = provider
+
+
+class BulkQuantityError(Exception):
+    def __init__(self, minimum: int, maximum: int) -> None:
+        super().__init__(f"a bulk order holds {minimum} to {maximum} units")
+        self.minimum = minimum
+        self.maximum = maximum
+
+
+class ProductArchivedError(Exception):
+    def __init__(self, variant_id: UUID) -> None:
+        super().__init__(f"product is archived: {variant_id}")
+        self.variant_id = variant_id
+
+
+class ShippingNotLiveError(Exception):
+    """The shipping quote fell back to saved rates, which carry no bulk discount."""
+
+    def __init__(self, source: str) -> None:
+        super().__init__(f"shipping quote is {source}, not live")
+        self.source = source
+
+
+class BuyerNotFoundError(Exception):
+    """The customer an admin-created order is for does not exist or was deleted."""
+
+    def __init__(self, customer_id: UUID) -> None:
+        super().__init__(f"customer not found: {customer_id}")
+        self.customer_id = customer_id
+
+
+class VariantNotFoundError(Exception):
+    def __init__(self, variant_id: UUID) -> None:
+        super().__init__(f"variant not found: {variant_id}")
+        self.variant_id = variant_id

@@ -377,6 +377,7 @@ async def test_underquotes_are_flagged(db, charged, alert):
     order = SimpleNamespace(
         id="00000000-0000-0000-0000-000000000001",
         price_breakdown={"shipping_quote": {"provider_usd_minor": 800, "source": "live"}},
+        bulk_meta=None,  # an ordinary order: nothing extra is recorded for it
     )
     fulfillment = SimpleNamespace(raw={})
 

@@ -8,11 +8,14 @@ from uuid import UUID
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from core import password_guard
 from core.crypto import decrypt_field
 from domains.admin import audit
 from domains.admin.console_schemas import (
+    AdminBulkInfo,
+    AdminManualRefund,
     AdminOrderDetail,
     AdminOrderEvent,
     AdminOrderItem,
@@ -33,12 +36,20 @@ from domains.fulfillment import service as fulfillment_service
 from domains.fulfillment.models import Fulfillment
 from domains.notify import service as notify_service
 from domains.ops.models import DeadLetter, OutboxStatus, TaskOutbox
+from domains.orders import bulk, bulk_retention
 from domains.orders import repository as orders_repo
 from domains.orders import service as orders_service
+from domains.orders.bulk_schemas import (
+    BulkCreated,
+    BulkCreateRequest,
+    BulkOrderQuoteRequest,
+    BulkOrderQuoteResponse,
+)
 from domains.orders.errors import OrderNotFoundError
 from domains.orders.models import Order, OrderStatus
 from domains.orders.schemas import OrderGift
 from domains.payments.models import (
+    OFFLINE_REF_PREFIX,
     Payment,
     PaymentReview,
     PaymentReviewStatus,
@@ -91,6 +102,93 @@ def _confirm(confirmed: bool) -> None:
 # -- orders ---------------------------------------------------------------------------------
 
 
+def _bulk_info(order: Order) -> AdminBulkInfo | None:
+    """The admin-only pricing record of an admin-created order, or None for any other order.
+    The pay link is shown only while the order still waits for payment."""
+    meta = order.bulk_meta
+    if meta is None:
+        return None
+    retired = meta.get("retired_at")
+    return AdminBulkInfo(
+        created_by=meta.get("created_by"),
+        cost_unit_usd_minor=meta.get("cost_unit_usd_minor") or {},
+        regular_unit_usd_minor=meta.get("regular_unit_usd_minor") or {},
+        set_unit_usd_minor=meta.get("set_unit_usd_minor") or {},
+        floor=meta.get("floor"),
+        tax_estimate_percent=meta.get("tax_estimate_percent"),
+        print_provider_id=meta.get("print_provider_id"),
+        expect_shipping_discount=bool(meta.get("expect_shipping_discount")),
+        threshold=meta.get("threshold"),
+        shipping_source=meta.get("shipping_source"),
+        pay_url=bulk.order_pay_url(order.id)
+        if order.status == OrderStatus.PENDING_PAYMENT
+        else None,
+        retire_on=None if retired else bulk_retention.retire_on(order),
+        retired_at=datetime.fromisoformat(retired) if retired else None,
+        observed=meta.get("observed"),
+        offline_payment=meta.get("offline_payment"),
+    )
+
+
+def payment_view(p: Payment) -> AdminPayment:
+    """A payment as the admin sees it, with its manual refunds (a refund on an offline payment
+    that waits for the owner to send the money). `p.transactions` must be loaded."""
+    return AdminPayment(
+        id=p.id,
+        status=p.status.value,
+        amount_minor=p.amount_minor,
+        currency=p.currency,
+        provider=p.provider,
+        # What the owner typed, without the prefix that keeps it out of the provider's id space.
+        provider_ref=p.provider_ref.removeprefix(OFFLINE_REF_PREFIX) if p.provider_ref else None,
+        failure_code=p.failure_code,
+        created_at=p.created_at,
+        manual_refunds=[
+            AdminManualRefund(
+                id=t.id, amount_minor=t.amount_minor, status=t.status, created_at=t.created_at
+            )
+            for t in p.transactions
+            if t.kind == "refund" and (t.raw or {}).get("manual")
+        ],
+    )
+
+
+async def quote_bulk(db: AsyncSession, request: BulkOrderQuoteRequest) -> BulkOrderQuoteResponse:
+    return await bulk.quote_bulk(db, request)
+
+
+async def create_bulk_order(
+    db: AsyncSession, admin: Admin, request: BulkCreateRequest, idempotency_key: str
+) -> BulkCreated:
+    """Create the buyer's order, audited. The answer is deliberately compact and is not the
+    admin order detail: that read discloses the recipient's phone and is logged, which creating
+    an order must not trigger."""
+    order, created = await bulk.create_bulk_order(
+        db, actor=f"admin:{admin.id}", request=request, idempotency_key=idempotency_key
+    )
+    if created:
+        await audit.record(
+            db,
+            admin,
+            "bulk_order_created",
+            "order",
+            order.id,
+            kind=order.kind,
+            customer_id=str(order.customer_id),
+            total_minor=order.total_minor,
+        )
+    return BulkCreated(
+        id=order.id,
+        order_number=order.order_number,
+        status=order.status.value,
+        kind=order.kind,
+        customer_id=order.customer_id,
+        currency=order.currency,
+        total_minor=order.total_minor,
+        pay_url=bulk.order_pay_url(order.id),
+    )
+
+
 async def list_orders(
     db: AsyncSession,
     *,
@@ -101,12 +199,15 @@ async def list_orders(
     until: datetime | None,
     limit: int,
     offset: int,
+    kind: str | None = None,
 ) -> tuple[list[AdminOrderSummary], int]:
     query = select(Order, Customer.email).join(Customer, Customer.id == Order.customer_id)
     count = select(func.count()).select_from(Order).join(Customer, Customer.id == Order.customer_id)
     filters = []
     if status:
         filters.append(Order.status == OrderStatus(status))
+    if kind:
+        filters.append(Order.kind == kind)
     if email:
         like = email.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         filters.append(Customer.email.like(like, escape="\\"))
@@ -130,6 +231,7 @@ async def list_orders(
             id=o.id,
             order_number=o.order_number,
             status=o.status.value,
+            kind=o.kind,
             currency=o.currency,
             total_minor=o.total_minor,
             customer_id=o.customer_id,
@@ -162,7 +264,10 @@ async def get_order(db: AsyncSession, admin: Admin, order_id: UUID) -> AdminOrde
     payments = (
         (
             await db.execute(
-                select(Payment).where(Payment.order_id == order.id).order_by(Payment.created_at)
+                select(Payment)
+                .options(selectinload(Payment.transactions))
+                .where(Payment.order_id == order.id)
+                .order_by(Payment.created_at)
             )
         )
         .scalars()
@@ -203,6 +308,8 @@ async def get_order(db: AsyncSession, admin: Admin, order_id: UUID) -> AdminOrde
         customer_email=customer.email if customer else "",
         shipping_address=address,
         gift=OrderGift(**order.gift),
+        kind=order.kind,
+        bulk=_bulk_info(order),
         awaiting_owner=fulfillment_service.awaiting_owner(order, routed=shipment is not None),
         price_breakdown=order.price_breakdown,
         items=[
@@ -226,19 +333,7 @@ async def get_order(db: AsyncSession, admin: Admin, order_id: UUID) -> AdminOrde
             )
             for e in order.events
         ],
-        payments=[
-            AdminPayment(
-                id=p.id,
-                status=p.status.value,
-                amount_minor=p.amount_minor,
-                currency=p.currency,
-                provider=p.provider,
-                provider_ref=p.provider_ref,
-                failure_code=p.failure_code,
-                created_at=p.created_at,
-            )
-            for p in payments
-        ],
+        payments=[payment_view(p) for p in payments],
         refund_requests=[
             AdminRefundRow(
                 id=r.id,

@@ -4,7 +4,7 @@ from datetime import date, datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from domains.quotes.models import (
     PersonalisationCategory,
@@ -25,8 +25,21 @@ class PersonalisationQuoteCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
 
+CUSTOM_NOTES_MIN = 20
+
+
 class BulkQuoteCreateRequest(BaseModel):
-    product_id: UUID
+    """A bulk request for a catalog product, or for a design that is not in the catalog yet.
+
+    Exactly one of `product_id` and `custom_design` is given. A custom request describes the idea
+    in the notes and may name the kind of product (a category handle) it leans towards.
+    """
+
+    product_id: UUID | None = None
+    custom_design: bool = False
+    product_kind: str | None = Field(
+        None, min_length=1, max_length=100, pattern=r"^[a-z0-9][a-z0-9-]*$"
+    )
     quantity: int = Field(..., ge=20, le=10000)
     target_delivery_date: date | None = None
     destination_country: str = Field(..., min_length=2, max_length=2)
@@ -39,6 +52,16 @@ class BulkQuoteCreateRequest(BaseModel):
             return normalize_country(str(v))
         except ValueError, TypeError:
             raise field_error("unsupported_country") from None
+
+    @model_validator(mode="after")
+    def _product_or_custom(self) -> BulkQuoteCreateRequest:
+        if (self.product_id is None) == (not self.custom_design):
+            raise field_error("choose_product_or_custom")
+        if self.product_kind is not None and not self.custom_design:
+            raise field_error("kind_needs_custom")
+        if self.custom_design and len(self.breakdown_notes) < CUSTOM_NOTES_MIN:
+            raise field_error("custom_notes_too_short")
+        return self
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
@@ -91,6 +114,8 @@ class BulkQuoteResponse(BaseModel):
     target_delivery_date: date | None
     destination_country: str
     breakdown_notes: str
+    custom_design: bool = False
+    product_kind: str | None = None
     decline_reason: QuoteDeclineReason | None
     customer_message: str | None
     created_at: datetime

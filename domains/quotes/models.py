@@ -17,6 +17,7 @@ import uuid
 from datetime import date, datetime
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     Date,
     DateTime,
@@ -135,6 +136,9 @@ class BulkQuote(IdMixin, TimestampMixin, Base):
     __tablename__ = "bulk_quotes"
     __table_args__ = (
         CheckConstraint("quantity >= 20", name="ck_bulk_quotes_quantity_min_20"),
+        CheckConstraint(
+            "custom_kind IS NULL OR custom_design", name="ck_bulk_quotes_kind_needs_custom"
+        ),
         Index(
             "uq_bulk_quotes_pending",
             "customer_id",
@@ -167,6 +171,13 @@ class BulkQuote(IdMixin, TimestampMixin, Base):
     target_delivery_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     destination_country: Mapped[str] = mapped_column(String(2), nullable=False)
     breakdown_notes: Mapped[str] = mapped_column(Text, nullable=False)
+
+    # A request for a design that is not in the catalog. It has no product: the snapshot above holds
+    # the placeholder title, and `custom_kind` is the category handle the customer leaned towards.
+    custom_design: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    custom_kind: Mapped[str | None] = mapped_column(String(100), nullable=True)
 
     # Resolution state
     status: Mapped[QuoteStatus] = mapped_column(
