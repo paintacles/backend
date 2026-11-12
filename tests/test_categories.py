@@ -613,6 +613,186 @@ async def test_explain_names_the_winner_and_every_match(client, db, admin_header
     assert tagged["category"]["id"] == hoodies["id"]
 
 
+# --- excluded words -------------------------------------------------------------------------
+
+
+async def test_exclude_words_are_stored_normalized_and_default_to_none(client, admin_headers):
+    plain = await _create(client, admin_headers, "Mugs", words=["mug"])
+    assert plain["exclude_words"] == []
+    wall = await _create(
+        client,
+        admin_headers,
+        "Wall Art",
+        words=["canvas"],
+        exclude_words=["Tote", " bags ", "tote"],
+    )
+    assert wall["exclude_words"] == ["tote", "bags"]
+    again = (await client.get(f"{P}/categories/{wall['id']}", headers=admin_headers)).json()
+    assert again["exclude_words"] == ["tote", "bags"]
+
+
+async def test_exclude_words_must_be_single_words_and_are_named_in_the_error(client, admin_headers):
+    for bad in (["canvas bag"], [""], ["x" * 40]):
+        r = await client.post(
+            f"{P}/categories", json={"name": "X", "exclude_words": bad}, headers=admin_headers
+        )
+        assert r.status_code == 422, bad
+        assert r.json()["error"]["code"] == "invalid_category_words"
+        assert r.json()["error"]["field"] == "exclude_words"
+    too_many = await client.post(
+        f"{P}/categories",
+        json={"name": "X", "exclude_words": [f"w{i}" for i in range(61)]},
+        headers=admin_headers,
+    )
+    assert too_many.status_code == 422
+
+
+async def test_a_word_cannot_also_be_excluded(client, admin_headers):
+    refused = await client.post(
+        f"{P}/categories",
+        json={"name": "Wall Art", "words": ["canvas", "poster"], "exclude_words": ["Posters"]},
+        headers=admin_headers,
+    )
+    assert refused.status_code == 422
+    assert refused.json()["error"]["code"] == "invalid_category_words"
+    assert refused.json()["error"]["field"] == "exclude_words"
+    wall = await _create(client, admin_headers, "Wall Art", words=["canvas"])
+    # Each list is checked against the other as it will be stored, whichever one is sent.
+    same = await client.patch(
+        f"{P}/categories/{wall['id']}", json={"exclude_words": ["canvas"]}, headers=admin_headers
+    )
+    assert same.status_code == 422
+    kept = (await client.get(f"{P}/categories/{wall['id']}", headers=admin_headers)).json()
+    assert kept["exclude_words"] == []
+    await client.patch(
+        f"{P}/categories/{wall['id']}", json={"exclude_words": ["tote"]}, headers=admin_headers
+    )
+    back = await client.patch(
+        f"{P}/categories/{wall['id']}", json={"words": ["canvas", "tote"]}, headers=admin_headers
+    )
+    assert back.status_code == 422
+
+
+async def test_sending_only_exclude_words_is_a_real_update(client, admin_headers):
+    wall = await _create(client, admin_headers, "Wall Art", words=["canvas"])
+    r = await client.patch(
+        f"{P}/categories/{wall['id']}", json={"exclude_words": ["tote"]}, headers=admin_headers
+    )
+    assert r.status_code == 200 and r.json()["exclude_words"] == ["tote"]
+    assert r.json()["words"] == ["canvas"]
+    cleared = await client.patch(
+        f"{P}/categories/{wall['id']}", json={"exclude_words": []}, headers=admin_headers
+    )
+    assert cleared.status_code == 200 and cleared.json()["exclude_words"] == []
+    null = await client.patch(
+        f"{P}/categories/{wall['id']}", json={"exclude_words": None}, headers=admin_headers
+    )
+    assert null.status_code == 422
+
+
+async def test_excluding_a_word_moves_automatic_products_and_leaves_hand_placed_ones(
+    client, db, admin_headers
+):
+    wall = await make_category(db, "Wall Art", ["canvas", "poster"])
+    bags = await make_category(db, "Bags", ["tote"])
+    auto = await _tagged(db, "Auto", "Canvas Tote Bag")
+    pinned = await _tagged(db, "Pinned", "Canvas Tote Bag")
+    poster = await _tagged(db, "Poster", "Canvas Poster")
+    for made in (auto, poster):
+        await category_service.assign_auto(db, made)
+    await place(db, pinned, wall, source="manual")
+    assert auto.category_id == wall.id
+
+    r = await client.patch(
+        f"{P}/categories/{wall.id}", json={"exclude_words": ["tote"]}, headers=admin_headers
+    )
+    assert r.status_code == 200
+    for made in (auto, pinned, poster):
+        await db.refresh(made)
+    assert auto.category_id == bags.id  # turned away, found the next category
+    assert pinned.category_id == wall.id  # the owner's choice stands
+    assert poster.category_id == wall.id
+
+    # Taking the exclusion off puts the automatic one back.
+    await client.patch(
+        f"{P}/categories/{wall.id}", json={"exclude_words": []}, headers=admin_headers
+    )
+    await db.refresh(auto)
+    assert auto.category_id == wall.id
+
+
+async def test_a_product_nothing_else_claims_falls_to_others_when_excluded(
+    client, db, admin_headers
+):
+    others = await _others(db)
+    wall = await make_category(db, "Wall Art", ["canvas"])
+    made = await _tagged(db, "Tote", "Canvas Tote Bag")
+    await category_service.assign_auto(db, made)
+    assert made.category_id == wall.id
+    await client.patch(
+        f"{P}/categories/{wall.id}", json={"exclude_words": ["tote"]}, headers=admin_headers
+    )
+    await db.refresh(made)
+    assert made.category_id == others.id
+
+
+async def test_the_fallback_takes_no_excluded_words(client, db, admin_headers):
+    others = await _others(db)
+    r = await client.patch(
+        f"{P}/categories/{others.id}", json={"exclude_words": ["mug"]}, headers=admin_headers
+    )
+    assert r.status_code == 409 and r.json()["error"]["code"] == "category_protected"
+    harmless = await client.patch(
+        f"{P}/categories/{others.id}", json={"exclude_words": []}, headers=admin_headers
+    )
+    assert harmless.status_code == 200
+
+
+async def test_explain_reports_categories_an_excluded_word_turned_away(client, db, admin_headers):
+    wall = await _create(
+        client, admin_headers, "Wall Art", words=["canvas"], exclude_words=["tote"]
+    )
+    bags = await _create(client, admin_headers, "Bags", words=["tote"])
+    body = (
+        await client.get(
+            f"{P}/categories/explain", params={"title": "Canvas Tote Bag"}, headers=admin_headers
+        )
+    ).json()
+    assert body["category"]["id"] == bags["id"]
+    assert [m["category"]["name"] for m in body["matches"]] == ["Bags"]
+    assert [(e["category"]["id"], e["words"], e["excluded_by"]) for e in body["excluded"]] == [
+        (wall["id"], ["canvas"], ["tote"])
+    ]
+    plain = (
+        await client.get(
+            f"{P}/categories/explain", params={"title": "Canvas Poster"}, headers=admin_headers
+        )
+    ).json()
+    assert plain["category"]["id"] == wall["id"] and plain["excluded"] == []
+
+
+async def test_deleting_a_category_matches_its_products_with_the_exclusions_in_force(
+    client, db, admin_headers
+):
+    gone = await make_category(db, "Old", ["canvas"])
+    wall = await make_category(
+        db,
+        "Wall Art",
+        ["canvas"],
+    )
+    wall.exclude_words = ["tote"]
+    await db.flush()
+    others = await _others(db)
+    made = await _tagged(db, "Tote", "Canvas Tote Bag")
+    await place(db, made, gone)
+    r = await client.delete(
+        f"{P}/categories/{gone.id}", params={"confirm": "true"}, headers=admin_headers
+    )
+    assert r.status_code == 204
+    await db.refresh(made)
+    assert made.category_id == others.id
+
+
 async def test_reclassify_previews_then_applies(client, db, admin_headers):
     mugs = await make_category(db, "Mugs", [])
     made = await _tagged(db, "Mug", "Ceramic Mug 11oz")
