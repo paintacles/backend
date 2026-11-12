@@ -331,7 +331,7 @@ async def test_approving_a_refund_on_an_offline_payment_calls_no_provider_and_te
     headers, created, pay, _ = await _paid_offline(client, db, admin_headers)
     asked = await client.post(
         f"/api/v1/payments/{pay['id']}/refund-requests",
-        json={"amount_minor": 52424, "reason": "preference", "note": "Event cancelled"},
+        json={"amount_minor": 52424, "reason": "defect", "note": "Event cancelled"},
         headers=headers,
     )
     assert asked.status_code == 201, asked.text[:300]

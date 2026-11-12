@@ -335,7 +335,7 @@ def _admin() -> dict:
     return dict(_ADMIN)
 
 
-async def _refund(client, headers, pay_id, amount, reason="preference"):
+async def _refund(client, headers, pay_id, amount, reason="defect"):
     """The full human flow: the customer asks, an admin approves. Returns the first
     failing response (so rule tests still see the 4xx), else the approval response."""
     asked = await client.post(

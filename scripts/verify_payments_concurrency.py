@@ -163,7 +163,7 @@ async def main() -> None:
         asked = (
             await c.post(
                 f"/api/v1/payments/{pay3['id']}/refund-requests",
-                json={"amount_minor": part, "reason": "preference"},
+                json={"amount_minor": part, "reason": "defect"},
                 headers=h3,
             )
         ).json()
@@ -191,7 +191,7 @@ async def main() -> None:
         asked4 = (
             await c.post(
                 f"/api/v1/payments/{pay4['id']}/refund-requests",
-                json={"amount_minor": part4, "reason": "preference"},
+                json={"amount_minor": part4, "reason": "defect"},
                 headers=h3,
             )
         ).json()
