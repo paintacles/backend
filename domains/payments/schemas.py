@@ -55,6 +55,12 @@ class AuthorizeRequest(Authorization):
 
 _REASON = r"^(defect|lost|preference|cancel_pre_production)$"
 
+# What a customer may ask for. A change of mind is not on the list: items are made to order, so
+# once one is printing nothing can be resold, and a refund without a return would hand the
+# customer the item and the money. `preference` stays valid for an admin's goodwill refund
+# (AdminRefundCreate); `cancel_pre_production` is the system's hold cancel.
+_CUSTOMER_REASON = r"^(defect|lost)$"
+
 
 class RefundRequestCreate(BaseModel):
     """Asking for a refund. Nothing moves until an admin approves."""
@@ -62,7 +68,7 @@ class RefundRequestCreate(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     amount_minor: int = Field(..., gt=0)
-    reason: str = Field(..., pattern=_REASON)
+    reason: str = Field(..., pattern=_CUSTOMER_REASON)
     note: str | None = Field(None, max_length=500, description="Plain text shown to the reviewer")
 
 

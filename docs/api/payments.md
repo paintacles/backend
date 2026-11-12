@@ -1335,7 +1335,7 @@ Body: `application/json`
 | Field | Type | Required | Constraints | Notes |
 |---|---|---|---|---|
 | `amount_minor` | integer | Yes | Greater than 0.0 | Minor units. Must fit what is still refundable, counting refunds in flight and your other open requests |
-| `reason` | string | Yes | Pattern `^(defect\|lost\|preference\|cancel_pre_production)$` | `defect`/`lost` also open a provider cost-recovery claim when approved |
+| `reason` | string | Yes | Pattern `^(defect\|lost)$` | `defect` or `lost`. Either also opens a provider cost-recovery claim when approved. A change of mind is not a reason a customer can file: it answers `422 validation_error`. An admin can still refund one as goodwill (`POST /admin/{payment_id}/refunds` with `preference`). |
 | `note` | string \| null | No | Max length 500 | Plain text shown to the reviewer |
 
 **Example**
@@ -1705,6 +1705,13 @@ Every route-specific code this domain returns, with the routes that can return i
 | `payment_provider_unavailable` | 503 | The provider did not answer. Nothing was changed; try again shortly. | `POST /admin/refund-requests/{request_id}/approve`; `POST /admin/reviews/{review_id}/refund`; `POST /admin/{payment_id}/refunds`; `POST /orders/{order_id}/pay`; `POST /{payment_id}/authorize` |
 
 ## Changelog
+
+### 2026-11-12 (no change-of-mind requests) BREAKING
+
+**Changed**
+
+- `POST /{payment_id}/refund-requests`: `reason` now accepts only `defect` and `lost`. `preference` and `cancel_pre_production` answer `422 validation_error`. Every item is made to order, so once an order is printing a refund for a change of mind would give the customer both the item and the money. A customer who changes their mind cancels for a full refund during the production hold. The admin refund (`POST /admin/{payment_id}/refunds`) still accepts `preference`, and requests already stored with that reason are unchanged.
+- Frontend: remove "I changed my mind" from the refund form's reasons.
 
 ### 2026-11-10 (offline payments and manual refunds) NON-BREAKING
 

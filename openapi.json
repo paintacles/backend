@@ -29046,7 +29046,7 @@
           },
           "reason": {
             "type": "string",
-            "pattern": "^(defect|lost|preference|cancel_pre_production)$",
+            "pattern": "^(defect|lost)$",
             "title": "Reason"
           },
           "note": {
