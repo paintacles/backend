@@ -218,7 +218,7 @@ async def test_ambiguous_orders_are_left_for_a_person(client, db, admin_headers,
     order, pay = await _paid(client, db, h2, admin_headers)
     ask = await client.post(
         f"/api/v1/payments/{pay['id']}/refund-requests",
-        json={"amount_minor": 500, "reason": "preference"},
+        json={"amount_minor": 500, "reason": "defect"},
         headers=h2,
     )
     assert ask.status_code == 201
@@ -364,7 +364,7 @@ async def test_cancelling_closes_the_customers_own_open_refund_request(
     order, pay = await _paid(client, db, h, admin_headers)
     await client.post(
         f"/api/v1/payments/{pay['id']}/refund-requests",
-        json={"amount_minor": 700, "reason": "preference"},
+        json={"amount_minor": 700, "reason": "defect"},
         headers=h,
     )
     assert (await client.post(f"/api/v1/orders/{order['id']}/cancel", headers=h)).status_code == 200

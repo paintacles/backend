@@ -3,6 +3,7 @@
 import uuid
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from sqlalchemy import func, select
 
 from domains.ops.models import DeadLetter  # noqa: F401  (keeps model registry complete)
@@ -59,6 +60,30 @@ async def test_asking_for_a_refund_moves_no_money(client, db, admin_headers, scr
     events = (await client.get(f"/api/v1/orders/{order['id']}", headers=h)).json()["events"]
     asked = [e for e in events if (e["meta"] or {}).get("refund_requested")]
     assert len(asked) == 1 and asked[0]["actor"].startswith("customer:")
+
+
+@pytest.mark.parametrize("reason", ["preference", "cancel_pre_production", "bogus"])
+async def test_a_customer_cannot_ask_for_a_change_of_mind_refund(
+    client, db, admin_headers, scripted, reason
+):
+    """Made-to-order goods cannot be resold, and a refund involves no return, so a change of
+    mind after printing is never a request a customer can file (cancelling in the hold is the
+    free way out). Nothing is stored and no event is written."""
+    h, order, pay = await _setup(client, db, admin_headers)
+    r = await _ask(client, h, pay["id"], 1000, reason)
+    assert r.status_code == 422
+    assert await _count(db, RefundRequest, RefundRequest.payment_id == uuid.UUID(pay["id"])) == 0
+    events = (await client.get(f"/api/v1/orders/{order['id']}", headers=h)).json()["events"]
+    assert not [e for e in events if (e["meta"] or {}).get("refund_requested")]
+
+
+async def test_an_admin_can_still_refund_a_change_of_mind_as_goodwill(
+    client, db, admin_headers, scripted
+):
+    _h, _order, pay = await _setup(client, db, admin_headers)
+    direct = {"amount_minor": 100, "refund_reason": "preference", **APPROVAL}
+    r = await client.post(f"{ADMIN}/{pay['id']}/refunds", json=direct, headers=admin_headers)
+    assert r.status_code == 201 and r.json()["reason"] == "preference"
 
 
 async def test_only_an_admin_can_decide_and_the_old_route_is_gone(
@@ -356,7 +381,7 @@ async def test_full_flow_settles_credit_note_and_order(client, db, admin_headers
     from domains.billing.models import CreditNote
 
     h, order, pay = await _setup(client, db, admin_headers)
-    req = (await _ask(client, h, pay["id"], order["total_minor"], "preference")).json()
+    req = (await _ask(client, h, pay["id"], order["total_minor"], "defect")).json()
     r = await client.post(
         f"{ADMIN}/refund-requests/{req['id']}/approve", json=APPROVAL, headers=admin_headers
     )

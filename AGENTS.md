@@ -50,6 +50,28 @@ Terms of Service.
 When a route's request, response or errors change, update the matching file in `docs/api/` in the
 same change.
 
+## Commits
+
+Commits and pull requests are the owner's and carry no AI attribution. The author and committer are
+Victor Alaba, never Claude or an `@anthropic.com` address. No `Claude-Session:` trailer, no
+`Co-Authored-By: Claude ...`, no `claude.ai/code/session_...` link and no "Generated with Claude
+Code" line, in commit messages or in PR titles and descriptions.
+
+A `commit-msg` hook enforces it before the commit exists: `scripts/check_attribution.py` refuses an
+AI author, committer or message. `scripts/install-commit-guard.sh` installs the hook and, when git's
+default identity is an AI one, sets the owner's identity in this clone from `.claude/settings.json`.
+Claude Code runs it at every session start; run it by hand after a fresh clone. Do not skip the hook
+with `--no-verify`: `scripts/block-no-verify.mjs` is a Claude Code `PreToolUse` hook (in
+`.claude/settings.json`) that refuses `git commit --no-verify`, `-n` and
+`git -c core.hooksPath=... commit` before the command runs, and tells the model why. It reads the
+command, not message text, so a commit message may mention the flag. It stops the direct bypass, not
+a determined one, and it loads only in a Claude Code session started inside this repo. The frontend
+repo has an identical copy; change both together. There is deliberately no CI job for this: a check after the push only reports
+what the hook should have stopped. To audit a branch by hand:
+`python3 scripts/check_attribution.py --range origin/main..HEAD`. Nothing checks PR titles or
+descriptions, so keep attribution lines out of them yourself. The frontend repo has the same rules in
+`scripts/check-attribution.mjs`; change both together.
+
 <!-- trail:start -->
 ## Trail — repo context graph
 
